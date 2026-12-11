@@ -65,3 +65,20 @@ def create_cli_user_token(db: Session, *, email: str, full_name: str, role: str)
     )
     db.commit()
     return raw
+
+
+if __name__ == "__main__":
+    import argparse
+    import getpass
+
+    from app.core.security import hash_password
+
+    parser = argparse.ArgumentParser(description="VE Lead Research bootstrap utilities")
+    parser.add_argument("--hash-password", action="store_true", help="Generate an Argon2id password hash for DEMO_ADMIN_PASSWORD_HASH")
+    parser.add_argument("--password", type=str, default=None, help="Optional password (prefer interactive prompt when omitted)")
+    args = parser.parse_args()
+    if args.hash_password:
+        pw = args.password if args.password is not None else getpass.getpass("Enter password to hash: ")
+        if not pw:
+            raise SystemExit("Password cannot be empty.")
+        print(hash_password(pw))

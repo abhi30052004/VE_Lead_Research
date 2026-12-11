@@ -22,6 +22,9 @@ All JSON responses follow the standard envelope:
 |---|---|---|---|
 | `GET` | `/api/v1/health/live` | Public | Liveness probe |
 | `GET` | `/api/v1/health/ready` | Public | DB + Redis readiness probe |
+| `GET` | `/api/v1/auth/config` | Public | Returns `{demo_mode, demo_username}` (never passwords/hashes) |
+| `POST` | `/api/v1/auth/login` | Public (rate-limited) | Demo username/password login (`DEMO_MODE=true`), returns PAT session token |
+| `POST` | `/api/v1/auth/logout` | Any PAT | Revokes current session token |
 | `GET` | `/api/v1/auth/me` | Any PAT | Current user profile |
 | `GET/POST` | `/api/v1/auth/tokens` | Any / Analyst+ | List or mint SHA-256 PAT |
 | `POST` | `/api/v1/auth/tokens/{id}/revoke` | Owner / Admin | Revoke PAT |

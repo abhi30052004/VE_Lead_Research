@@ -44,7 +44,12 @@ npm install
 npm run dev
 ```
 
-To bootstrap an initial local admin PAT without hardcoding credentials in code, set `BOOTSTRAP_ADMIN_TOKEN=<your-token>` in `backend/.env` before starting FastAPI.
+To enable demo username/password login locally (disabled by default in production), set `DEMO_MODE=true`, `DEMO_ADMIN_USERNAME=demo_admin`, and generate an Argon2id hash for `DEMO_ADMIN_PASSWORD_HASH`:
+```bash
+cd backend
+python -m app.core.bootstrap --hash-password
+```
+Or bootstrap a local admin PAT directly by setting `BOOTSTRAP_ADMIN_TOKEN=<your-token>` in `backend/.env` before starting FastAPI.
 
 ## Free-First Provider Strategy
 

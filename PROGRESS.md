@@ -11,7 +11,7 @@
 2. **`.env` ignore rules:** Verified via `git check-ignore -v backend/.env frontend/.env` (both ignored by `backend/.gitignore`, `frontend/.gitignore`, and root `.gitignore`).
 3. **Credential hygiene:** Repo-wide secret scan across non-ignored files found zero live credentials (`test_unit_core.py` and `test_integration_workflow.py` contain mock strings only).
 4. **`.env.example` files:** Verified `backend/.env.example` and `frontend/.env.example` contain placeholders/defaults only.
-5. **Neon PostgreSQL verification:** `backend/.env` connects cleanly (`SELECT 1` succeeded). **BLOCKER:** Existing `neondb` database has `alembic_version = 007_crm_sandbox_outbox` and 37 tables from an earlier schema, so `alembic current` errors with `Can't locate revision identified by '007_crm_sandbox_outbox'`. Deploy against a fresh Neon database/branch or reconcile schema before migrating.
+5. **Neon PostgreSQL verification:** Isolated the legacy `neondb` database (preserving its 37 existing tables) by creating a dedicated Neon database `ve_lead_research` on the same project and pointing `backend/.env` `DATABASE_URL` to it. `alembic upgrade head` (`-> f7f911314296, initial schema`), `create_app()` startup, `GET /api/v1/health/ready` (`database: True`), and live `POST /api/v1/auth/login` → `GET /api/v1/auth/me` → `POST /api/v1/auth/logout` (`401` afterwards) all succeeded against Neon `ve_lead_research`.
 6. **Production Redis configuration:** `backend/.env` points to `redis://localhost:6379/0`; Redis is not running continuously as a host service on Windows (must point to production Redis / Docker Redis).
 7. **Groq model configuration:** Verified live against `/openai/v1/models` (`openai/gpt-oss-120b` primary, `openai/gpt-oss-20b` secondary) with live structured JSON inference (`200`).
 8. **Celery worker configuration:** `celery_app.conf` confirmed `broker=redis://...`, `task_always_eager=False`, tasks `['ve.cleanup_retention', 've.dispatch_outbox', 've.run_research_job']`.
@@ -22,10 +22,10 @@
 13. **Docker Compose & Docs:** `docker-compose.yml` sets `env_file: ./backend/.env` and local Postgres/Redis healthchecks. Note: `docker-compose.yml` overrides `DATABASE_URL` to local `postgres:5432` and `frontend/Dockerfile` runs `vite dev` rather than static `dist/` serving.
 14. **Development-only settings check:** **BLOCKER:** `backend/.env` currently has `APP_ENV=development` (must be `production`), `DEBUG=False`, `CELERY_TASK_ALWAYS_EAGER=False`.
 15. **Regression tests & build (after final edits):**
-    - Backend `pytest -v`: **45 passed, 0 failed** (`62.54s`)
-    - Frontend `npm test`: **3 passed, 0 failed** (`2.65s`)
-    - Frontend `npm run build`: **succeeded** (`4.41s`, `dist/assets/index-CUi2Yavi.js 372.08 kB`)
-    - `npm audit`: **0 vulnerabilities**
+    - Backend `pytest -v`: **46 passed, 0 failed** (`73.11s`) — includes `test_demo_username_password_login_logout_and_brute_force` (Argon2id demo login, admin role, Dashboard access, PAT compatibility, logout revocation, and brute-force `429` lockout).
+    - Frontend `npm test`: **4 passed, 0 failed** (`2.39s`) — includes Virtual Employee Login UI, one-click `"Login as Demo Admin"` button, `"Fill Only"` button (no auto-submit), show/hide password toggle, Dashboard redirect, and Logout.
+    - Frontend `npm run build`: **succeeded** (`3.94s`, `dist/assets/index-DyV4heox.js 378.43 kB`)
+    - Live Neon Demo Auth check (`TestClient(create_app())` against `ve_lead_research`): `GET /api/v1/auth/config` (`200`, `demo_mode: True, demo_username: 'demo_admin'`), `POST /api/v1/auth/login` (`200`, `role: 'admin'`), `GET /api/v1/auth/me` (`200`), `POST /api/v1/auth/logout` (`200`, `me_after_logout: 401`).
 
 ---
 

@@ -69,6 +69,17 @@ export interface UserInfo {
   is_active: boolean;
 }
 
+export interface AuthConfig {
+  demo_mode: boolean;
+  demo_username: string | null;
+}
+
+export interface LoginResponse {
+  token: string;
+  expires_at: string;
+  user: UserInfo;
+}
+
 export interface LeadItem {
   id: string;
   company_id: string;
@@ -287,6 +298,10 @@ export interface ProviderItem {
 export const TERMINAL_JOB_STATUSES = new Set(["COMPLETED", "PARTIAL", "FAILED", "CANCELLED"]);
 
 export const api = {
+  getAuthConfig: () => request<AuthConfig>("/auth/config"),
+  login: (username: string, password: string) =>
+    request<LoginResponse>("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
+  logout: () => request<{ logged_out: boolean }>("/auth/logout", { method: "POST" }),
   getMe: () => request<UserInfo>("/auth/me"),
   getDashboardStats: () => request<DashboardStats>("/research/dashboard/stats"),
   listLeads: (params?: { q?: string; status?: string; triage_tier?: string }) => {

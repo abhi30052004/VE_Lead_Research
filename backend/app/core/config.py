@@ -39,8 +39,12 @@ class Settings(BaseSettings):
     webhook_timestamp_tolerance_seconds: int = 300
     access_token_default_ttl_hours: int = 720
     bootstrap_admin_token: str = ""
+    demo_mode: bool = False
+    demo_admin_username: str = "demo_admin"
+    demo_admin_password_hash: str = ""
 
     # --- Rate Limits (requests per minute) ---
+    rate_limit_login_per_min: int = 10
     rate_limit_research_per_min: int = 30
     rate_limit_retry_per_min: int = 15
     rate_limit_import_per_min: int = 10
@@ -122,6 +126,7 @@ class Settings(BaseSettings):
         candidates = [
             self.webhook_hmac_secret,
             self.bootstrap_admin_token,
+            self.demo_admin_password_hash,
             self.groq_api_key,
             self.tavily_api_key,
             self.firecrawl_api_key,

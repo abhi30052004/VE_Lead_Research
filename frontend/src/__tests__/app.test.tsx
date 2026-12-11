@@ -3,10 +3,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Layout } from "../components/Layout";
+import { DashboardPage } from "../pages/DashboardPage";
 import { LeadsPage } from "../pages/LeadsPage";
 import { ResearchProgressPage } from "../pages/ResearchProgressPage";
 import { ReviewQueuePage } from "../pages/ReviewQueuePage";
-import { api, setAuthToken } from "../lib/api";
+import { api, getAuthToken, setAuthToken } from "../lib/api";
 
 function renderWithProviders(ui: React.ReactElement, initialRoute = "/") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -168,5 +170,75 @@ describe("VE Lead Research Frontend", () => {
     vi.spyOn(api, "getReviewQueue").mockRejectedValue(new Error("Service unavailable"));
     renderWithProviders(<ReviewQueuePage />);
     expect(await screen.findByText(/Service unavailable/i)).toBeInTheDocument();
+  });
+
+  it("supports demo username/password login, dashboard access, and logout without auto-submit", async () => {
+    setAuthToken("");
+    vi.spyOn(api, "getAuthConfig").mockResolvedValue({ demo_mode: true, demo_username: "demo_admin" });
+    const loginSpy = vi.spyOn(api, "login").mockResolvedValue({
+      token: "ve_pat_demo_session",
+      expires_at: "2026-12-31T00:00:00Z",
+      user: { id: "u-1", email: "demo_admin@virtualemployee.local", full_name: "Demo Administrator", role: "admin", is_active: true },
+    });
+    vi.spyOn(api, "getMe").mockResolvedValue({
+      id: "u-1",
+      email: "demo_admin@virtualemployee.local",
+      full_name: "Demo Administrator",
+      role: "admin",
+      is_active: true,
+    });
+    vi.spyOn(api, "getDashboardStats").mockResolvedValue({
+      total_leads: 0,
+      total_companies: 0,
+      research_completed: 0,
+      research_running: 0,
+      research_failures: 0,
+      triage_distribution: { LOW: 0, MEDIUM: 0, HIGH: 0 },
+      opportunity_overview: { average_opportunity_score: 0, high_opportunity_count: 0 },
+      recent_research: [],
+    });
+    const logoutSpy = vi.spyOn(api, "logout").mockResolvedValue({ logged_out: true });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/"]}>
+          <Routes>
+            <Route element={<Layout />}>
+              <Route path="/" element={<DashboardPage />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText(/AI-Powered Lead Research & Verification/i)).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /Login as Demo Admin/i })).toBeInTheDocument();
+
+    // Validation on empty submit
+    fireEvent.click(screen.getByRole("button", { name: /^Login$/i }));
+    expect(await screen.findByText(/Please enter both username and password/i)).toBeInTheDocument();
+    expect(loginSpy).not.toHaveBeenCalled();
+
+    // Fill Only populates without auto-submitting
+    fireEvent.click(screen.getByRole("button", { name: /Fill Only/i }));
+    expect((screen.getByLabelText(/Username/i) as HTMLInputElement).value).toBe("demo_admin");
+    expect((screen.getByLabelText(/^Password$/i) as HTMLInputElement).value).toBe("DemoAdmin@123");
+    expect(loginSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /Show password/i }));
+    expect((screen.getByLabelText(/^Password$/i) as HTMLInputElement).type).toBe("text");
+
+    // One-click "Login as Demo Admin" button logs straight in
+    fireEvent.click(screen.getByRole("button", { name: /Login as Demo Admin/i }));
+    expect(await screen.findByText(/Lead Research Dashboard/i)).toBeInTheDocument();
+    expect(loginSpy).toHaveBeenCalledWith("demo_admin", "DemoAdmin@123");
+    expect(getAuthToken()).toBe("ve_pat_demo_session");
+
+    // Logout -> returns to Login screen
+    fireEvent.click(screen.getByRole("button", { name: /Logout/i }));
+    await waitFor(() => expect(logoutSpy).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/AI-Powered Lead Research & Verification/i)).toBeInTheDocument();
+    expect(getAuthToken()).toBe("");
   });
 });

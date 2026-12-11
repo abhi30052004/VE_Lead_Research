@@ -3,7 +3,25 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+class AuthConfigResponse(BaseModel):
+    demo_mode: bool
+    demo_username: str | None = None
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=120)
+    password: str = Field(..., min_length=1, max_length=256)
+
+    @field_validator("username")
+    @classmethod
+    def strip_username(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Username is required")
+        return cleaned
 
 
 class UserInfo(BaseModel):
@@ -12,6 +30,12 @@ class UserInfo(BaseModel):
     full_name: str
     role: str
     is_active: bool
+
+
+class LoginResponse(BaseModel):
+    token: str
+    expires_at: datetime
+    user: UserInfo
 
 
 class TokenCreateRequest(BaseModel):

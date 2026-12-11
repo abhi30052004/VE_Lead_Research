@@ -12,7 +12,12 @@ from collections import defaultdict, deque
 from typing import Any
 from urllib.parse import urlparse
 
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+
 from app.core.config import get_settings
+
+_password_hasher = PasswordHasher()
 
 VALID_ROLES = ("admin", "manager", "analyst", "viewer", "service")
 ROLE_LEVELS = {
@@ -77,6 +82,21 @@ def generate_token(prefix: str = "ve_pat_") -> tuple[str, str]:
 def hash_token(raw_token: str) -> str:
     """Hash a token with SHA-256 for storage and constant-time comparison."""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def hash_password(password: str) -> str:
+    """Hash a password using Argon2id."""
+    return _password_hasher.hash(password)
+
+
+def verify_password(password: str, password_hash: str) -> bool:
+    """Verify a plaintext password against an Argon2id hash in constant time."""
+    if not password or not password_hash:
+        return False
+    try:
+        return bool(_password_hasher.verify(password_hash, password))
+    except (VerifyMismatchError, VerificationError, InvalidHashError):
+        return False
 
 
 def role_satisfies(user_role: str, required_role: str) -> bool:
@@ -289,4 +309,42 @@ class RateLimiter:
             self._windows.clear()
 
 
+class LoginBruteForceGuard:
+    """Tracks consecutive failed login attempts to mitigate brute-force attacks."""
+
+    def __init__(self, max_failures: int = 5, lockout_seconds: int = 300) -> None:
+        self._lock = threading.Lock()
+        self._failures: dict[str, deque[float]] = defaultdict(deque)
+        self.max_failures = max_failures
+        self.lockout_seconds = lockout_seconds
+
+    def is_locked(self, key: str) -> bool:
+        now = time.time()
+        cutoff = now - self.lockout_seconds
+        with self._lock:
+            dq = self._failures[key]
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            return len(dq) >= self.max_failures
+
+    def record_failure(self, key: str) -> int:
+        now = time.time()
+        cutoff = now - self.lockout_seconds
+        with self._lock:
+            dq = self._failures[key]
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            dq.append(now)
+            return len(dq)
+
+    def clear(self, key: str) -> None:
+        with self._lock:
+            self._failures.pop(key, None)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._failures.clear()
+
+
 rate_limiter = RateLimiter()
+login_guard = LoginBruteForceGuard()

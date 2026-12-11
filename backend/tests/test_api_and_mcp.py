@@ -274,3 +274,72 @@ def test_rate_limiting_and_providers_endpoints(client, auth_tokens, monkeypatch)
         json={"company_name": "RateLimit Co", "business_email": "ops@rl.co", "country": "US"},
     )
     assert r_429.status_code == 429
+
+
+def test_demo_username_password_login_logout_and_brute_force(client, auth_tokens, monkeypatch):
+    from app.core.security import hash_password, login_guard, rate_limiter
+
+    rate_limiter.reset()
+    login_guard.reset()
+
+    # 1. Default production mode: DEMO_MODE=false -> hidden in config & login rejected
+    monkeypatch.setenv("DEMO_MODE", "false")
+    monkeypatch.setenv("DEMO_ADMIN_PASSWORD_HASH", "")
+    get_settings.cache_clear()
+    r_cfg_off = client.get("/api/v1/auth/config")
+    assert r_cfg_off.status_code == 200
+    assert r_cfg_off.json()["data"]["demo_mode"] is False
+    assert r_cfg_off.json()["data"]["demo_username"] is None
+
+    r_off = client.post("/api/v1/auth/login", json={"username": "demo_admin", "password": "TestPassword!123"})
+    assert r_off.status_code == 401
+
+    # 2. Enable DEMO_MODE=true with Argon2id hash
+    test_pw = "TestDemoPass#2026"
+    monkeypatch.setenv("DEMO_MODE", "true")
+    monkeypatch.setenv("DEMO_ADMIN_USERNAME", "demo_admin")
+    monkeypatch.setenv("DEMO_ADMIN_PASSWORD_HASH", hash_password(test_pw))
+    get_settings.cache_clear()
+
+    r_cfg_on = client.get("/api/v1/auth/config")
+    assert r_cfg_on.status_code == 200
+    assert r_cfg_on.json()["data"] == {"demo_mode": True, "demo_username": "demo_admin"}
+
+    # 3. Missing credentials -> 422
+    assert client.post("/api/v1/auth/login", json={"username": "", "password": ""}).status_code == 422
+
+    # 4. Wrong password -> 401
+    r_bad = client.post("/api/v1/auth/login", json={"username": "demo_admin", "password": "wrong"})
+    assert r_bad.status_code == 401
+
+    # 5. Correct credentials -> 200 with PAT & admin role
+    r_ok = client.post("/api/v1/auth/login", json={"username": "demo_admin", "password": test_pw})
+    assert r_ok.status_code == 200
+    login_data = r_ok.json()["data"]
+    assert login_data["user"]["role"] == "admin"
+    session_token = login_data["token"]
+    assert session_token.startswith("ve_pat_")
+
+    # 6. Dashboard access & /auth/me work with returned token
+    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {session_token}"}).status_code == 200
+    assert client.get("/api/v1/research/dashboard/stats", headers={"Authorization": f"Bearer {session_token}"}).status_code == 200
+
+    # 7. Existing PAT authentication still works in parallel
+    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {auth_tokens['analyst']}"}).status_code == 200
+
+    # 8. Logout revokes session token
+    r_out = client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {session_token}"})
+    assert r_out.status_code == 200
+    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {session_token}"}).status_code == 401
+
+    # 9. Brute-force lockout after 5 failed attempts -> 429
+    login_guard.reset()
+    for _ in range(5):
+        assert client.post("/api/v1/auth/login", json={"username": "demo_admin", "password": "bad"}).status_code == 401
+    assert client.post("/api/v1/auth/login", json={"username": "demo_admin", "password": test_pw}).status_code == 429
+
+    # Restore test defaults
+    login_guard.reset()
+    monkeypatch.setenv("DEMO_MODE", "false")
+    monkeypatch.setenv("DEMO_ADMIN_PASSWORD_HASH", "")
+    get_settings.cache_clear()

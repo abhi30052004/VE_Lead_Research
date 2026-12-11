@@ -1,20 +1,175 @@
 from __future__ import annotations
 
+import hmac
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.v1.deps import get_current_user, get_request_id, require_role
-from app.core.security import generate_token
+from app.api.v1.deps import enforce_rate_limit, get_current_user, get_request_id, require_role
+from app.core.config import get_settings
+from app.core.security import generate_token, hash_token, login_guard, verify_password
 from app.db.models import AccessToken, AuditLog, User
 from app.db.session import get_db
-from app.schemas.auth import TokenCreatedResponse, TokenCreateRequest, TokenListItem, UserInfo
+from app.schemas.auth import (
+    AuthConfigResponse,
+    LoginRequest,
+    LoginResponse,
+    TokenCreatedResponse,
+    TokenCreateRequest,
+    TokenListItem,
+    UserInfo,
+)
 from app.schemas.common import ok_response
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+@router.get("/config")
+def get_auth_config(request: Request):
+    """Public auth capability endpoint; never exposes passwords, hashes, or prod admin credentials."""
+    settings = get_settings()
+    data = AuthConfigResponse(
+        demo_mode=settings.demo_mode,
+        demo_username=settings.demo_admin_username if settings.demo_mode else None,
+    ).model_dump(mode="json")
+    return ok_response(data, request_id=get_request_id(request))
+
+
+@router.post("/login")
+def login_demo_admin(
+    body: LoginRequest,
+    request: Request,
+    _rl: None = Depends(enforce_rate_limit("auth_login", get_settings().rate_limit_login_per_min)),
+    db: Session = Depends(get_db),
+):
+    """Authenticate configured demo admin account with Argon2id verification and issue a PAT session token."""
+    settings = get_settings()
+    req_id = get_request_id(request)
+    client_ip = request.client.host if request.client else "unknown"
+    guard_key = f"{client_ip}:{body.username.lower()}"
+
+    if login_guard.is_locked(guard_key):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts. Please try again later.",
+        )
+
+    if not settings.demo_mode or not settings.demo_admin_password_hash:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Demo username/password login is disabled. Use a Personal Access Token.",
+        )
+
+    user_ok = hmac.compare_digest(body.username, settings.demo_admin_username)
+    pass_ok = verify_password(body.password, settings.demo_admin_password_hash)
+    if not (user_ok and pass_ok):
+        login_guard.record_failure(guard_key)
+        db.add(
+            AuditLog(
+                user_id=None,
+                actor=body.username[:120],
+                action="DEMO_LOGIN_FAILED",
+                target_type="auth",
+                target_id=body.username[:120],
+                detail={"client_ip": client_ip},
+                request_id=req_id,
+            )
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username or password.",
+        )
+
+    login_guard.clear(guard_key)
+    demo_email = f"{settings.demo_admin_username}@virtualemployee.local"
+    user = db.scalar(select(User).where(User.email == demo_email))
+    if user is None:
+        user = User(
+            email=demo_email,
+            full_name="Demo Administrator",
+            role="admin",
+            is_active=True,
+        )
+        db.add(user)
+        db.flush()
+    elif user.role != "admin":
+        user.role = "admin"
+        db.flush()
+
+    raw_token, token_hash = generate_token()
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=settings.access_token_default_ttl_hours)
+    token_row = AccessToken(
+        user_id=user.id,
+        name=f"demo-session-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}",
+        token_hash=token_hash,
+        scopes=["read", "write", "admin", "mcp:read", "mcp:write"],
+        expires_at=expires_at,
+    )
+    db.add(token_row)
+    db.flush()
+    db.add(
+        AuditLog(
+            user_id=user.id,
+            actor=user.email,
+            action="DEMO_LOGIN_SUCCESS",
+            target_type="access_token",
+            target_id=str(token_row.id),
+            detail={"client_ip": client_ip},
+            request_id=req_id,
+        )
+    )
+    db.commit()
+
+    payload = LoginResponse(
+        token=raw_token,
+        expires_at=expires_at,
+        user=UserInfo(
+            id=user.id,
+            email=user.email,
+            full_name=user.full_name,
+            role=user.role,
+            is_active=user.is_active,
+        ),
+    ).model_dump(mode="json")
+    return ok_response(payload, request_id=req_id)
+
+
+@router.post("/logout")
+def logout_current_session(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Revoke the active bearer/API token for the current session."""
+    raw_token: str | None = None
+    if authorization and authorization.lower().startswith("bearer "):
+        raw_token = authorization[7:].strip()
+    elif x_api_key:
+        raw_token = x_api_key.strip()
+
+    if raw_token:
+        row = db.scalar(select(AccessToken).where(AccessToken.token_hash == hash_token(raw_token)))
+        if row is not None and row.revoked_at is None:
+            row.revoked_at = datetime.now(timezone.utc)
+            db.add(
+                AuditLog(
+                    user_id=user.id,
+                    actor=user.email,
+                    action="LOGOUT",
+                    target_type="access_token",
+                    target_id=str(row.id),
+                    detail={},
+                    request_id=get_request_id(request),
+                )
+            )
+            db.commit()
+    return ok_response({"logged_out": True}, request_id=get_request_id(request))
 
 
 @router.get("/me")
