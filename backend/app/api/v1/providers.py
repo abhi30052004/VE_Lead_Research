@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.v1.deps import get_request_id, require_role
-from app.db.models import ProviderHealth, ProviderUsageLog, SourceFetch, User
+from app.db.models import ProviderUsageLog, SourceFetch, User
 from app.db.session import get_db
 from app.schemas.common import ok_response
 from app.services.llm import llm_manager
@@ -22,34 +22,8 @@ def list_providers(
     _user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    providers = [
-        "tavily",
-        "searxng",
-        "duckduckgo",
-        "firecrawl",
-        "http_crawler",
-        "rdap_dns_tls",
-        "companies_house",
-        "sec_edgar",
-        "gleif",
-        "fca",
-    ]
-    items = []
-    for p in providers:
-        limit = provider_manager.get_monthly_limit(p)
-        health = db.scalar(select(ProviderHealth).where(ProviderHealth.provider == p))
-        items.append(
-            {
-                "provider": p,
-                "configured": provider_manager.is_provider_configured(p),
-                "monthly_limit": limit,
-                "monthly_limit_meaning": "disabled" if limit == 0 else ("unlimited" if limit == -1 else f"{limit}/month"),
-                "monthly_used": provider_manager.monthly_used(db, p),
-                "status": health.status if health else ("DISABLED" if limit == 0 else "READY"),
-                "detail": health.detail if health else "",
-                "checked_at": health.checked_at.isoformat() if health else None,
-            }
-        )
+    items = provider_manager.get_all_providers_status(db, force_probe=False)
+    db.commit()
     return ok_response(
         {"providers": items, "llm": llm_manager.status_summary()},
         request_id=get_request_id(request),

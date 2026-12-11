@@ -190,3 +190,111 @@ def test_llm_failover_chain_and_invalid_json_retry(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "disabled")
     monkeypatch.setenv("GROQ_API_KEY", "")
     get_settings.cache_clear()
+
+
+def test_outbox_redis_disconnect_reconnect_result_backend_and_duplicate_delivery(db_session, monkeypatch):
+    from app.services.orchestrator import outbox as outbox_mod
+    from app.workers.celery_app import celery_app
+    from app.workers.tasks import run_research_job_task
+
+    try:
+        # Prepare a fresh queued lead + outbox event in non-eager mode
+        outcome = intake_lead(
+            db_session,
+            company_name="Outbox Recovery Co",
+            website="https://outboxrecovery.example",
+            business_email="ops@outboxrecovery.example",
+            country="US",
+        )
+        db_session.commit()
+        job = outcome.job
+        ev = outcome.outbox_event
+        assert job.status == "QUEUED"
+        assert ev is not None
+
+        monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "false")
+        get_settings.cache_clear()
+
+        # 1. Redis broker unavailable during dispatch -> stays QUEUED & PENDING, then FAILED at 5 attempts
+        monkeypatch.setattr(outbox_mod, "check_redis_endpoint", lambda url, timeout=0.8: (False, "ConnectionError"))
+        for expected_attempt in range(1, 6):
+            count = outbox_mod.dispatch_outbox_events(db_session)
+            db_session.commit()
+            db_session.refresh(ev)
+            db_session.refresh(job)
+            assert count == 0
+            assert job.status == "QUEUED"
+            assert ev.attempts == expected_attempt
+            assert ev.last_error and "broker unreachable" in ev.last_error.lower()
+            assert ev.delivery_status == ("FAILED" if expected_attempt >= 5 else "PENDING")
+
+        # 2. Simulate Redis reconnect ONLY for broker while result_backend remains unreachable & broken
+        if hasattr(celery_app, "backend") and celery_app.backend is not None:
+            celery_app.backend._connection_error = RuntimeError("Retry limit exceeded while trying to reconnect to the Celery result store backend.")
+
+        published_calls: list[dict] = []
+
+        def fake_apply_async(*args, **kwargs):
+            published_calls.append({"args": args, "kwargs": kwargs})
+            return None
+
+        monkeypatch.setattr(run_research_job_task, "apply_async", fake_apply_async)
+        monkeypatch.setattr(
+            outbox_mod,
+            "check_redis_endpoint",
+            lambda url, timeout=0.8: (True, "PONG") if url.endswith("/1") else (False, "Backend down"),
+        )
+
+        # Outbox recovery resets FAILED -> PENDING for QUEUED job and publishes cleanly with ignore_result=True
+        recovered = outbox_mod.recover_outbox_events(db_session)
+        db_session.commit()
+        db_session.refresh(ev)
+        assert recovered == 1
+        assert ev.delivery_status == "DISPATCHED"
+        assert ev.last_error is None
+        assert len(published_calls) == 1
+        assert published_calls[0]["kwargs"]["ignore_result"] is True
+        assert published_calls[0]["kwargs"]["task_id"] == f"research:{job.id}:{job.execution_id}"
+
+        # 3. Duplicate task delivery guard: if job is RUNNING or COMPLETED, duplicate execution/outbox is skipped
+        job.status = "RUNNING"
+        db_session.commit()
+        assert execute_research_workflow(str(job.id), allow_running_retry=False) == "RUNNING"
+
+        dup_ev = OutboxEvent(
+            job_id=job.id,
+            event_type="RESEARCH_JOB_CREATED",
+            payload={"job_id": str(job.id), "company_id": str(job.company_id), "execution_id": job.execution_id},
+            delivery_status="PENDING",
+        )
+        db_session.add(dup_ev)
+        db_session.commit()
+        assert outbox_mod.dispatch_outbox_events(db_session) == 0
+        db_session.refresh(dup_ev)
+        assert dup_ev.delivery_status == "DISPATCHED"
+        assert len(published_calls) == 1  # No duplicate publish!
+
+        # 4. Normal execution completes QUEUED -> RUNNING -> COMPLETED
+        monkeypatch.setattr(
+            "app.services.agents.a1_website.search_web_public",
+            lambda db, q, **kw: [SearchHit(title="Outbox Recovery", url="https://outboxrecovery.example", snippet="Official", provider="duckduckgo")],
+        )
+        monkeypatch.setattr(
+            "app.services.agents.a1_website.crawl_company_site",
+            lambda db, url, **kw: [CrawledPage(url=url, final_url=url, status_code=200, title="Outbox Recovery Co", text="Software services", content_hash="h-out")],
+        )
+        monkeypatch.setattr(
+            "app.services.agents.a1_website.inspect_domain",
+            lambda db, dom, **kw: DomainIntel(domain=dom, dns_resolved=True, tls_valid=True, domain_age_days=800),
+        )
+        monkeypatch.setattr(
+            "app.services.agents.a2_legal.lookup_company_registry",
+            lambda db, **kw: RegistryLookupResult(country="US", coverage_status="COVERED", registry_name="gleif"),
+        )
+        monkeypatch.setattr("app.services.agents.a3_reputation.search_web_public", lambda db, q, **kw: [])
+        job.status = "QUEUED"
+        db_session.commit()
+        assert execute_research_workflow(str(job.id)) == "COMPLETED"
+    finally:
+        monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "true")
+        get_settings.cache_clear()

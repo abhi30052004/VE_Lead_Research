@@ -28,6 +28,19 @@ def make_cache_key(provider: str, key_material: str) -> str:
 class ProviderManager:
     """Centralized provider quota, caching, usage logging, and health manager."""
 
+    REGISTERED_PROVIDERS = (
+        "tavily",
+        "searxng",
+        "duckduckgo",
+        "firecrawl",
+        "http_crawler",
+        "rdap_dns_tls",
+        "companies_house",
+        "sec_edgar",
+        "gleif",
+        "fca",
+    )
+
     def get_monthly_limit(self, provider: str) -> int:
         settings = get_settings()
         mapping = {
@@ -36,17 +49,21 @@ class ProviderManager:
         }
         return mapping.get(provider, -1)  # free open providers default to unlimited (-1)
 
-    def is_provider_configured(self, provider: str) -> bool:
+    def has_credentials(self, provider: str) -> bool:
+        """Return whether required credentials or endpoint configuration are present."""
         settings = get_settings()
         if provider == "tavily":
-            return bool(settings.tavily_api_key) and settings.tavily_monthly_limit != 0
+            return bool(settings.tavily_api_key.strip())
         if provider == "firecrawl":
-            return bool(settings.firecrawl_api_key) and settings.firecrawl_monthly_limit != 0
+            return bool(settings.firecrawl_api_key.strip())
         if provider == "searxng":
-            return bool(settings.searxng_base_url)
+            return bool(settings.searxng_base_url.strip())
         if provider == "companies_house":
-            return bool(settings.companies_house_api_key)
-        return True  # free fallbacks (http_crawler, duckduckgo, rdap, dns_tls, sec_edgar, gleif, fca)
+            return bool(settings.companies_house_api_key.strip())
+        return True
+
+    def is_provider_configured(self, provider: str) -> bool:
+        return self.has_credentials(provider) and self.get_monthly_limit(provider) != 0
 
     def monthly_used(self, db: Session, provider: str, month_key: str | None = None) -> int:
         mk = month_key or current_month_key()
@@ -135,11 +152,18 @@ class ProviderManager:
             error=error,
         )
         db.add(log)
+        if success:
+            runtime_status = "ENABLED"
+            runtime_detail = "OK"
+        else:
+            err_text = error or "Request failed"
+            runtime_status = "QUOTA_EXCEEDED" if any(c in err_text for c in ("402", "429")) else "ERROR"
+            runtime_detail = err_text
         self.record_health(
             db,
             provider=provider,
-            status="HEALTHY" if success else "DEGRADED",
-            detail="OK" if success else (error or "Request failed"),
+            status=runtime_status,
+            detail=runtime_detail,
             latency_ms=latency_ms,
         )
         db.flush()
@@ -214,42 +238,57 @@ class ProviderManager:
             row.checked_at = now
         db.flush()
 
-    def probe_all_health(self, db: Session) -> list[dict[str, Any]]:
-        """Perform real lightweight health/configuration probes for all registered providers."""
+    def get_all_providers_status(self, db: Session, *, force_probe: bool = False) -> list[dict[str, Any]]:
+        """Evaluate configuration, quota, and live connectivity status for all registered providers."""
         settings = get_settings()
-        providers = [
-            "tavily",
-            "searxng",
-            "duckduckgo",
-            "firecrawl",
-            "http_crawler",
-            "rdap_dns_tls",
-            "companies_house",
-            "sec_edgar",
-            "gleif",
-            "fca",
-        ]
         results: list[dict[str, Any]] = []
-        for prov in providers:
+        now = datetime.now(timezone.utc)
+        for prov in self.REGISTERED_PROVIDERS:
             limit = self.get_monthly_limit(prov)
-            configured = self.is_provider_configured(prov)
-            if prov in ("tavily", "firecrawl") and limit == 0:
+            has_creds = self.has_credentials(prov)
+            configured = has_creds and limit != 0
+            used = self.monthly_used(db, prov)
+
+            if limit == 0:
                 status = "DISABLED"
-                detail = f"Monthly limit set to 0 (disabled to prevent paid usage)"
+                detail = (
+                    "API key configured, but monthly limit is set to 0 (disabled)"
+                    if has_creds
+                    else "Monthly limit set to 0 (disabled to prevent paid usage)"
+                )
                 self.record_health(db, provider=prov, status=status, detail=detail, latency_ms=0)
-            elif not configured:
-                status = "UNAVAILABLE"
-                detail = "Optional credentials/URL not configured; free fallback active"
+            elif not has_creds:
+                status = "DISABLED"
+                detail = "Credentials or base URL missing"
+                self.record_health(db, provider=prov, status=status, detail=detail, latency_ms=0)
+            elif limit > 0 and used >= limit:
+                status = "QUOTA_EXCEEDED"
+                detail = f"Local monthly quota exhausted ({used}/{limit})"
                 self.record_health(db, provider=prov, status=status, detail=detail, latency_ms=0)
             else:
-                # Live lightweight probe where safe, otherwise mark ready
-                t0 = time.perf_counter()
-                status, detail = self._live_probe(prov, settings)
-                lat = int((time.perf_counter() - t0) * 1000)
-                self.record_health(db, provider=prov, status=status, detail=detail, latency_ms=lat)
+                existing = db.scalar(select(ProviderHealth).where(ProviderHealth.provider == prov))
+                checked_at = existing.checked_at if existing else None
+                if checked_at and checked_at.tzinfo is None:
+                    checked_at = checked_at.replace(tzinfo=timezone.utc)
+                fresh_valid = (
+                    existing is not None
+                    and existing.status in ("ENABLED", "ERROR", "QUOTA_EXCEEDED", "HEALTHY", "DEGRADED")
+                    and checked_at is not None
+                    and (now - checked_at) < timedelta(minutes=5)
+                )
+                if force_probe or (prov in ("tavily", "firecrawl") and not fresh_valid):
+                    t0 = time.perf_counter()
+                    status, detail = self._live_probe(prov, settings)
+                    lat = int((time.perf_counter() - t0) * 1000)
+                    self.record_health(db, provider=prov, status=status, detail=detail, latency_ms=lat)
+                elif fresh_valid and existing is not None:
+                    status = "ENABLED" if existing.status == "HEALTHY" else ("ERROR" if existing.status == "DEGRADED" else existing.status)
+                    detail = existing.detail
+                else:
+                    status = "ENABLED"
+                    detail = "Free fallback ready"
 
             row = db.scalar(select(ProviderHealth).where(ProviderHealth.provider == prov))
-            used = self.monthly_used(db, prov)
             results.append(
                 {
                     "provider": prov,
@@ -259,28 +298,83 @@ class ProviderManager:
                         "disabled" if limit == 0 else ("unlimited" if limit == -1 else f"{limit}/month")
                     ),
                     "monthly_used": used,
-                    "status": row.status if row else "UNKNOWN",
-                    "detail": row.detail if row else "",
+                    "status": row.status if row else status,
+                    "detail": row.detail if row else detail,
                     "latency_ms": row.latency_ms if row else None,
                     "checked_at": row.checked_at.isoformat() if row else None,
                 }
             )
         return results
 
+    def probe_all_health(self, db: Session) -> list[dict[str, Any]]:
+        """Perform real lightweight health/configuration probes for all registered providers."""
+        return self.get_all_providers_status(db, force_probe=True)
+
     def _live_probe(self, provider: str, settings: Any) -> tuple[str, str]:
         import httpx
 
         try:
-            with httpx.Client(timeout=3.0) as client:
+            with httpx.Client(timeout=5.0) as client:
+                if provider == "tavily":
+                    r = client.get(
+                        "https://api.tavily.com/usage",
+                        headers={"Authorization": f"Bearer {settings.tavily_api_key.strip()}"},
+                    )
+                    return self._interpret_tavily_probe(r)
+                if provider == "firecrawl":
+                    r = client.get(
+                        "https://api.firecrawl.dev/v2/team/credit-usage",
+                        headers={"Authorization": f"Bearer {settings.firecrawl_api_key.strip()}"},
+                    )
+                    return self._interpret_firecrawl_probe(r)
                 if provider == "gleif":
                     r = client.get("https://api.gleif.org/api/v1/lei-records?page[size]=1")
-                    return ("HEALTHY", f"HTTP {r.status_code}") if r.status_code < 500 else ("DEGRADED", f"HTTP {r.status_code}")
-                if provider == "searxng" and settings.searxng_base_url:
-                    r = client.get(settings.searxng_base_url.rstrip("/") + "/healthz")
-                    return ("HEALTHY", f"HTTP {r.status_code}") if r.status_code < 500 else ("DEGRADED", f"HTTP {r.status_code}")
+                    return ("ENABLED", f"HTTP {r.status_code}") if r.status_code < 500 else ("ERROR", f"HTTP {r.status_code}")
+                if provider == "searxng" and settings.searxng_base_url.strip():
+                    r = client.get(settings.searxng_base_url.strip().rstrip("/") + "/healthz")
+                    return ("ENABLED", f"HTTP {r.status_code}") if r.status_code < 400 else ("ERROR", f"HTTP {r.status_code}")
         except Exception as exc:
-            return "DEGRADED", f"Probe unreachable: {type(exc).__name__}"
-        return "HEALTHY", "Configured and ready"
+            return "ERROR", f"Connection failed: {type(exc).__name__}"
+        return "ENABLED", "Configured and ready"
+
+    @staticmethod
+    def _interpret_tavily_probe(resp: Any) -> tuple[str, str]:
+        if resp.status_code in (401, 403):
+            return "ERROR", f"Authentication failed (HTTP {resp.status_code})"
+        if resp.status_code == 429:
+            return "QUOTA_EXCEEDED", "Quota or rate limit exceeded (HTTP 429)"
+        if resp.status_code >= 400:
+            return "ERROR", f"Tavily API error (HTTP {resp.status_code})"
+        data = resp.json() if resp.content else {}
+        acct = data.get("account") or {}
+        key_info = data.get("key") or {}
+        plan_limit = acct.get("plan_limit")
+        plan_usage = acct.get("plan_usage") or 0
+        key_limit = key_info.get("limit")
+        key_usage = key_info.get("usage") or 0
+        if (plan_limit is not None and plan_usage >= plan_limit) or (key_limit is not None and key_usage >= key_limit):
+            return "QUOTA_EXCEEDED", f"Tavily API quota exhausted ({plan_usage}/{plan_limit})"
+        plan_name = acct.get("current_plan") or "Active"
+        if plan_limit is not None:
+            return "ENABLED", f"Authenticated ({plan_name}, {max(0, plan_limit - plan_usage)} credits remaining)"
+        return "ENABLED", f"Authenticated ({plan_name})"
+
+    @staticmethod
+    def _interpret_firecrawl_probe(resp: Any) -> tuple[str, str]:
+        if resp.status_code in (401, 403):
+            return "ERROR", f"Authentication failed (HTTP {resp.status_code})"
+        if resp.status_code in (402, 429):
+            return "QUOTA_EXCEEDED", f"Firecrawl quota exceeded (HTTP {resp.status_code})"
+        if resp.status_code >= 400:
+            return "ERROR", f"Firecrawl API error (HTTP {resp.status_code})"
+        data = (resp.json() if resp.content else {}).get("data") or {}
+        remaining = data.get("remainingCredits")
+        plan_credits = data.get("planCredits")
+        if remaining is not None and remaining <= 0:
+            return "QUOTA_EXCEEDED", f"Firecrawl credits exhausted (0/{plan_credits or 0} remaining)"
+        if remaining is not None:
+            return "ENABLED", f"Authenticated ({remaining} credits remaining)"
+        return "ENABLED", "Authenticated"
 
 
 provider_manager = ProviderManager()

@@ -59,7 +59,7 @@ def search_web_public(
         if res is not None:
             t0 = time.perf_counter()
             try:
-                hits = _search_tavily(norm_q, settings.tavily_api_key, max_results, settings.provider_timeout_seconds)
+                hits = _search_tavily(norm_q, settings.tavily_api_key.strip(), max_results, settings.provider_timeout_seconds)
                 lat = int((time.perf_counter() - t0) * 1000)
                 provider_manager.finalize_reservation(
                     db, res, provider="tavily", operation="search", job_id=job_id, success=True, latency_ms=lat
@@ -136,7 +136,7 @@ def _search_tavily(query: str, api_key: str, max_results: int, timeout: int) -> 
         resp = client.post(
             "https://api.tavily.com/search",
             json={
-                "api_key": api_key,
+                "api_key": api_key.strip(),
                 "query": query,
                 "max_results": max_results,
                 "search_depth": "basic",

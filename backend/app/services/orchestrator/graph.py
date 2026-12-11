@@ -7,7 +7,7 @@ from typing import Any, TypedDict
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -144,7 +144,7 @@ def _record_agent_run(
     db.commit()
 
 
-def execute_research_workflow(job_id_str: str) -> str:
+def execute_research_workflow(job_id_str: str, *, allow_running_retry: bool = False) -> str:
     """Run the complete LangGraph research pipeline for a ResearchJob."""
     token = job_id_ctx.set(job_id_str)
     job_uuid = uuid.UUID(job_id_str)
@@ -158,6 +158,9 @@ def execute_research_workflow(job_id_str: str) -> str:
             if job.status in ("COMPLETED", "PARTIAL", "CANCELLED"):
                 logger.info("Skipping duplicate/terminal ResearchJob %s (status=%s)", job_id_str, job.status)
                 return job.status
+            if job.status == "RUNNING" and not allow_running_retry:
+                logger.info("Skipping duplicate active ResearchJob %s (already RUNNING)", job_id_str)
+                return job.status
 
             company = db.scalar(select(Company).where(Company.id == job.company_id))
             lead = db.scalar(select(Lead).where(Lead.id == job.lead_id)) if job.lead_id else None
@@ -167,11 +170,26 @@ def execute_research_workflow(job_id_str: str) -> str:
                 db.commit()
                 return "FAILED"
 
-            job.status = "RUNNING"
-            job.started_at = datetime.now(timezone.utc)
-            job.current_stage = "HYDRATING"
-            job.progress_pct = 5
-            db.commit()
+            now = datetime.now(timezone.utc)
+            if job.status == "QUEUED":
+                claimed = db.execute(
+                    update(ResearchJob)
+                    .where(ResearchJob.id == job_uuid, ResearchJob.status == "QUEUED")
+                    .values(status="RUNNING", started_at=now, current_stage="HYDRATING", progress_pct=5)
+                ).rowcount
+                if not claimed:
+                    db.rollback()
+                    refreshed = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+                    logger.info("Skipping duplicate ResearchJob %s already claimed by another worker", job_id_str)
+                    return refreshed.status if refreshed else "SKIPPED"
+                db.commit()
+                db.refresh(job)
+            else:
+                job.status = "RUNNING"
+                job.started_at = job.started_at or now
+                job.current_stage = "HYDRATING"
+                job.progress_pct = 5
+                db.commit()
             job_event_bus.publish(job_id_str, "started", {"status": "RUNNING", "stage": "HYDRATING", "progress_pct": 5})
 
             prior_count = (

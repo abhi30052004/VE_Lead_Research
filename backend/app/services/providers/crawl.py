@@ -138,7 +138,7 @@ def fetch_page(
         if res is not None:
             t0 = time.perf_counter()
             try:
-                page = _crawl_firecrawl(safe_url, settings.firecrawl_api_key, settings.provider_timeout_seconds)
+                page = _crawl_firecrawl(safe_url, settings.firecrawl_api_key.strip(), settings.provider_timeout_seconds)
                 lat = int((time.perf_counter() - t0) * 1000)
                 provider_manager.finalize_reservation(
                     db, res, provider="firecrawl", operation="crawl", job_id=job_id, success=True, latency_ms=lat
@@ -190,8 +190,8 @@ def fetch_page(
 def _crawl_firecrawl(url: str, api_key: str, timeout: int) -> CrawledPage:
     with httpx.Client(timeout=timeout) as client:
         resp = client.post(
-            "https://api.firecrawl.dev/v1/scrape",
-            headers={"Authorization": f"Bearer {api_key}"},
+            "https://api.firecrawl.dev/v2/scrape",
+            headers={"Authorization": f"Bearer {api_key.strip()}"},
             json={"url": url, "formats": ["markdown", "html"]},
         )
         resp.raise_for_status()

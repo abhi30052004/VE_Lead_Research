@@ -343,3 +343,197 @@ def test_demo_username_password_login_logout_and_brute_force(client, auth_tokens
     monkeypatch.setenv("DEMO_MODE", "false")
     monkeypatch.setenv("DEMO_ADMIN_PASSWORD_HASH", "")
     get_settings.cache_clear()
+
+
+def test_tavily_and_firecrawl_provider_status_states(client, auth_tokens, db_session, monkeypatch):
+    import httpx
+    from app.db.models import ProviderHealth, ProviderUsageLog
+    from app.services.providers.manager import current_month_key
+
+    headers = {"Authorization": f"Bearer {auth_tokens['admin']}"}
+
+    def _clear_health():
+        db_session.query(ProviderHealth).delete()
+        db_session.query(ProviderUsageLog).delete()
+        db_session.commit()
+
+    def _by_name(resp_json):
+        return {item["provider"]: item for item in resp_json["data"]["providers"]}
+
+    try:
+        # 1. Missing API keys with non-zero limit -> DISABLED
+        _clear_health()
+        monkeypatch.setenv("TAVILY_API_KEY", "")
+        monkeypatch.setenv("FIRECRAWL_API_KEY", "")
+        monkeypatch.setenv("TAVILY_MONTHLY_LIMIT", "1000")
+        monkeypatch.setenv("FIRECRAWL_MONTHLY_LIMIT", "1000")
+        get_settings.cache_clear()
+
+        p_missing = _by_name(client.get("/api/v1/providers", headers=headers).json())
+        assert p_missing["tavily"]["status"] == "DISABLED"
+        assert p_missing["firecrawl"]["status"] == "DISABLED"
+
+        # 2. Keys set but monthly_limit == 0 -> DISABLED (with explicit reason)
+        monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key-123456")
+        monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-test-key-123456")
+        monkeypatch.setenv("TAVILY_MONTHLY_LIMIT", "0")
+        monkeypatch.setenv("FIRECRAWL_MONTHLY_LIMIT", "0")
+        get_settings.cache_clear()
+
+        p_zero = _by_name(client.get("/api/v1/providers", headers=headers).json())
+        assert p_zero["tavily"]["status"] == "DISABLED"
+        assert "limit is set to 0" in p_zero["tavily"]["detail"]
+        assert p_zero["firecrawl"]["status"] == "DISABLED"
+
+        # 3. Valid credentials & quota > 0 -> verified ENABLED via HTTP probe
+        seen_auth = {}
+        orig_get = httpx.Client.get
+
+        class FakeResp:
+            def __init__(self, status_code, payload):
+                self.status_code = status_code
+                self._payload = payload
+                self.content = b"{}"
+
+            def json(self):
+                return self._payload
+
+        def fake_get_valid(self, url, headers=None, **kw):
+            if self is client:
+                return orig_get(self, url, headers=headers, **kw)
+            seen_auth[str(url)] = (headers or {}).get("Authorization", "")
+            if "tavily.com/usage" in str(url):
+                return FakeResp(200, {"account": {"current_plan": "Researcher", "plan_usage": 5, "plan_limit": 1000}, "key": {"usage": 5, "limit": None}})
+            if "firecrawl.dev/v2/team/credit-usage" in str(url):
+                return FakeResp(200, {"success": True, "data": {"remainingCredits": 950, "planCredits": 1000}})
+            return FakeResp(200, {})
+
+        monkeypatch.setenv("TAVILY_MONTHLY_LIMIT", "1000")
+        monkeypatch.setenv("FIRECRAWL_MONTHLY_LIMIT", "1000")
+        get_settings.cache_clear()
+        monkeypatch.setattr(httpx.Client, "get", fake_get_valid)
+
+        p_ok = _by_name(client.get("/api/v1/providers", headers=headers).json())
+        assert p_ok["tavily"]["status"] == "ENABLED"
+        assert p_ok["firecrawl"]["status"] == "ENABLED"
+        assert seen_auth["https://api.tavily.com/usage"] == "Bearer tvly-test-key-123456"
+        assert seen_auth["https://api.firecrawl.dev/v2/team/credit-usage"] == "Bearer fc-test-key-123456"
+
+        # 4. Invalid API key (401/403) -> ERROR
+        def fake_get_invalid(self, url, headers=None, **kw):
+            if self is client:
+                return orig_get(self, url, headers=headers, **kw)
+            if "tavily.com" in str(url):
+                return FakeResp(401, {"detail": "Unauthorized"})
+            if "firecrawl.dev" in str(url):
+                return FakeResp(403, {"error": "Invalid key"})
+            return FakeResp(200, {})
+
+        monkeypatch.setattr(httpx.Client, "get", fake_get_invalid)
+        p_err = _by_name(client.get("/api/v1/providers/health", headers=headers).json())
+        assert p_err["tavily"]["status"] == "ERROR"
+        assert p_err["firecrawl"]["status"] == "ERROR"
+
+        # 5. Connectivity failure -> ERROR
+        def fake_get_conn_err(self, url, headers=None, **kw):
+            if self is client:
+                return orig_get(self, url, headers=headers, **kw)
+            raise httpx.ConnectError("Network unreachable")
+
+        monkeypatch.setattr(httpx.Client, "get", fake_get_conn_err)
+        p_net = _by_name(client.get("/api/v1/providers/health", headers=headers).json())
+        assert p_net["tavily"]["status"] == "ERROR"
+        assert "Connection failed" in p_net["tavily"]["detail"]
+        assert p_net["firecrawl"]["status"] == "ERROR"
+
+        # 6. Provider API quota exhaustion -> QUOTA_EXCEEDED
+        def fake_get_quota(self, url, headers=None, **kw):
+            if self is client:
+                return orig_get(self, url, headers=headers, **kw)
+            if "tavily.com" in str(url):
+                return FakeResp(200, {"account": {"current_plan": "Researcher", "plan_usage": 1000, "plan_limit": 1000}, "key": {"usage": 1000, "limit": None}})
+            if "firecrawl.dev" in str(url):
+                return FakeResp(200, {"success": True, "data": {"remainingCredits": 0, "planCredits": 1000}})
+            return FakeResp(200, {})
+
+        monkeypatch.setattr(httpx.Client, "get", fake_get_quota)
+        p_q = _by_name(client.get("/api/v1/providers/health", headers=headers).json())
+        assert p_q["tavily"]["status"] == "QUOTA_EXCEEDED"
+        assert p_q["firecrawl"]["status"] == "QUOTA_EXCEEDED"
+
+        # 7. Local monthly quota exhaustion -> QUOTA_EXCEEDED even without remote call
+        monkeypatch.setenv("TAVILY_MONTHLY_LIMIT", "1")
+        get_settings.cache_clear()
+        db_session.add(
+            ProviderUsageLog(
+                provider="tavily",
+                operation="search",
+                month_key=current_month_key(),
+                units=1,
+                success=True,
+                cached=False,
+            )
+        )
+        db_session.commit()
+        p_local_q = _by_name(client.get("/api/v1/providers", headers=headers).json())
+        assert p_local_q["tavily"]["status"] == "QUOTA_EXCEEDED"
+    finally:
+        _clear_health()
+        monkeypatch.setenv("TAVILY_API_KEY", "")
+        monkeypatch.setenv("FIRECRAWL_API_KEY", "")
+        monkeypatch.setenv("TAVILY_MONTHLY_LIMIT", "0")
+        monkeypatch.setenv("FIRECRAWL_MONTHLY_LIMIT", "0")
+        get_settings.cache_clear()
+
+
+def test_health_ready_reports_redis_broker_result_backend_and_worker(client, monkeypatch):
+    from app.api.v1 import health as health_mod
+
+    try:
+        # 1. Non-eager mode with Redis completely unavailable
+        monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "false")
+        get_settings.cache_clear()
+        monkeypatch.setattr(health_mod, "check_redis_endpoint", lambda url, timeout=0.6: (False, "TimeoutError: Redis down"))
+
+        r_down = client.get("/api/v1/health/ready")
+        assert r_down.status_code == 200
+        d_down = r_down.json()["data"]
+        assert d_down["ready"] is True
+        assert d_down["database"] is True
+        assert d_down["redis"] is False
+        assert d_down["broker"]["ok"] is False
+        assert d_down["result_backend"]["ok"] is False
+        assert d_down["worker"]["ok"] is False
+
+        # 2. Broker healthy, result_backend down, worker online
+        from app.workers.celery_app import celery_app
+
+        class FakeInspect:
+            def ping(self):
+                return {"celery@worker-1": {"ok": "pong"}}
+
+            def active(self):
+                return {"celery@worker-1": [{"id": "t1"}]}
+
+            def reserved(self):
+                return {"celery@worker-1": []}
+
+        monkeypatch.setattr(
+            health_mod,
+            "check_redis_endpoint",
+            lambda url, timeout=0.6: (False, "Backend down") if url.endswith("/2") else (True, "PONG"),
+        )
+        monkeypatch.setattr(celery_app.control, "inspect", lambda timeout=0.6: FakeInspect())
+
+        r_up = client.get("/api/v1/health/ready")
+        assert r_up.status_code == 200
+        d_up = r_up.json()["data"]
+        assert d_up["redis"] is True
+        assert d_up["broker"]["ok"] is True
+        assert d_up["result_backend"]["ok"] is False
+        assert d_up["worker"]["ok"] is True
+        assert d_up["worker"]["workers"] == ["celery@worker-1"]
+        assert d_up["worker"]["active_tasks"] == 1
+    finally:
+        monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "true")
+        get_settings.cache_clear()

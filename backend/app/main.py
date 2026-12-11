@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import uuid
 from contextlib import asynccontextmanager
 
@@ -28,7 +30,38 @@ async def lifespan(_app: FastAPI):
     with session_scope() as db:
         ensure_bootstrap_admin(db)
     logger.info("VE AI Lead Research API started.")
-    yield
+
+    sweeper_task: asyncio.Task[None] | None = None
+    settings = get_settings()
+    if settings.app_env != "test" and not settings.celery_task_always_eager:
+
+        def _sweep_once() -> int:
+            from app.services.orchestrator.outbox import recover_outbox_events
+
+            with session_scope() as db:
+                return recover_outbox_events(db)
+
+        async def _outbox_sweeper() -> None:
+            while True:
+                try:
+                    recovered = await asyncio.to_thread(_sweep_once)
+                    if recovered:
+                        logger.info("Outbox sweeper recovered/dispatched %d event(s).", recovered)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("Outbox sweeper iteration failed: %s", exc)
+                await asyncio.sleep(15)
+
+        sweeper_task = asyncio.create_task(_outbox_sweeper())
+
+    try:
+        yield
+    finally:
+        if sweeper_task is not None:
+            sweeper_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await sweeper_task
 
 
 def create_app() -> FastAPI:

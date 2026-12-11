@@ -8,6 +8,7 @@ import { DashboardPage } from "../pages/DashboardPage";
 import { LeadsPage } from "../pages/LeadsPage";
 import { ResearchProgressPage } from "../pages/ResearchProgressPage";
 import { ReviewQueuePage } from "../pages/ReviewQueuePage";
+import { ProvidersAdminPage } from "../pages/ProvidersAdminPage";
 import { api, getAuthToken, setAuthToken } from "../lib/api";
 
 function renderWithProviders(ui: React.ReactElement, initialRoute = "/") {
@@ -240,5 +241,37 @@ describe("VE Lead Research Frontend", () => {
     await waitFor(() => expect(logoutSpy).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(/AI-Powered Lead Research & Verification/i)).toBeInTheDocument();
     expect(getAuthToken()).toBe("");
+  });
+
+  it("displays ENABLED, DISABLED, ERROR, and QUOTA_EXCEEDED provider statuses and refreshes on health probe", async () => {
+    vi.spyOn(api, "getProviders").mockResolvedValue({
+      llm: { configured_mode: "groq", groq_primary_model: "openai/gpt-oss-120b", groq_configured: true, fallback_chain: ["groq"] },
+      providers: [
+        { provider: "tavily", configured: true, monthly_limit: 1000, monthly_limit_meaning: "1000/month", monthly_used: 2, status: "ENABLED", detail: "Authenticated (Researcher, 998 credits remaining)", checked_at: "2026-12-11T00:00:00Z" },
+        { provider: "firecrawl", configured: false, monthly_limit: 0, monthly_limit_meaning: "disabled", monthly_used: 0, status: "DISABLED", detail: "Monthly limit set to 0", checked_at: "2026-12-11T00:00:00Z" },
+      ],
+    });
+    vi.spyOn(api, "getProvidersUsage").mockResolvedValue({
+      month: "2026-12",
+      usage: [],
+      cache: { total_entries: 1, active_entries: 1 },
+      llm: {},
+    });
+    const probeSpy = vi.spyOn(api, "probeProvidersHealth").mockResolvedValue({
+      llm: { configured_mode: "groq" },
+      providers: [
+        { provider: "tavily", configured: true, monthly_limit: 1000, monthly_limit_meaning: "1000/month", monthly_used: 1000, status: "QUOTA_EXCEEDED", detail: "Quota exhausted", checked_at: "2026-12-11T00:01:00Z" },
+        { provider: "firecrawl", configured: true, monthly_limit: 1000, monthly_limit_meaning: "1000/month", monthly_used: 0, status: "ERROR", detail: "Authentication failed (HTTP 401)", checked_at: "2026-12-11T00:01:00Z" },
+      ],
+    });
+
+    renderWithProviders(<ProvidersAdminPage />);
+    expect(await screen.findByText("ENABLED")).toBeInTheDocument();
+    expect(screen.getByText("DISABLED")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Run Live Health Probe/i }));
+    await waitFor(() => expect(probeSpy).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("QUOTA_EXCEEDED")).toBeInTheDocument();
+    expect(screen.getByText("ERROR")).toBeInTheDocument();
   });
 });

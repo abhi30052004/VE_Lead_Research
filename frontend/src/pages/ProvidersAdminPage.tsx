@@ -20,12 +20,26 @@ export const ProvidersAdminPage: React.FC = () => {
     mutationFn: api.probeProvidersHealth,
     onSuccess: (res) => {
       qc.setQueryData(["providers"], res);
+      qc.invalidateQueries({ queryKey: ["providers-usage"] });
     },
   });
 
   if (isLoading) return <div className="p-6 text-sm text-slate-500">Loading provider status...</div>;
 
   const llm = provData?.llm || {};
+
+  const statusBadgeClass = (status: string) => {
+    if (status === "ENABLED" || status === "HEALTHY" || status === "READY") {
+      return "bg-emerald-50 text-emerald-700";
+    }
+    if (status === "DISABLED") {
+      return "bg-slate-100 text-slate-600";
+    }
+    if (status === "QUOTA_EXCEEDED") {
+      return "bg-amber-50 text-amber-800";
+    }
+    return "bg-rose-50 text-rose-700";
+  };
 
   return (
     <div className="space-y-6">
@@ -36,6 +50,12 @@ export const ProvidersAdminPage: React.FC = () => {
             Free-first provider fallback configuration. Monthly limit of <code>0</code> means explicitly disabled.
           </p>
         </div>
+
+      {probeMutation.isError && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          Failed to probe provider health: {(probeMutation.error as Error)?.message || "Unknown error"}
+        </div>
+      )}
         <button
           type="button"
           onClick={() => probeMutation.mutate()}
@@ -47,6 +67,12 @@ export const ProvidersAdminPage: React.FC = () => {
         </button>
       </div>
 
+      {probeMutation.isError && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          Failed to probe provider health: {(probeMutation.error as Error)?.message || "Unknown error"}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-2 text-xs">
           <h2 className="text-sm font-semibold text-slate-900">Centralized LLM Configuration</h2>
@@ -57,12 +83,30 @@ export const ProvidersAdminPage: React.FC = () => {
           <div><b>Active Fallback Chain:</b> {JSON.stringify(llm.fallback_chain || [])}</div>
         </div>
 
+      {probeMutation.isError && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          Failed to probe provider health: {(probeMutation.error as Error)?.message || "Unknown error"}
+        </div>
+      )}
+
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-2 text-xs">
           <h2 className="text-sm font-semibold text-slate-900">Cache & Monthly Usage ({usageData?.month || "-"})</h2>
           <div><b>Total Cached Fetches:</b> {usageData?.cache?.total_entries ?? 0}</div>
           <div><b>Active Unexpired Cache Entries:</b> {usageData?.cache?.active_entries ?? 0}</div>
         </div>
+
+      {probeMutation.isError && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          Failed to probe provider health: {(probeMutation.error as Error)?.message || "Unknown error"}
+        </div>
+      )}
       </div>
+
+      {probeMutation.isError && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          Failed to probe provider health: {(probeMutation.error as Error)?.message || "Unknown error"}
+        </div>
+      )}
 
       <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-x-auto">
         <table className="w-full text-left text-sm">
@@ -80,15 +124,7 @@ export const ProvidersAdminPage: React.FC = () => {
               <tr key={p.provider}>
                 <td className="px-5 py-3 font-medium text-slate-900">{p.provider}</td>
                 <td className="px-5 py-3">
-                  <span
-                    className={`rounded px-2 py-0.5 text-xs font-semibold ${
-                      p.status === "HEALTHY" || p.status === "READY"
-                        ? "bg-emerald-50 text-emerald-700"
-                        : p.status === "DISABLED"
-                        ? "bg-slate-100 text-slate-600"
-                        : "bg-amber-50 text-amber-800"
-                    }`}
-                  >
+                  <span className={`rounded px-2 py-0.5 text-xs font-semibold ${statusBadgeClass(p.status)}`}>
                     {p.status}
                   </span>
                 </td>
@@ -100,6 +136,12 @@ export const ProvidersAdminPage: React.FC = () => {
           </tbody>
         </table>
       </div>
+
+      {probeMutation.isError && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          Failed to probe provider health: {(probeMutation.error as Error)?.message || "Unknown error"}
+        </div>
+      )}
     </div>
   );
 };

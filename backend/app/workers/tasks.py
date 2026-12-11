@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+from celery.signals import worker_ready
 from sqlalchemy import delete
 
 from app.core.config import get_settings
@@ -9,21 +10,21 @@ from app.core.logging import get_logger
 from app.db.models import SourceFetch, WebhookReplay
 from app.db.session import session_scope
 from app.services.orchestrator.graph import execute_research_workflow
-from app.services.orchestrator.outbox import dispatch_outbox_events
+from app.services.orchestrator.outbox import dispatch_outbox_events, recover_outbox_events
 from app.workers.celery_app import celery_app
 
 logger = get_logger(__name__)
 
 
-@celery_app.task(name="ve.run_research_job", bind=True, max_retries=2)
+@celery_app.task(name="ve.run_research_job", bind=True, max_retries=2, ignore_result=True)
 def run_research_job_task(self, job_id: str) -> str:  # type: ignore[no-untyped-def]
     """Celery task executing the LangGraph research workflow for a job."""
+    retries_done = int(getattr(self.request, "retries", 0) or 0)
     try:
-        return execute_research_workflow(job_id)
+        return execute_research_workflow(job_id, allow_running_retry=retries_done > 0)
     except Exception as exc:
         logger.exception("Research task error for %s: %s", job_id, exc)
         eager = getattr(self.request, "called_directly", False) or get_settings().celery_task_always_eager
-        retries_done = int(getattr(self.request, "retries", 0) or 0)
         if not eager and retries_done < self.max_retries:
             raise self.retry(exc=exc, countdown=5)
 
@@ -50,13 +51,13 @@ def run_research_job_task(self, job_id: str) -> str:  # type: ignore[no-untyped-
         return "FAILED"
 
 
-@celery_app.task(name="ve.dispatch_outbox")
+@celery_app.task(name="ve.dispatch_outbox", ignore_result=True)
 def dispatch_outbox_task() -> int:
     with session_scope() as db:
-        return dispatch_outbox_events(db)
+        return recover_outbox_events(db)
 
 
-@celery_app.task(name="ve.cleanup_retention")
+@celery_app.task(name="ve.cleanup_retention", ignore_result=True)
 def cleanup_retention_task() -> dict[str, int]:
     """Enforce DPDP/GDPR retention periods for cached raw fetches & expired replay nonces."""
     settings = get_settings()
@@ -66,3 +67,15 @@ def cleanup_retention_task() -> dict[str, int]:
         r1 = db.execute(delete(SourceFetch).where(SourceFetch.created_at < raw_cutoff)).rowcount or 0
         r2 = db.execute(delete(WebhookReplay).where(WebhookReplay.expires_at < now)).rowcount or 0
     return {"deleted_source_fetches": r1, "deleted_webhook_replays": r2}
+
+
+@worker_ready.connect
+def _on_worker_ready(**_kwargs) -> None:
+    """Recover any queued outbox jobs as soon as the Celery worker connects."""
+    try:
+        with session_scope() as db:
+            recovered = recover_outbox_events(db)
+            if recovered:
+                logger.info("Recovered %d pending outbox event(s) on worker startup.", recovered)
+    except Exception as exc:
+        logger.warning("Startup outbox recovery deferred: %s", exc)
