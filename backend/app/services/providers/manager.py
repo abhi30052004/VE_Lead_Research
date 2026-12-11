@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -60,6 +60,8 @@ class ProviderManager:
             return bool(settings.searxng_base_url.strip())
         if provider == "companies_house":
             return bool(settings.companies_house_api_key.strip())
+        if provider == "fca":
+            return False
         return True
 
     def is_provider_configured(self, provider: str) -> bool:
@@ -102,9 +104,18 @@ class ProviderManager:
             return None
         mk = current_month_key()
         if limit > 0:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"ve-quota:{provider}:{mk}"})
             current = self.monthly_used(db, provider, mk)
             if current + units > limit:
                 return None
+            health = db.scalar(select(ProviderHealth).where(ProviderHealth.provider == provider))
+            if health and health.status == "QUOTA_EXCEEDED":
+                checked_at = health.checked_at
+                if checked_at.tzinfo is None:
+                    checked_at = checked_at.replace(tzinfo=timezone.utc)
+                if datetime.now(timezone.utc) - checked_at < timedelta(minutes=5):
+                    return None
 
         res = QuotaReservation(
             provider=provider,
@@ -131,7 +142,7 @@ class ProviderManager:
         cached: bool = False,
         error: str | None = None,
     ) -> None:
-        mk = current_month_key()
+        mk = reservation.month_key if reservation is not None else current_month_key()
         if reservation is not None:
             if success and not cached:
                 reservation.status = "CONSUMED"
@@ -145,13 +156,16 @@ class ProviderManager:
             operation=operation,
             job_id=job_id,
             month_key=mk,
-            units=1 if (success and not cached) else 0,
+            units=(reservation.reserved_units if reservation is not None else 1) if success and not cached else 0,
             success=success,
             latency_ms=latency_ms,
             cached=cached,
             error=error,
         )
         db.add(log)
+        if cached:
+            db.flush()
+            return
         if success:
             runtime_status = "ENABLED"
             runtime_detail = "OK"
@@ -259,7 +273,7 @@ class ProviderManager:
                 self.record_health(db, provider=prov, status=status, detail=detail, latency_ms=0)
             elif not has_creds:
                 status = "DISABLED"
-                detail = "Credentials or base URL missing"
+                detail = "No FCA lookup is implemented" if prov == "fca" else "Credentials or base URL missing"
                 self.record_health(db, provider=prov, status=status, detail=detail, latency_ms=0)
             elif limit > 0 and used >= limit:
                 status = "QUOTA_EXCEEDED"
@@ -285,8 +299,8 @@ class ProviderManager:
                     status = "ENABLED" if existing.status == "HEALTHY" else ("ERROR" if existing.status == "DEGRADED" else existing.status)
                     detail = existing.detail
                 else:
-                    status = "ENABLED"
-                    detail = "Free fallback ready"
+                    status = "UNVERIFIED"
+                    detail = "No recent successful connectivity check"
 
             row = db.scalar(select(ProviderHealth).where(ProviderHealth.provider == prov))
             results.append(
@@ -298,8 +312,8 @@ class ProviderManager:
                         "disabled" if limit == 0 else ("unlimited" if limit == -1 else f"{limit}/month")
                     ),
                     "monthly_used": used,
-                    "status": row.status if row else status,
-                    "detail": row.detail if row else detail,
+                    "status": status,
+                    "detail": detail,
                     "latency_ms": row.latency_ms if row else None,
                     "checked_at": row.checked_at.isoformat() if row else None,
                 }
@@ -329,13 +343,13 @@ class ProviderManager:
                     return self._interpret_firecrawl_probe(r)
                 if provider == "gleif":
                     r = client.get("https://api.gleif.org/api/v1/lei-records?page[size]=1")
-                    return ("ENABLED", f"HTTP {r.status_code}") if r.status_code < 500 else ("ERROR", f"HTTP {r.status_code}")
+                    return ("ENABLED" if r.is_success else "ERROR", f"HTTP {r.status_code}")
                 if provider == "searxng" and settings.searxng_base_url.strip():
                     r = client.get(settings.searxng_base_url.strip().rstrip("/") + "/healthz")
-                    return ("ENABLED", f"HTTP {r.status_code}") if r.status_code < 400 else ("ERROR", f"HTTP {r.status_code}")
+                    return ("ENABLED" if r.is_success else "ERROR", f"HTTP {r.status_code}")
         except Exception as exc:
             return "ERROR", f"Connection failed: {type(exc).__name__}"
-        return "ENABLED", "Configured and ready"
+        return "UNVERIFIED", "Availability is measured during research requests"
 
     @staticmethod
     def _interpret_tavily_probe(resp: Any) -> tuple[str, str]:

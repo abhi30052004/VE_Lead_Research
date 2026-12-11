@@ -3,8 +3,8 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session, load_only
 
 from app.api.v1.deps import get_request_id, require_role
 from app.db.models import (
@@ -25,6 +25,7 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.schemas.common import ok_response
+from app.services.pipeline.report_content import load_company_report
 
 router = APIRouter(prefix="/companies", tags=["companies"])
 
@@ -76,12 +77,20 @@ def get_company_intelligence(
     company_id: uuid.UUID,
     request: Request,
     job_id: uuid.UUID | None = Query(default=None),
+    include_details: bool = Query(default=True),
     _user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
     company = db.scalar(select(Company).where(Company.id == company_id))
     if company is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
+    company_data = {
+        "id": str(company.id),
+        "name": company.name,
+        "domain": company.domain,
+        "country": company.country,
+        "industry": company.industry,
+    }
 
     if job_id:
         job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id, ResearchJob.company_id == company_id))
@@ -91,29 +100,44 @@ def get_company_intelligence(
         )
 
     if job is None:
+        if job_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found for this company")
         return ok_response(
             {
-                "company": {
-                    "id": str(company.id),
-                    "name": company.name,
-                    "domain": company.domain,
-                    "country": company.country,
-                    "industry": company.industry,
-                },
-                "latest_job": None,
+                "company": company_data,
+                "job": None,
+                "report": None,
             },
             request_id=get_request_id(request),
         )
 
-    snapshots = list(db.scalars(select(WebsiteSnapshot).where(WebsiteSnapshot.job_id == job.id)).all())
-    reg_records = list(db.scalars(select(RegistryRecord).where(RegistryRecord.job_id == job.id)).all())
-    socials = list(db.scalars(select(SocialProfile).where(SocialProfile.job_id == job.id)).all())
-    conflicts = list(db.scalars(select(Conflict).where(Conflict.job_id == job.id)).all())
-    risk_flags = list(db.scalars(select(RiskFlag).where(RiskFlag.job_id == job.id)).all())
-    evidence = list(db.scalars(select(Evidence).where(Evidence.job_id == job.id).order_by(Evidence.retrieved_at.asc())).all())
-    scorecard = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id))
+    job_data = {
+        "id": str(job.id),
+        "status": job.status,
+        "depth": job.depth,
+        "progress_pct": job.progress_pct,
+        "current_stage": job.current_stage,
+        "retry_count": job.retry_count,
+        "execution_id": job.execution_id,
+        "created_at": job.created_at.isoformat(),
+        "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+    }
+    report = load_company_report(db, job, company).model_dump(mode="json")
+    if not include_details:
+        return ok_response({"company": company_data, "job": job_data, "report": report}, request_id=get_request_id(request))
+
+    snapshots = list(db.scalars(select(WebsiteSnapshot).where(WebsiteSnapshot.job_id == job.id, WebsiteSnapshot.fetched_at >= (job.started_at or job.created_at))).all())
+    reg_records = list(db.scalars(select(RegistryRecord).where(RegistryRecord.job_id == job.id, RegistryRecord.created_at >= (job.started_at or job.created_at))).all())
+    socials = list(db.scalars(select(SocialProfile).where(SocialProfile.job_id == job.id, SocialProfile.created_at >= (job.started_at or job.created_at))).all())
+    conflicts = list(db.scalars(select(Conflict).where(Conflict.job_id == job.id, Conflict.created_at >= (job.started_at or job.created_at))).all())
+    risk_flags = list(db.scalars(select(RiskFlag).where(RiskFlag.job_id == job.id, RiskFlag.created_at >= (job.started_at or job.created_at))).all())
+    evidence = list(db.scalars(select(Evidence).where(Evidence.job_id == job.id, Evidence.retrieved_at >= (job.started_at or job.created_at)).order_by(Evidence.retrieved_at.asc())).all())
+    if job.status == "QUEUED" and not job.started_at:
+        snapshots, reg_records, socials, conflicts, risk_flags, evidence = [], [], [], [], [], []
+    finalized = job.status in {"COMPLETED", "PARTIAL"}
+    scorecard = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id)) if finalized else None
     factors = list(db.scalars(select(ScoreFactor).where(ScoreFactor.scorecard_id == scorecard.id)).all()) if scorecard else []
-    triage = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id))
+    triage = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id)) if finalized else None
 
     reg_payload = []
     for rr in reg_records:
@@ -128,6 +152,7 @@ def get_company_intelligence(
                 "legal_name": rr.legal_name,
                 "legal_status": rr.legal_status,
                 "registered_address": rr.registered_address,
+                "incorporation_date": rr.record.get("date_of_creation"),
                 "match_confidence": rr.match_confidence,
                 "match_reasoning": rr.match_reasoning,
                 "officers": [
@@ -139,25 +164,9 @@ def get_company_intelligence(
 
     return ok_response(
         {
-            "company": {
-                "id": str(company.id),
-                "name": company.name,
-                "domain": company.domain,
-                "country": company.country,
-                "industry": company.industry,
-            },
-            "job": {
-                "id": str(job.id),
-                "status": job.status,
-                "depth": job.depth,
-                "progress_pct": job.progress_pct,
-                "current_stage": job.current_stage,
-                "retry_count": job.retry_count,
-                "execution_id": job.execution_id,
-                "partial_results": job.partial_results,
-                "created_at": job.created_at.isoformat(),
-                "completed_at": job.completed_at.isoformat() if job.completed_at else None,
-            },
+            "report": report,
+            "company": company_data,
+            "job": {**job_data, "partial_results": job.partial_results},
             "website_snapshots": [
                 {
                     "url": s.url,
@@ -279,18 +288,20 @@ def get_company_research_history(
     if company is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
 
-    jobs = list(
-        db.scalars(
-            select(ResearchJob)
-            .where(ResearchJob.company_id == company_id)
-            .order_by(ResearchJob.created_at.desc())
-        ).all()
+    evidence_count = (
+        select(func.count(Evidence.id)).where(Evidence.job_id == ResearchJob.id).correlate(ResearchJob).scalar_subquery()
+    )
+    jobs = db.execute(
+        select(ResearchJob, TriageDecision.tier, TriageDecision.action, Scorecard.risk, Scorecard.opportunity, evidence_count)
+        .options(load_only(ResearchJob.id, ResearchJob.status, ResearchJob.depth, ResearchJob.retry_count,
+                           ResearchJob.execution_id, ResearchJob.created_at, ResearchJob.completed_at))
+        .outerjoin(TriageDecision, TriageDecision.job_id == ResearchJob.id)
+        .outerjoin(Scorecard, Scorecard.job_id == ResearchJob.id)
+        .where(ResearchJob.company_id == company_id)
+        .order_by(ResearchJob.created_at.desc())
     )
     history = []
-    for j in jobs:
-        sc = db.scalar(select(Scorecard).where(Scorecard.job_id == j.id))
-        td = db.scalar(select(TriageDecision).where(TriageDecision.job_id == j.id))
-        ev_count = db.query(Evidence).filter(Evidence.job_id == j.id).count()
+    for j, tier, action, risk, opportunity, ev_count in jobs:
         history.append(
             {
                 "job_id": str(j.id),
@@ -299,10 +310,10 @@ def get_company_research_history(
                 "retry_count": j.retry_count,
                 "execution_id": j.execution_id,
                 "evidence_count": ev_count,
-                "triage_tier": td.tier if td else None,
-                "triage_action": td.action if td else None,
-                "risk": sc.risk if sc else None,
-                "opportunity": sc.opportunity if sc else None,
+                "triage_tier": tier,
+                "triage_action": action,
+                "risk": risk,
+                "opportunity": opportunity,
                 "created_at": j.created_at.isoformat(),
                 "completed_at": j.completed_at.isoformat() if j.completed_at else None,
             }

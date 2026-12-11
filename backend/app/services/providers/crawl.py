@@ -4,6 +4,7 @@ import hashlib
 import re
 import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -16,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
-from app.core.security import SSRFError, sanitize_untrusted_text, validate_url_ssrf
+from app.core.security import SSRFError, resolve_public_addresses, sanitize_untrusted_text, validate_url_ssrf
 from app.services.providers.manager import provider_manager
 
 logger = get_logger(__name__)
@@ -44,6 +45,7 @@ class CrawledPage:
     social_links: dict[str, str] = field(default_factory=dict)
     content_hash: str = ""
     provider: str = "http_crawler"
+    relevant_links: list[str] = field(default_factory=list)
 
 
 def _safe_fetch_with_redirects(
@@ -53,28 +55,36 @@ def _safe_fetch_with_redirects(
     http_client: httpx.Client | None = None,
 ) -> tuple[str, int, str]:
     """Fetch a URL validating SSRF on the initial URL and every redirect target."""
-    current = validate_url_ssrf(url)
+    current = url
     headers = {
         "User-Agent": "VELeadResearchBot/1.0 (+https://virtualemployee.com; public-info-check)",
         "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
     }
-    own_client = http_client is None
-    client = http_client or httpx.Client(timeout=timeout, follow_redirects=False)
-    try:
-        for _ in range(max_hops + 1):
-            resp = client.get(current, headers=headers)
+    for _ in range(max_hops + 1):
+        target = httpx.URL(validate_url_ssrf(current, resolve_dns=False))
+        port = target.port or (443 if target.scheme == "https" else 80)
+        addresses = resolve_public_addresses(target.host, port)
+        pinned = target.copy_with(host=addresses[0])
+        connection = nullcontext(http_client) if http_client else httpx.Client(timeout=timeout, trust_env=False)
+        with connection as client, client.stream(
+            "GET", pinned, headers={**headers, "Host": target.netloc.decode("ascii")},
+            extensions={"sni_hostname": target.host}, follow_redirects=False,
+        ) as resp:
             if resp.status_code in (301, 302, 303, 307, 308):
                 loc = resp.headers.get("location")
                 if not loc:
                     break
-                next_url = urljoin(current, loc)
-                current = validate_url_ssrf(next_url)
+                current = urljoin(current, loc)
                 continue
-            return str(resp.url), resp.status_code, resp.text
-        return current, 310, ""
-    finally:
-        if own_client:
-            client.close()
+            if not resp.is_success:
+                return current, resp.status_code, ""
+            content = bytearray()
+            for chunk in resp.iter_bytes(chunk_size=65536):
+                content.extend(chunk)
+                if len(content) >= 2_000_000:
+                    break
+            return current, resp.status_code, content[:2_000_000].decode(resp.encoding or "utf-8", errors="replace")
+    return current, 310, ""
 
 
 def _is_allowed_by_robots(
@@ -121,8 +131,11 @@ def fetch_page(
     settings = get_settings()
     try:
         safe_url = validate_url_ssrf(url)
-    except SSRFError as exc:
-        logger.warning("Blocked SSRF URL %s: %s", url, exc)
+    except SSRFError:
+        logger.warning("Rejected an unsafe crawler destination")
+        return None
+
+    if not _is_allowed_by_robots(safe_url, safe_url, settings.provider_timeout_seconds, robots_cache=robots_cache):
         return None
 
     cached = provider_manager.get_cached(db, "crawl", safe_url)
@@ -154,10 +167,6 @@ def fetch_page(
                 )
 
     # 2. Free fallback: SafeHttpCrawler (httpx + trafilatura + BeautifulSoup + robots.txt)
-    if not _is_allowed_by_robots(safe_url, safe_url, settings.provider_timeout_seconds, robots_cache=robots_cache):
-        logger.info("Skipping URL disallowed by robots.txt: %s", safe_url)
-        return None
-
     t0 = time.perf_counter()
     try:
         final_url, status_code, html = _safe_fetch_with_redirects(
@@ -198,13 +207,20 @@ def _crawl_firecrawl(url: str, api_key: str, timeout: int) -> CrawledPage:
         data = resp.json().get("data", {})
     html = data.get("html", "")
     md = data.get("markdown", "")
-    page = extract_page_signals(url, data.get("metadata", {}).get("sourceURL", url), 200, html, provider="firecrawl")
+    metadata = data.get("metadata") or {}
+    final_url = validate_url_ssrf(metadata.get("sourceURL") or url)
+    status_code = int(metadata.get("statusCode") or 200)
+    if not (200 <= status_code < 300) or not (html or md):
+        raise ValueError("Firecrawl did not return accessible page content")
+    page = extract_page_signals(url, final_url, status_code, html, provider="firecrawl")
     if md and len(md) > len(page.text):
         page.text = sanitize_untrusted_text(md, max_len=12000)
     return page
 
 
 def extract_page_signals(url: str, final_url: str, status_code: int, html: str, provider: str = "http_crawler") -> CrawledPage:
+    if not html:
+        return CrawledPage(url=url, final_url=final_url, status_code=status_code, title="", text="", provider=provider)
     soup = BeautifulSoup(html or "", "html.parser")
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
     extracted = trafilatura.extract(html or "", include_comments=False, include_tables=True) or ""
@@ -222,6 +238,14 @@ def extract_page_signals(url: str, final_url: str, status_code: int, html: str, 
             social_links[platform] = m.group(0)
 
     content_hash = hashlib.sha256((clean_text or html or "").encode("utf-8")).hexdigest()
+    origin = urlparse(final_url)
+    relevant_links = []
+    for link in soup.select("a[href]"):
+        target = urlparse(urljoin(final_url, str(link.get("href"))))
+        if target.netloc == origin.netloc and target.scheme == origin.scheme and any(
+            keyword in target.path.lower() for keyword in _IMPORTANT_PAGE_KEYWORDS
+        ):
+            relevant_links.append(target._replace(fragment="", query="").geturl())
     return CrawledPage(
         url=url,
         final_url=final_url,
@@ -233,6 +257,7 @@ def extract_page_signals(url: str, final_url: str, status_code: int, html: str, 
         social_links=social_links,
         content_hash=content_hash,
         provider=provider,
+        relevant_links=list(dict.fromkeys(relevant_links))[:20],
     )
 
 
@@ -251,6 +276,8 @@ def crawl_company_site(
     root_page = fetch_page(db, root_url, job_id=job_id, http_client=http_client, robots_cache=robots_cache)
     if root_page is None:
         return []
+    if not 200 <= root_page.status_code < 300:
+        return [root_page]
 
     pages: list[CrawledPage] = [root_page]
     seen = {root_page.final_url.rstrip("/"), root_url.rstrip("/")}
@@ -259,8 +286,7 @@ def crawl_company_site(
     base = f"{parsed_root.scheme}://{parsed_root.netloc}"
     candidate_paths = ["/about", "/about-us", "/services", "/contact", "/contact-us", "/team", "/careers", "/portfolio"]
 
-    # Also inspect raw HTML links from root if reachable
-    for path in candidate_paths:
+    for path in (*root_page.relevant_links, *candidate_paths)[: cap + len(candidate_paths)]:
         if len(pages) >= cap:
             break
         target = urljoin(base, path)

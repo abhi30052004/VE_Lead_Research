@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ShieldAlert } from "lucide-react";
 import { api, ReviewQueueItem } from "../lib/api";
+import { PageLoader } from "../components/PageLoader";
 import { TriageBadge } from "../components/TriageBadge";
 
 export const ReviewQueuePage: React.FC = () => {
@@ -10,7 +11,7 @@ export const ReviewQueuePage: React.FC = () => {
   const [tierFilter, setTierFilter] = useState("");
   const [overrideTarget, setOverrideTarget] = useState<ReviewQueueItem | null>(null);
   const [overrideTier, setOverrideTier] = useState<"LOW" | "MEDIUM" | "HIGH">("LOW");
-  const [overrideAction, setOverrideAction] = useState<"PROCEED" | "REVIEW" | "ESCALATE">("PROCEED");
+  const overrideAction = ({ LOW: "PROCEED", MEDIUM: "REVIEW", HIGH: "ESCALATE" } as const)[overrideTier];
   const [reason, setReason] = useState("");
 
   const { data: items = [], isLoading, isError, error } = useQuery({
@@ -31,6 +32,8 @@ export const ReviewQueuePage: React.FC = () => {
       setReason("");
       qc.invalidateQueries({ queryKey: ["review-queue"] });
       qc.invalidateQueries({ queryKey: ["leads"] });
+      qc.invalidateQueries({ queryKey: ["company-intel"] });
+      qc.invalidateQueries({ queryKey: ["json-report"] });
     },
   });
 
@@ -59,7 +62,7 @@ export const ReviewQueuePage: React.FC = () => {
       )}
 
       {isLoading ? (
-        <div className="p-6 text-sm text-slate-500">Loading review queue...</div>
+        <PageLoader label="Loading review queue..." />
       ) : isError ? (
         <div className="rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{(error as Error).message}</div>
       ) : items.length === 0 ? (
@@ -72,7 +75,7 @@ export const ReviewQueuePage: React.FC = () => {
             <div key={item.job_id} className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
               <div className="space-y-1">
                 <div className="flex items-center gap-2.5">
-                  <Link to={`/companies/${item.company_id}`} className="text-base font-semibold text-slate-900 hover:text-indigo-600">
+                  <Link to={`/companies/${item.company_id}?job_id=${item.job_id}`} className="text-base font-semibold text-slate-900 hover:text-indigo-600">
                     {item.company_name}
                   </Link>
                   <TriageBadge tier={item.tier} action={item.action} insufficientData={item.insufficient_data} rule={item.rule_fired} />
@@ -88,7 +91,7 @@ export const ReviewQueuePage: React.FC = () => {
               </div>
               <div className="flex items-center gap-2">
                 <Link
-                  to={`/companies/${item.company_id}`}
+                  to={`/companies/${item.company_id}?job_id=${item.job_id}`}
                   className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                 >
                   Inspect Evidence
@@ -108,7 +111,7 @@ export const ReviewQueuePage: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setOverrideTarget(item)}
+                  onClick={() => { setOverrideTier(item.tier); setOverrideTarget(item); }}
                   className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
                 >
                   <ShieldAlert className="h-3.5 w-3.5" /> Override
@@ -138,15 +141,7 @@ export const ReviewQueuePage: React.FC = () => {
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium">New Action</label>
-                <select
-                  value={overrideAction}
-                  onChange={(e) => setOverrideAction(e.target.value as "PROCEED" | "REVIEW" | "ESCALATE")}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
-                >
-                  <option value="PROCEED">PROCEED</option>
-                  <option value="REVIEW">REVIEW</option>
-                  <option value="ESCALATE">ESCALATE</option>
-                </select>
+                <output className="block rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm">{overrideAction}</output>
               </div>
             </div>
             <div>

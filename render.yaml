@@ -44,7 +44,7 @@ services:
       - key: DEMO_MODE
         value: "false"
       - key: DEMO_ADMIN_USERNAME
-        value: demo_admin
+        value: admin
       - key: DEMO_ADMIN_PASSWORD_HASH
         sync: false
       - key: LLM_PROVIDER

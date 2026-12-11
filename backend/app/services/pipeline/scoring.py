@@ -319,6 +319,8 @@ def compute_deterministic_scores(
         risk_score += 10.0
 
     for c in conflicts:
+        if c.field == "business_activity":
+            continue
         add = 15.0 if c.severity == "HIGH" else (8.0 if c.severity == "MEDIUM" else 4.0)
         risk_score += add
         factors.append(

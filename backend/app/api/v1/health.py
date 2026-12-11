@@ -75,6 +75,7 @@ def readiness(request: Request, response: Response, db: Session = Depends(get_db
     return ok_response(
         {
             "ready": ready,
+            "research_ready": db_ok and (settings.celery_task_always_eager or (broker_ok and worker_info["ok"])),
             "database": db_ok,
             "redis": redis_ok,
             "redis_detail": redis_detail,

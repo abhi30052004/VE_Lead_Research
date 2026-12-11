@@ -44,7 +44,7 @@ npm install
 npm run dev
 ```
 
-To enable demo username/password login locally (disabled by default in production), set `DEMO_MODE=true`, `DEMO_ADMIN_USERNAME=demo_admin`, and generate an Argon2id hash for `DEMO_ADMIN_PASSWORD_HASH`:
+To enable demo username/password login locally, set `DEMO_MODE=true` and `DEMO_ADMIN_USERNAME=admin`, then generate an Argon2id hash for `DEMO_ADMIN_PASSWORD_HASH`:
 ```bash
 cd backend
 python -m app.core.bootstrap --hash-password

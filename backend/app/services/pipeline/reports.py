@@ -1,235 +1,207 @@
 from __future__ import annotations
 
 import io
-from datetime import datetime, timezone
-from typing import Any
+import os
+import re
+from itertools import groupby
+from pathlib import Path
+from xml.sax.saxutils import escape, quoteattr
 
-from reportlab.lib.pagesizes import LETTER
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_RIGHT
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 
-from app.core.security import enforce_legal_safe_language
-from app.db.models import Company, Conflict, Evidence, ResearchJob, RiskFlag, Scorecard, TriageDecision
-
-DISCLAIMER = (
-    "DISCLAIMER: This report is an automated sales research and decision-support summary compiled from "
-    "publicly accessible sources. Findings represent verification indicators, not legal, credit, or KYC determinations. "
-    "Missing or uncovered registry information is classified as UNKNOWN / NOT_COVERED and does not imply wrongdoing."
-)
-
-
-def build_report_payload(
-    *,
-    company: Company,
-    job: ResearchJob,
-    scorecard: Scorecard | None,
-    triage: TriageDecision | None,
-    evidence_items: list[Evidence],
-    conflicts: list[Conflict],
-    risk_flags: list[RiskFlag],
-) -> dict[str, Any]:
-    """Build sanitized, legally cautious JSON report structure."""
-    partial = job.partial_results or {}
-    payload = {
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "disclaimer": DISCLAIMER,
-        "company": {
-            "id": str(company.id),
-            "name": company.name,
-            "domain": company.domain,
-            "country": company.country,
-            "industry": company.industry,
-        },
-        "job": {
-            "id": str(job.id),
-            "status": job.status,
-            "depth": job.depth,
-            "execution_id": job.execution_id,
-            "completed_at": job.completed_at.isoformat() if job.completed_at else None,
-        },
-        "triage": {
-            "tier": triage.tier if triage else "MEDIUM",
-            "action": triage.action if triage else "REVIEW",
-            "insufficient_data": triage.insufficient_data if triage else True,
-            "rule_fired": triage.rule_fired if triage else "UNAVAILABLE",
-            "decided_by": triage.decided_by if triage else "system",
-            "is_override": triage.is_override if triage else False,
-            "override_reason": triage.override_reason if triage else None,
-        },
-        "scores": {
-            "identity_confidence": scorecard.identity_confidence if scorecard else 0.0,
-            "credibility": scorecard.credibility if scorecard else 0.0,
-            "risk": scorecard.risk if scorecard else 0.0,
-            "opportunity": scorecard.opportunity if scorecard else 0.0,
-            "research_coverage": scorecard.research_coverage if scorecard else 0.0,
-            "rationale": enforce_legal_safe_language(scorecard.rationale if scorecard else ""),
-            "missing_information": scorecard.missing_information if scorecard else [],
-        },
-        "agents": partial,
-        "conflicts": [
-            {
-                "field": c.field,
-                "severity": c.severity,
-                "description": enforce_legal_safe_language(c.description),
-                "values": c.values,
-                "evidence_ids": c.evidence_ids,
-            }
-            for c in conflicts
-        ],
-        "risk_flags": [
-            {
-                "category": rf.category,
-                "severity": rf.severity,
-                "status": rf.status,
-                "title": enforce_legal_safe_language(rf.title),
-                "description": enforce_legal_safe_language(rf.description),
-                "evidence_ids": rf.evidence_ids,
-            }
-            for rf in risk_flags
-        ],
-        "evidence": [
-            {
-                "id": str(e.id),
-                "agent": e.agent,
-                "title": e.title,
-                "summary": enforce_legal_safe_language(e.summary),
-                "url": e.url,
-                "source_type": e.source_type,
-                "verification_status": e.verification_status,
-                "confidence": e.confidence,
-                "retrieved_at": e.retrieved_at.isoformat(),
-            }
-            for e in evidence_items
-        ],
-    }
-    return payload
+from app.schemas.reports import CompanyReport, ReportFinding
+from app.services.pipeline.report_content import SCORE_LABELS
 
 
-def render_markdown_report(payload: dict[str, Any]) -> str:
-    comp = payload["company"]
-    triage = payload["triage"]
-    scores = payload["scores"]
-    lines = [
-        f"# VE Lead Intelligence Report: {comp['name']}",
-        "",
-        f"> {payload['disclaimer']}",
-        "",
-        "## Executive Summary & Triage",
-        f"- **Company:** {comp['name']} ({comp.get('domain') or 'No domain'})",
-        f"- **Country:** {comp['country']}",
-        f"- **Triage Tier:** **{triage['tier']}** -> Action: **{triage['action']}**",
-        f"- **Rule Fired:** `{triage['rule_fired']}`",
-        f"- **Insufficient Data:** {triage['insufficient_data']}",
-        "",
-        "## Deterministic Scores (0-100)",
-        f"- **Identity Confidence:** {scores['identity_confidence']}",
-        f"- **Credibility:** {scores['credibility']}",
-        f"- **Risk:** {scores['risk']}",
-        f"- **Opportunity:** {scores['opportunity']}",
-        f"- **Research Coverage:** {scores['research_coverage']}",
-        "",
-        f"*{scores['rationale']}*",
-        "",
-    ]
+def status_label(status: str) -> str:
+    return status.replace("_", " ").capitalize()
 
-    if scores.get("missing_information"):
-        lines.append("## Coverage Limitations & Unknowns")
-        for m in scores["missing_information"]:
-            lines.append(f"- {m}")
+
+def _assessment(item: ReportFinding) -> str:
+    values = [status_label(item.status)]
+    if item.severity:
+        values.append(item.severity.title())
+    if item.confidence is not None:
+        values.append(f"{item.confidence:.0%} confidence")
+    return " · ".join(values)
+
+
+def _overview(report: CompanyReport) -> str:
+    return " · ".join(filter(None, [
+        report.company.domain, report.company.country, report.company.industry, report.job.status.title(),
+    ]))
+
+
+def _decision_lines(report: CompanyReport) -> list[str]:
+    if not report.triage:
+        return ["Decision pending."]
+    triage = report.triage
+    lines = [f"{triage.tier} risk · {triage.action}"]
+    if triage.insufficient_data:
+        lines.append("Insufficient evidence for an automated decision.")
+    if triage.override_reason:
+        lines.append(f"Human review reason — {triage.override_reason}")
+    return lines
+
+
+def _md(value: str) -> str:
+    return re.sub(r"([\\|\[\]_*<>~#])", r"\\\1", " ".join(value.split()))
+
+
+def _md_link(ref: str, url: str) -> str:
+    target = url.replace("<", "%3C").replace(">", "%3E").replace(" ", "%20")
+    return f"[{_md(ref)}](<{target}>)"
+
+
+def render_markdown_report(report: CompanyReport) -> str:
+    sources = {source.reference: source for source in report.sources}
+
+    def table(findings: list[ReportFinding]) -> list[str]:
+        rows = ["| Finding | Assessment | Sources |", "|---|---|---|"]
+        for item in findings:
+            refs = ", ".join(_md_link(ref, sources[ref].url) for ref in item.references)
+            rows.append(f"| **{_md(item.label)}** — {_md(item.detail)} | {_md(_assessment(item))} | {refs or '—'} |")
+        return rows + [""]
+
+    lines = [f"# Company Intelligence Report — {_md(report.company.name)}", "", _md(_overview(report)), "",
+             "## Executive summary", "", *table(report.executive_summary),
+             "## Risk assessment and recommendation", "", *(_md(line) + "  " for line in _decision_lines(report)), ""]
+    if report.scores:
+        lines.extend(["| Metric | Score / 100 |", "|---|---:|"])
+        for key, label in SCORE_LABELS.items():
+            lines.append(f"| {label} | {getattr(report.scores, key):g} |")
         lines.append("")
-
-    if payload.get("conflicts"):
-        lines.append("## Cross-Verification Conflicts")
-        for c in payload["conflicts"]:
-            lines.append(f"- **[{c['severity']}] {c['field']}**: {c['description']}")
+    for section in report.sections:
+        lines.extend([f"## {section.title}", "", *table(section.findings)])
+    lines.extend(["## Cross-verification", "", *table(report.verification)])
+    if report.score_factors:
+        lines.extend(["### Score drivers", "", *table(report.score_factors)])
+    if report.limitations:
+        lines.extend(["## Research limitations", "", *(f"- {_md(item)}" for item in report.limitations), ""])
+    if report.important_sources:
+        lines.extend(["## Important sources", ""])
+        for ref in report.important_sources:
+            source = sources[ref]
+            lines.append(f"- {_md_link(ref, source.url)} — {_md(source.title)} ({status_label(source.status)})")
         lines.append("")
-
-    if payload.get("risk_flags"):
-        lines.append("## Risk Indicators")
-        for rf in payload["risk_flags"]:
-            lines.append(f"- **[{rf['severity']}/{rf['status']}] {rf['title']}**: {rf['description']}")
-        lines.append("")
-
-    opp = (payload.get("agents") or {}).get("a6_opportunity") or {}
-    if opp.get("recommendations"):
-        lines.append("## Outsourcing & Technology Opportunities")
-        lines.append(f"- **Estimated Size Band:** {opp.get('company_size_band', 'Unknown')}")
-        lines.append(f"- **Business Maturity:** {opp.get('business_maturity', 'Unknown')}")
-        for rec in opp["recommendations"][:8]:
-            lines.append(f"- **{rec.get('service_area')} ({rec.get('suitability')})**: {rec.get('reasoning')}")
-        lines.append("")
-
-    lines.append("## Evidence Citations")
-    for ev in payload.get("evidence", [])[:25]:
-        lines.append(f"- `{ev['id']}` [{ev['agent']} / {ev['verification_status']}] **{ev['title']}** - {ev['url']}")
-
-    return enforce_legal_safe_language("\n".join(lines))
+    lines.append(f"> {_md(report.disclaimer)}")
+    return "\n".join(lines) + "\n"
 
 
-def render_pdf_report(payload: dict[str, Any]) -> bytes:
-    """Render a clean PDF report using ReportLab."""
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=LETTER, title=f"VE Report - {payload['company']['name']}")
+def _report_fonts() -> tuple[str, str, list[str]]:
+    from reportlab import rl_config
+
+    directories = [Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts",
+                   Path("/usr/share/fonts/truetype/dejavu"), Path("/usr/share/fonts/truetype/noto"),
+                   *(Path(path) for path in rl_config.TTFSearchPath)]
+    for name, candidates in (
+        ("VEBody", ("DejaVuSans.ttf", "Vera.ttf")),
+        ("VEHead", ("DejaVuSans-Bold.ttf", "VeraBd.ttf")),
+        ("VEIndic", ("NotoSansDevanagari-Regular.ttf", "Nirmala.ttf")),
+    ):
+        if name in pdfmetrics.getRegisteredFontNames():
+            continue
+        for filename in candidates:
+            path = next((directory / filename for directory in directories if (directory / filename).is_file()), None)
+            if path:
+                pdfmetrics.registerFont(TTFont(name, str(path)))
+                break
+    fallback = ["VEIndic"] if "VEIndic" in pdfmetrics.getRegisteredFontNames() else []
+    return "VEBody", "VEHead", fallback
+
+
+def render_pdf_report(report: CompanyReport) -> bytes:
+    body_font, heading_font, fallback_fonts = _report_fonts()
     styles = getSampleStyleSheet()
+    title = ParagraphStyle("ReportTitle", parent=styles["Title"], fontName=heading_font, fontSize=19, leading=24,
+                           alignment=0, textColor=colors.HexColor("#111827"), spaceAfter=8)
+    heading = ParagraphStyle("ReportHeading", fontName=heading_font, fontSize=11.5, leading=15,
+                             textColor=colors.HexColor("#24358a"), spaceBefore=8, spaceAfter=4, keepWithNext=True)
+    body = ParagraphStyle("ReportBody", fontName=body_font, fontSize=8.4, leading=11.5,
+                          textColor=colors.HexColor("#273248"), allowWidows=0)
+    caption = ParagraphStyle("ReportCaption", parent=body, fontSize=7.5, leading=10,
+                             textColor=colors.HexColor("#48546b"))
+    header = ParagraphStyle("ReportTableHeader", parent=caption, fontName=heading_font)
+    number = ParagraphStyle("ReportNumber", parent=body, alignment=TA_RIGHT)
+    source_index = {source.reference: source for source in report.sources}
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(buffer, title=f"Company Intelligence Report — {report.company.name}",
+                            leftMargin=42, rightMargin=42, topMargin=36, bottomMargin=38)
     story = []
 
-    comp = payload["company"]
-    triage = payload["triage"]
-    scores = payload["scores"]
+    def plain(text: str, font: str = body_font) -> str:
+        if not fallback_fonts:
+            return escape(text)
+        faces = [(name, pdfmetrics.getFont(name).face.charWidths) for name in [font, *fallback_fonts]]
+        def font_for(char: str) -> str:
+            return next((name for name, glyphs in faces if ord(char) in glyphs), font)
+        return "".join(escape(segment) if name == font else f"<font name={quoteattr(name)}>{escape(segment)}</font>"
+                       for name, chars in groupby(text, font_for) for segment in ["".join(chars)])
 
-    story.append(Paragraph(f"VE Lead Research Report: {comp['name']}", styles["Title"]))
-    story.append(Spacer(1, 8))
-    story.append(Paragraph(payload["disclaimer"], styles["Italic"]))
-    story.append(Spacer(1, 12))
+    def paragraph(text: str, style: ParagraphStyle = body) -> Paragraph:
+        return Paragraph(plain(text, style.fontName), style)
 
-    story.append(Paragraph("Executive Triage", styles["Heading2"]))
-    story.append(
-        Paragraph(
-            f"Domain: {comp.get('domain') or 'Unknown'} | Country: {comp['country']} | "
-            f"Tier: <b>{triage['tier']}</b> | Action: <b>{triage['action']}</b> | Rule: {triage['rule_fired']}",
-            styles["Normal"],
-        )
-    )
-    story.append(Spacer(1, 10))
+    def link(ref: str) -> str:
+        return f"<link href={quoteattr(source_index[ref].url)} color='#24358a'>{escape(ref)}</link>"
 
-    story.append(Paragraph("Scorecard (0-100)", styles["Heading2"]))
-    story.append(
-        Paragraph(
-            f"Identity Confidence: {scores['identity_confidence']} | Credibility: {scores['credibility']} | "
-            f"Risk: {scores['risk']} | Opportunity: {scores['opportunity']} | Coverage: {scores['research_coverage']}",
-            styles["Normal"],
-        )
-    )
-    story.append(Spacer(1, 6))
-    story.append(Paragraph(scores["rationale"], styles["Normal"]))
-    story.append(Spacer(1, 10))
+    def grid(rows: list[list[Paragraph]], widths: list[float]) -> LongTable:
+        table = LongTable(rows, colWidths=widths, repeatRows=1, hAlign="LEFT", splitInRow=1)
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#edf1f9")),
+            ("LINEBELOW", (0, 0), (-1, 0), 0.5, colors.HexColor("#c5cee0")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f7f9fc")]),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+        ]))
+        return table
 
-    if payload.get("conflicts"):
-        story.append(Paragraph("Cross-Verification Conflicts", styles["Heading2"]))
-        for c in payload["conflicts"]:
-            story.append(Paragraph(f"[{c['severity']}] {c['field']}: {c['description']}", styles["Normal"]))
-        story.append(Spacer(1, 10))
+    def findings_table(name: str, findings: list[ReportFinding]) -> None:
+        story.append(paragraph(name, heading))
+        rows = [[paragraph(cell, header) for cell in ("Finding", "Assessment")]]
+        for item in findings:
+            references = " · " + ", ".join(link(ref) for ref in item.references) if item.references else ""
+            detail = f"<font name={quoteattr(heading_font)}>{plain(item.label, heading_font)}</font> — {plain(item.detail)}"
+            rows.append([Paragraph(detail, body), Paragraph(plain(_assessment(item)) + references, caption)])
+        story.append(grid(rows, [doc.width * 0.72, doc.width * 0.28]))
 
-    if payload.get("risk_flags"):
-        story.append(Paragraph("Risk Indicators", styles["Heading2"]))
-        for rf in payload["risk_flags"]:
-            story.append(Paragraph(f"[{rf['severity']}/{rf['status']}] {rf['title']} - {rf['description']}", styles["Normal"]))
-        story.append(Spacer(1, 10))
+    story.append(paragraph("Company Intelligence Report", title))
+    story.append(paragraph(f"{report.company.name} · {_overview(report)}"))
+    findings_table("Executive summary", report.executive_summary)
+    story.append(paragraph("Risk assessment and recommendation", heading))
+    for line in _decision_lines(report):
+        story.append(paragraph(line))
+    if report.scores:
+        headings = [paragraph(label, header) for label in SCORE_LABELS.values()]
+        values = [paragraph(f"{getattr(report.scores, key):g} / 100", number) for key in SCORE_LABELS]
+        story.append(Spacer(1, 4))
+        story.append(grid([headings, values], [doc.width / len(headings)] * len(headings)))
+    for section in report.sections:
+        findings_table(section.title, section.findings)
+    findings_table("Cross-verification", report.verification)
+    if report.score_factors:
+        findings_table("Score drivers", report.score_factors)
+    if report.limitations:
+        story.append(paragraph("Research limitations", heading))
+        for item in report.limitations:
+            story.append(paragraph(item, caption))
+    if report.important_sources:
+        story.append(paragraph("Important sources", heading))
+        for ref in report.important_sources:
+            source = source_index[ref]
+            story.append(Paragraph(f"{link(ref)} — {plain(source.title)} ({status_label(source.status)})", caption))
+    story.extend([Spacer(1, 8), paragraph(report.disclaimer, caption)])
 
-    opp = (payload.get("agents") or {}).get("a6_opportunity") or {}
-    if opp.get("recommendations"):
-        story.append(Paragraph("Outsourcing & Technology Opportunities", styles["Heading2"]))
-        for rec in opp["recommendations"][:8]:
-            story.append(
-                Paragraph(f"{rec.get('service_area')} ({rec.get('suitability')}): {rec.get('reasoning')}", styles["Normal"])
-            )
-        story.append(Spacer(1, 10))
+    def footer(canvas, document) -> None:
+        canvas.setFont(body_font, 8)
+        canvas.setFillColor(colors.HexColor("#48546b"))
+        canvas.drawString(document.leftMargin, 20, "Virtual Employee · Company Intelligence")
+        canvas.drawRightString(document.pagesize[0] - document.rightMargin, 20, f"Page {document.page}")
 
-    story.append(Paragraph("Evidence Citations", styles["Heading2"]))
-    for ev in payload.get("evidence", [])[:20]:
-        story.append(
-            Paragraph(f"[{ev['agent']} / {ev['verification_status']}] {ev['title']} ({ev['url']})", styles["Normal"])
-        )
-
-    doc.build(story)
-    return buf.getvalue()
+    doc.build(story, onFirstPage=footer, onLaterPages=footer)
+    return buffer.getvalue()

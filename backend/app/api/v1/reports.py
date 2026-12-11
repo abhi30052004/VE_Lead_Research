@@ -7,37 +7,27 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.v1.deps import get_request_id, require_role
-from app.db.models import AuditLog, Company, Conflict, Evidence, ResearchJob, RiskFlag, Scorecard, TriageDecision, User
+from app.db.models import AuditLog, Company, ResearchJob, User
+from app.schemas.reports import CompanyReport
 from app.db.session import get_db
 from app.schemas.common import ok_response
-from app.services.pipeline.reports import build_report_payload, render_markdown_report, render_pdf_report
+from app.services.pipeline.report_content import FINALIZED, load_company_report
+from app.services.pipeline.reports import render_markdown_report, render_pdf_report
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
 
-def _load_report_payload(db: Session, job_id: uuid.UUID) -> tuple[Company, dict]:
+def load_finalized_report(db: Session, job_id: uuid.UUID) -> tuple[Company, CompanyReport]:
     job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
+    if job.status not in FINALIZED:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Research has no finalized report for the current execution")
     company = db.scalar(select(Company).where(Company.id == job.company_id))
     if company is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
 
-    sc = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id))
-    td = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id))
-    ev = list(db.scalars(select(Evidence).where(Evidence.job_id == job.id)).all())
-    conflicts = list(db.scalars(select(Conflict).where(Conflict.job_id == job.id)).all())
-    rfs = list(db.scalars(select(RiskFlag).where(RiskFlag.job_id == job.id)).all())
-    payload = build_report_payload(
-        company=company,
-        job=job,
-        scorecard=sc,
-        triage=td,
-        evidence_items=ev,
-        conflicts=conflicts,
-        risk_flags=rfs,
-    )
-    return company, payload
+    return company, load_company_report(db, job, company)
 
 
 @router.get("/{job_id}/json")
@@ -47,7 +37,7 @@ def export_report_json(
     user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    _, payload = _load_report_payload(db, job_id)
+    _, payload = load_finalized_report(db, job_id)
     db.add(
         AuditLog(
             user_id=user.id,
@@ -60,7 +50,7 @@ def export_report_json(
         )
     )
     db.commit()
-    return ok_response(payload, request_id=get_request_id(request))
+    return ok_response(payload.model_dump(mode="json"), request_id=get_request_id(request))
 
 
 @router.get("/{job_id}/markdown")
@@ -70,7 +60,7 @@ def export_report_markdown(
     user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    company, payload = _load_report_payload(db, job_id)
+    company, payload = load_finalized_report(db, job_id)
     md = render_markdown_report(payload)
     db.add(
         AuditLog(
@@ -99,7 +89,7 @@ def export_report_pdf(
     user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    company, payload = _load_report_payload(db, job_id)
+    company, payload = load_finalized_report(db, job_id)
     pdf_bytes = render_pdf_report(payload)
     db.add(
         AuditLog(

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, Clock, Sparkles, TrendingUp, Users } from "lucide-react";
 import { api } from "../lib/api";
+import { PageLoader } from "../components/PageLoader";
 import { TriageBadge } from "../components/TriageBadge";
 
 export const DashboardPage: React.FC = () => {
@@ -11,7 +12,7 @@ export const DashboardPage: React.FC = () => {
     queryFn: api.getDashboardStats,
   });
 
-  if (isLoading) return <div className="p-6 text-sm text-slate-500">Loading dashboard metrics...</div>;
+  if (isLoading) return <PageLoader label="Loading dashboard metrics..." />;
   if (isError) {
     return (
       <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">

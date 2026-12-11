@@ -20,13 +20,26 @@ from app.services.orchestrator.outbox import dispatch_outbox_events
 router = APIRouter(prefix="/leads", tags=["leads"])
 
 
-def _serialize_lead(db: Session, lead: Lead, *, include_contact: bool) -> dict:
-    job = db.scalar(
-        select(ResearchJob)
-        .where(ResearchJob.company_id == lead.company_id)
-        .order_by(ResearchJob.created_at.desc())
+def _leads_with_research():
+    latest_job = (
+        select(ResearchJob.id)
+        .where(ResearchJob.company_id == Lead.company_id)
+        .order_by(ResearchJob.created_at.desc(), ResearchJob.id.desc())
+        .limit(1)
+        .correlate(Lead)
+        .scalar_subquery()
     )
-    triage = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id)) if job else None
+    return (
+        select(Lead, ResearchJob.id, ResearchJob.status, TriageDecision.tier, TriageDecision.action, TriageDecision.rule_fired)
+        .outerjoin(ResearchJob, ResearchJob.id == latest_job)
+        .outerjoin(TriageDecision, TriageDecision.job_id == ResearchJob.id)
+    )
+
+
+def _serialize_lead(
+    lead: Lead, job_id: uuid.UUID | None, job_status: str | None, tier: str | None, action: str | None,
+    rule: str | None, *, include_contact: bool,
+) -> dict:
     return LeadResponse(
         id=lead.id,
         company_id=lead.company_id,
@@ -37,11 +50,11 @@ def _serialize_lead(db: Session, lead: Lead, *, include_contact: bool) -> dict:
         country=lead.country,
         industry=lead.industry,
         status=lead.status,
-        latest_job_id=job.id if job else None,
-        latest_job_status=job.status if job else None,
-        triage_tier=triage.tier if triage else None,
-        triage_action=triage.action if triage else None,
-        triage_rule=triage.rule_fired if triage else None,
+        latest_job_id=job_id,
+        latest_job_status=job_status,
+        triage_tier=tier,
+        triage_action=action,
+        triage_rule=rule,
         created_at=lead.created_at,
         updated_at=lead.updated_at,
     ).model_dump(mode="json")
@@ -84,7 +97,8 @@ def create_lead(
     dispatch_outbox_events(db)
     db.commit()
     db.expire_all()
-    return ok_response(_serialize_lead(db, outcome.lead, include_contact=True), request_id=req_id)
+    row = db.execute(_leads_with_research().where(Lead.id == outcome.lead.id)).one()
+    return ok_response(_serialize_lead(*row, include_contact=True), request_id=req_id)
 
 
 @router.get("")
@@ -99,7 +113,7 @@ def list_leads(
     user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    stmt = select(Lead).order_by(Lead.created_at.desc())
+    stmt = _leads_with_research().order_by(Lead.created_at.desc())
     if q:
         like = f"%{q.strip()}%"
         stmt = stmt.where(or_(Lead.company_name.ilike(like), Lead.website.ilike(like), Lead.industry.ilike(like)))
@@ -108,9 +122,9 @@ def list_leads(
     if country:
         stmt = stmt.where(Lead.country == country.upper())
 
-    rows = list(db.scalars(stmt.offset(offset).limit(limit)).all())
+    rows = db.execute(stmt.offset(offset).limit(limit))
     include_contact = user.role in ("admin", "manager", "analyst")
-    serialized = [_serialize_lead(db, r, include_contact=include_contact) for r in rows]
+    serialized = [_serialize_lead(*row, include_contact=include_contact) for row in rows]
     if triage_tier:
         serialized = [s for s in serialized if s.get("triage_tier") == triage_tier.upper()]
     return ok_response(serialized, request_id=get_request_id(request), meta={"count": len(serialized)})
@@ -136,7 +150,8 @@ def update_lead(
     if body.status is not None:
         lead.status = body.status
     db.commit()
-    return ok_response(_serialize_lead(db, lead, include_contact=True), request_id=get_request_id(request))
+    row = db.execute(_leads_with_research().where(Lead.id == lead.id)).one()
+    return ok_response(_serialize_lead(*row, include_contact=True), request_id=get_request_id(request))
 
 
 @router.post("/import", status_code=status.HTTP_202_ACCEPTED)

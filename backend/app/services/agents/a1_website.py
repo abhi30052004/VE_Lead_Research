@@ -30,7 +30,7 @@ _NON_OFFICIAL_HOSTS = {
 
 
 def _is_official_candidate(url: str) -> bool:
-    host = (urlparse(url).hostname or "").lower().lstrip("www.")
+    host = (urlparse(url).hostname or "").lower().removeprefix("www.")
     return bool(host) and not any(host == d or host.endswith(f".{d}") for d in _NON_OFFICIAL_HOSTS)
 
 
@@ -109,11 +109,13 @@ def run_a1_website_investigator(
     extracted_names: list[str] = []
 
     for page in pages:
-        if page.title:
+        successful = 200 <= page.status_code < 300 and bool(page.text.strip())
+        if successful and page.title:
             extracted_names.append(page.title.split("|")[0].split("-")[0].strip())
-        all_emails.extend(page.emails)
-        all_phones.extend(page.phones)
-        social_links.update(page.social_links)
+        if successful:
+            all_emails.extend(page.emails)
+            all_phones.extend(page.phones)
+            social_links.update(page.social_links)
         ev = create_evidence(
             db,
             company_id=company_id,
@@ -124,14 +126,15 @@ def run_a1_website_investigator(
             url=page.final_url or page.url,
             source_type="official_website",
             excerpt=page.text[:600],
-            verification_status="VERIFIED" if 200 <= page.status_code < 400 else "UNVERIFIED",
-            confidence=0.9 if 200 <= page.status_code < 400 else 0.4,
+            verification_status="VERIFIED" if successful else "UNVERIFIED",
+            confidence=0.9 if successful else 0.4,
             related_score_factor="website_content",
             is_primary_source=True,
         )
         evidence_ids.append(str(ev.id))
 
-    reachable = any(200 <= p.status_code < 400 for p in pages)
+    available_pages = [page for page in pages if 200 <= page.status_code < 300 and page.text.strip()]
+    reachable = bool(available_pages)
     first_page = pages[0] if pages else None
 
     if pages:
@@ -157,7 +160,9 @@ def run_a1_website_investigator(
             )
         )
         db.flush()
-    else:
+    if first_page and first_page.status_code in (401, 403, 429):
+        limitations.append(f"Public website access was restricted (HTTP {first_page.status_code}).")
+    elif not reachable:
         limitations.append(f"Target website {target_url} was unreachable or blocked crawling.")
 
     report = WebsiteReport(
@@ -171,7 +176,7 @@ def run_a1_website_investigator(
         tls_valid=domain_intel.tls_valid if domain_intel else None,
         domain_age_days=domain_intel.domain_age_days if domain_intel else None,
         rdap_created_at=domain_intel.rdap_created_at if domain_intel else None,
-        pages_crawled=[p.final_url for p in pages],
+        pages_crawled=[p.final_url for p in available_pages],
         extracted_company_names=[n for n in dict.fromkeys(extracted_names) if n][:5],
         extracted_phones=sorted(set(all_phones))[:5],
         extracted_emails=sorted(set(all_emails))[:5],
@@ -187,4 +192,4 @@ def run_a1_website_investigator(
         evidence_ids=evidence_ids,
         limitations=limitations,
     )
-    return report, pages
+    return report, available_pages

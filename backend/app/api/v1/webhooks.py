@@ -4,7 +4,9 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.v1.deps import enforce_rate_limit, get_request_id, require_role
@@ -20,8 +22,8 @@ from app.services.orchestrator.outbox import dispatch_outbox_events
 router = APIRouter(tags=["webhooks"])
 
 
-def _check_and_record_replay(db: Session, signature: str, timestamp: str, body: bytes) -> None:
-    nonce = hashlib.sha256(f"{timestamp}:{signature}:".encode("utf-8") + body).hexdigest()
+def _check_and_record_replay(db: Session, timestamp: str, body: bytes, tolerance: int) -> None:
+    nonce = hashlib.sha256(f"{int(timestamp)}.".encode("utf-8") + body).hexdigest()
     now = datetime.now(timezone.utc)
     existing = db.scalar(select(WebhookReplay).where(WebhookReplay.nonce_hash == nonce))
     if existing is not None:
@@ -30,8 +32,13 @@ def _check_and_record_replay(db: Session, signature: str, timestamp: str, body: 
             exp = exp.replace(tzinfo=timezone.utc)
         if exp >= now:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Replay detected for webhook delivery")
-    db.add(WebhookReplay(nonce_hash=nonce, expires_at=now + timedelta(seconds=600)))
-    db.flush()
+    expires_at = datetime.fromtimestamp(int(timestamp) + tolerance, tz=timezone.utc)
+    try:
+        with db.begin_nested():
+            db.add(WebhookReplay(nonce_hash=nonce, expires_at=expires_at))
+            db.flush()
+    except IntegrityError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Replay detected for webhook delivery") from exc
 
 
 @router.post("/webhooks/leads", status_code=status.HTTP_202_ACCEPTED)
@@ -55,9 +62,11 @@ async def webhook_lead_intake(
     if not valid:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=reason)
 
-    _check_and_record_replay(db, x_ve_signature or "", x_ve_timestamp or "", raw_body)
-
-    payload = LeadWebhookPayload.model_validate_json(raw_body)
+    try:
+        payload = LeadWebhookPayload.model_validate_json(raw_body)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="Webhook payload is invalid") from exc
+    _check_and_record_replay(db, x_ve_timestamp or "", raw_body, settings.webhook_timestamp_tolerance_seconds)
     req_id = get_request_id(request)
     outcome = intake_lead(
         db,

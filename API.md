@@ -32,7 +32,7 @@ All JSON responses follow the standard envelope:
 | `GET` | `/api/v1/leads` | Viewer+ | List/filter leads (email masked for `viewer`) |
 | `PATCH` | `/api/v1/leads/{id}` | Analyst+ | Update lead metadata |
 | `POST` | `/api/v1/leads/import` | Analyst+ | Bulk CSV import (`202`) |
-| `POST` | `/api/v1/webhooks/leads` | HMAC + Replay | Signed webhook auto-intake (`202`) |
+| `POST` | `/api/v1/webhooks/leads` | HMAC + Replay | Signs `<X-VE-Timestamp>.<raw request body>` with HMAC-SHA256 and accepts verified intake (`202`) |
 | `POST` | `/api/v1/integrations/crm/leads` | `service` / Admin | Authorized CRM intake (`202`) |
 | `GET` | `/api/v1/companies` | Viewer+ | List researched companies |
 | `GET` | `/api/v1/companies/{id}` | Viewer+ | Full Company Intelligence view |
@@ -41,7 +41,7 @@ All JSON responses follow the standard envelope:
 | `GET` | `/api/v1/research/dashboard/stats` | Viewer+ | Dashboard KPIs & distribution |
 | `POST` | `/api/v1/research` | Analyst+ | Manual re-research (`202`) |
 | `GET` | `/api/v1/research/{id}` | Viewer+ | Job status, agent runs, partial results, scores, triage |
-| `GET` | `/api/v1/research/{id}/events` | Viewer+ | SSE live progress stream |
+| `GET` | `/api/v1/research/{id}/events` | Viewer+ | SSE progress stream. Authenticate with `Authorization: Bearer` or `X-API-Key`. |
 | `POST` | `/api/v1/research/{id}/retry` | Analyst+ | Retry with new `execution_id` |
 | `POST` | `/api/v1/research/{id}/cancel` | Analyst+ | Cancel running/queued job |
 | `GET` | `/api/v1/research/{id}/evidence` | Viewer+ | Evidence records |
@@ -55,3 +55,9 @@ All JSON responses follow the standard envelope:
 | `GET` | `/api/v1/providers/health` | Viewer+ | Trigger live provider health probes |
 | `GET` | `/api/v1/providers/usage` | Viewer+ | Monthly quota & cache stats |
 | `POST` | `/mcp` | PAT | Authenticated JSON-RPC 2.0 MCP server (`research_company`, `get_research_status`, `get_company_report`, `get_evidence`, `list_review_queue`) |
+
+Company and research-job details expose the current structured report under `data.report`. The JSON export returns the same report in `data`. It contains `schema_version`, the company overview, an executive summary, six research sections, cross-verification, scores and triage, source references, and limitations. Markdown, PDF and the MCP report tool render this representation. Completed and partial jobs can be exported. Active jobs show available findings with a pending decision.
+
+Report findings cite short source references such as `S1`. Each entry in `sources` maps its reference to the original evidence IDs. The research evidence endpoint exposes the underlying records, including the evidence excerpt.
+
+The company detail and research status routes accept `include_details=false` for the canonical report and the fields used by the UI. Company details omit the separate snapshot, evidence, and scoring arrays. Research status keeps agent and job metadata and skips raw agent outputs and the duplicate scorecard.

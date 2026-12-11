@@ -5,7 +5,7 @@ import { api, ApiError } from "../lib/api";
 
 interface LoginScreenProps {
   sessionNotice?: string | null;
-  onAuthenticated: (token: string) => void;
+  onAuthenticated: (token: string, verified?: boolean) => void;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthenticated }) => {
@@ -24,37 +24,19 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
   });
 
   const isDemoEnabled = Boolean(authConfig?.demo_mode) && import.meta.env.VITE_DEMO_MODE !== "false";
-  const demoUsername = authConfig?.demo_username || "demo_admin";
+  const demoUsername = authConfig?.demo_username;
+  const demoPassword = import.meta.env.DEV && demoUsername === import.meta.env.VITE_DEMO_USERNAME
+    ? import.meta.env.VITE_DEMO_PASSWORD
+    : undefined;
 
   const handleUseDemoCredentials = () => {
-    setUsername(demoUsername);
-    setPassword("DemoAdmin@123");
+    setUsername(demoUsername || "");
     setErrorMsg(null);
   };
 
-  const handleOneClickDemoLogin = async () => {
-    setUsername(demoUsername);
-    setPassword("DemoAdmin@123");
-    setSubmitting(true);
-    setErrorMsg(null);
-    try {
-      const res = await api.login(demoUsername, "DemoAdmin@123");
-      onAuthenticated(res.token);
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setErrorMsg(err.message || "Authentication failed.");
-      } else {
-        setErrorMsg("Unable to reach authentication service.");
-      }
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleLoginSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmedUser = username.trim();
-    if (!trimmedUser || !password) {
+  const signIn = async (loginUsername: string, loginPassword: string) => {
+    const trimmedUser = loginUsername.trim();
+    if (!trimmedUser || !loginPassword) {
       setErrorMsg("Please enter both username and password.");
       return;
     }
@@ -62,8 +44,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
     setSubmitting(true);
     setErrorMsg(null);
     try {
-      const res = await api.login(trimmedUser, password);
-      onAuthenticated(res.token);
+      const res = await api.login(trimmedUser, loginPassword);
+      onAuthenticated(res.token, true);
     } catch (err) {
       if (err instanceof ApiError) {
         setErrorMsg(err.message || "Authentication failed.");
@@ -73,6 +55,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleLoginSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void signIn(username, password);
   };
 
   const handlePatSubmit = (e: React.FormEvent) => {
@@ -160,36 +147,36 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
           </button>
         </form>
 
-        {isDemoEnabled && (
+        {isDemoEnabled && demoUsername && (
           <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-4">
             <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-indigo-900">
               <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
-              Demo Credentials
+              Demo sign-in
             </div>
             <div className="space-y-0.5 text-xs text-indigo-900">
               <div>
                 <span className="font-medium">Username:</span> <code className="rounded bg-white px-1.5 py-0.5">{demoUsername}</code>
               </div>
-              <div>
-                <span className="font-medium">Password:</span> <code className="rounded bg-white px-1.5 py-0.5">DemoAdmin@123</code>
-              </div>
+              {demoPassword && (
+                <div>
+                  <span className="font-medium">Password:</span> <code className="rounded bg-white px-1.5 py-0.5">{demoPassword}</code>
+                </div>
+              )}
             </div>
             <div className="mt-3 flex gap-2">
               <button
                 type="button"
                 disabled={submitting}
-                onClick={handleOneClickDemoLogin}
-                className="flex-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
-              >
-                {submitting ? "Signing in..." : "Login as Demo Admin"}
-              </button>
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={handleUseDemoCredentials}
+                onClick={() => {
+                  if (demoPassword) {
+                    void signIn(demoUsername, demoPassword);
+                  } else {
+                    handleUseDemoCredentials();
+                  }
+                }}
                 className="rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
               >
-                Fill Only
+                {demoPassword ? `Log in as ${demoUsername}` : "Fill demo username"}
               </button>
             </div>
           </div>

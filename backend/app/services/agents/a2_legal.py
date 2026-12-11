@@ -29,25 +29,28 @@ def run_a2_legal_investigator(
     )
 
     evidence_ids: list[str] = []
-    ev = create_evidence(
-        db,
-        company_id=company_id,
-        job_id=job_id,
-        agent="A2_LEGAL",
-        title=f"Registry check ({res.registry_name}) - {res.coverage_status}",
-        summary=res.match_reasoning or f"Checked {res.registry_name} for {company_name} ({country}).",
-        url=res.source_url or f"https://search.gleif.org/#/search/{company_name}",
-        source_type=f"registry_{res.registry_name}",
-        excerpt=(
-            f"Legal name: {res.legal_name or 'N/A'} | Reg#: {res.registration_number or 'N/A'} | "
-            f"Status: {res.legal_status or 'N/A'} | Address: {res.registered_address or 'N/A'}"
-        ),
-        verification_status="VERIFIED" if res.match_found else "UNVERIFIED",
-        confidence=res.match_confidence if res.match_found else 0.4,
-        related_score_factor="legal_registration",
-        is_primary_source=True,
-    )
-    evidence_ids.append(str(ev.id))
+    evidence_id = None
+    if res.match_found and res.source_url:
+        ev = create_evidence(
+            db,
+            company_id=company_id,
+            job_id=job_id,
+            agent="A2_LEGAL",
+            title=f"Public registry record ({res.registry_name})",
+            summary=res.match_reasoning,
+            url=res.source_url,
+            source_type=f"registry_{res.registry_name}",
+            excerpt=(
+                f"Legal name: {res.legal_name or 'N/A'} | Record ID: {res.registration_number or 'N/A'} | "
+                f"Status: {res.legal_status or 'N/A'} | Address: {res.registered_address or 'N/A'}"
+            ),
+            verification_status="VERIFIED",
+            confidence=res.match_confidence,
+            related_score_factor="legal_registration",
+            is_primary_source=True,
+        )
+        evidence_id = ev.id
+        evidence_ids.append(str(evidence_id))
 
     reg_row = RegistryRecord(
         company_id=company_id,
@@ -62,7 +65,7 @@ def run_a2_legal_investigator(
         record=res.raw_record,
         match_confidence=res.match_confidence,
         match_reasoning=res.match_reasoning,
-        evidence_id=ev.id,
+        evidence_id=evidence_id,
     )
     db.add(reg_row)
     db.flush()
@@ -92,15 +95,16 @@ def run_a2_legal_investigator(
         country=country,
         coverage_status="COVERED" if res.coverage_status == "COVERED" else "NOT_COVERED",
         registry_used=res.registry_name,
-        match_found=res.match_found,
+        match_found=evidence_id is not None,
         registration_number=res.registration_number,
         legal_name=res.legal_name,
         legal_status=res.legal_status,
         registered_address=res.registered_address,
+        incorporation_date=res.incorporation_date,
         officers=officers_out,
         match_confidence=res.match_confidence,
         match_reasoning=res.match_reasoning,
-        official_warnings=res.official_warnings,
+        official_warnings=res.official_warnings if evidence_id else [],
         limitations=res.limitations,
         evidence_ids=evidence_ids,
     )

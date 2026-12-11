@@ -18,6 +18,10 @@ from app.services.providers.manager import provider_manager
 logger = get_logger(__name__)
 
 
+class SearchUnavailable(RuntimeError):
+    """No search provider returned a usable response."""
+
+
 @dataclass
 class SearchHit:
     title: str
@@ -128,7 +132,7 @@ def search_web_public(
             db, None, provider="duckduckgo", operation="search", job_id=job_id, success=False, latency_ms=lat, error=str(exc)
         )
         logger.warning("DuckDuckGo fallback search failed: %s", exc)
-        return []
+        raise SearchUnavailable("Public search was unavailable through the configured providers") from exc
 
 
 def _search_tavily(query: str, api_key: str, max_results: int, timeout: int) -> list[SearchHit]:
@@ -196,6 +200,8 @@ def _search_duckduckgo_html(query: str, max_results: int, timeout: int) -> list[
         resp = client.get("https://html.duckduckgo.com/html/", params={"q": query}, headers=headers)
         resp.raise_for_status()
         soup = BeautifulSoup(resp.text, "html.parser")
+        if not soup.select_one(".result, .no-results") or soup.select_one("#challenge-form, #anomaly-modal"):
+            raise SearchUnavailable("DuckDuckGo did not return a public results page")
 
     hits: list[SearchHit] = []
     for block in soup.select(".result"):

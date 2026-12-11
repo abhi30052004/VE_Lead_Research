@@ -11,6 +11,7 @@ import time
 from collections import defaultdict, deque
 from typing import Any
 from urllib.parse import urlparse
+from xml.sax.saxutils import escape, quoteattr
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
@@ -135,17 +136,15 @@ def verify_webhook_hmac(
 
     signed_payload = f"{timestamp_header}.".encode("utf-8") + payload
     expected_with_ts = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
-    expected_raw = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
-
-    if hmac.compare_digest(sig_value.lower(), expected_with_ts.lower()) or hmac.compare_digest(
-        sig_value.lower(), expected_raw.lower()
-    ):
+    if hmac.compare_digest(sig_value.lower(), expected_with_ts.lower()):
         return True, "ok"
     return False, "Signature mismatch"
 
 
 def _is_blocked_ip(ip_str: str) -> bool:
     ip = ipaddress.ip_address(ip_str)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
     return (
         ip.is_private
         or ip.is_loopback
@@ -157,6 +156,13 @@ def _is_blocked_ip(ip_str: str) -> bool:
     )
 
 
+def resolve_public_addresses(host: str, port: int) -> list[str]:
+    addresses = list(dict.fromkeys(info[4][0] for info in socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)))
+    if not addresses or any(_is_blocked_ip(address) for address in addresses):
+        raise SSRFError("Destination has no exclusively public addresses")
+    return addresses
+
+
 def validate_url_ssrf(url: str, resolve_dns: bool = True) -> str:
     """Validate an external HTTP(S) URL against SSRF targets and private IP ranges."""
     parsed = urlparse(url.strip())
@@ -164,8 +170,14 @@ def validate_url_ssrf(url: str, resolve_dns: bool = True) -> str:
         raise SSRFError(f"Unsupported URL scheme: {parsed.scheme}")
     if not parsed.netloc or not parsed.hostname:
         raise SSRFError("URL must contain a valid hostname")
-    if parsed.username or parsed.password:
+    if parsed.username is not None or parsed.password is not None:
         raise SSRFError("URL credentials are not permitted")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise SSRFError("Invalid URL port") from exc
+    if port is not None and port != (443 if parsed.scheme == "https" else 80):
+        raise SSRFError("Only standard public HTTP and HTTPS ports are permitted")
 
     host = parsed.hostname.lower().rstrip(".")
     if host in BLOCKED_HOSTNAMES or host.endswith(".local") or host.endswith(".internal"):
@@ -185,11 +197,7 @@ def validate_url_ssrf(url: str, resolve_dns: bool = True) -> str:
 
     if resolve_dns:
         try:
-            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
-            for info in infos:
-                addr = info[4][0]
-                if _is_blocked_ip(addr):
-                    raise SSRFError(f"Hostname {host} resolved to blocked IP {addr}")
+            resolve_public_addresses(host, port or (443 if parsed.scheme == "https" else 80))
         except socket.gaierror:
             # Allow unresolved hostnames to fail gracefully at HTTP fetch time unless literal blocked
             pass
@@ -215,7 +223,7 @@ def sanitize_untrusted_text(text: str, max_len: int = 8000) -> str:
 def wrap_untrusted_content(source_label: str, text: str, max_len: int = 8000) -> str:
     """Isolate untrusted external content inside explicit XML delimiters."""
     safe = sanitize_untrusted_text(text, max_len=max_len)
-    return f'<untrusted_data source="{source_label}">\n{safe}\n</untrusted_data>'
+    return f'<untrusted_data source={quoteattr(source_label)}>\n{escape(safe)}\n</untrusted_data>'
 
 
 def filter_private_lead_data(data: dict[str, Any]) -> dict[str, Any]:

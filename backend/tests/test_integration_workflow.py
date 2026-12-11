@@ -6,7 +6,7 @@ import uuid
 from sqlalchemy import select
 
 from app.core.config import get_settings
-from app.db.models import AgentRun, Evidence, OutboxEvent, ResearchJob
+from app.db.models import AgentRun, Evidence, OutboxEvent, Report, ResearchJob
 from app.schemas.research import BusinessActivityReport
 from app.services.llm import LLMManager
 from app.services.orchestrator.graph import execute_research_workflow
@@ -82,6 +82,7 @@ def test_end_to_end_pipeline_retry_and_history_preservation(db_session, monkeypa
     assert outcome.outbox_event.event_type == "RESEARCH_JOB_CREATED"
 
     job_id = str(outcome.job.id)
+    assert execute_research_workflow(job_id, execution_id="superseded-execution") == "SKIPPED"
     status_res = execute_research_workflow(job_id)
     assert status_res == "COMPLETED"
 
@@ -93,6 +94,10 @@ def test_end_to_end_pipeline_retry_and_history_preservation(db_session, monkeypa
     assert job.scorecard is not None
     assert job.triage_decision is not None
     assert job.triage_decision.tier == "LOW"
+    snapshot = db_session.scalar(select(Report).where(Report.job_id == job.id, Report.format == "json"))
+    assert snapshot.summary_json["report"]["job"]["status"] == "COMPLETED"
+    assert snapshot.summary_json["report"]["job"]["completed_at"]
+    assert snapshot.summary_json["report"]["score_factors"]
     assert "a4_business" in job.partial_results
     assert "a6_opportunity" in job.partial_results
     # A6 consumed real A4 output
@@ -155,6 +160,27 @@ def test_partial_results_survive_agent_failure_and_retry_uses_new_execution_id(d
 
     res2 = execute_research_workflow(str(job.id))
     assert res2 == "COMPLETED"
+
+
+def test_unavailable_sources_produce_partial_report_without_automatic_proceed(db_session, monkeypatch):
+    monkeypatch.setattr("app.services.agents.a1_website.search_web_public", lambda *args, **kwargs: [])
+    monkeypatch.setattr("app.services.agents.a3_reputation.search_web_public", lambda *args, **kwargs: [])
+    monkeypatch.setattr("app.services.agents.a2_legal.lookup_company_registry", lambda *args, **kwargs: RegistryLookupResult(
+        country="IN", coverage_status="NOT_COVERED", registry_name="gleif",
+    ))
+    intake = intake_lead(db_session, company_name="Empty Sources & Co.", website=None,
+                         business_email="audit@example.test", country="IN")
+    db_session.commit()
+    assert execute_research_workflow(str(intake.job.id)) == "PARTIAL"
+    db_session.refresh(intake.job)
+    assert intake.job.current_stage == "PARTIAL"
+    assert intake.job.triage_decision.action == "REVIEW"
+    assert intake.job.triage_decision.insufficient_data
+    report = db_session.scalar(select(Report).where(Report.job_id == intake.job.id, Report.format == "json"))
+    assert report.summary_json["report"]["job"]["status"] == "PARTIAL"
+    opportunity = report.summary_json["report"]["sections"][-1]
+    assert opportunity["findings"][0]["status"] == "UNKNOWN"
+    assert report.summary_json["report"]["sources"] == []
 
 
 def test_llm_failover_chain_and_invalid_json_retry(monkeypatch):

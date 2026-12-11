@@ -150,7 +150,7 @@ def run_cross_verification(
         )
 
     # 6. Industry / Business activity consistency
-    if lead_industry and business_report and business_report.matches_stated_identity is False:
+    if lead_industry and business_report and business_report.matches_stated_identity is False and business_report.evidence_ids:
         conflicts.append(
             ConflictDraft(
                 field="business_activity",
@@ -160,8 +160,8 @@ def run_cross_verification(
                 ],
                 evidence_ids=business_report.evidence_ids[:2],
                 confidence=0.72,
-                severity="MEDIUM",
-                description=f"Stated industry '{lead_industry}' diverges from observed website activity '{business_report.industry}'.",
+                    severity="LOW",
+                    description=f"Possible industry discrepancy between '{lead_industry}' and '{business_report.industry}'. Manual verification is required.",
             )
         )
 

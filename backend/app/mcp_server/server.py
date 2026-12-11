@@ -15,10 +15,8 @@ from app.core.security import role_satisfies
 from app.db.models import (
     AuditLog,
     Company,
-    Conflict,
     Evidence,
     ResearchJob,
-    RiskFlag,
     Scorecard,
     TriageDecision,
     User,
@@ -27,7 +25,8 @@ from app.db.session import SessionLocal, get_db
 from app.services.orchestrator.intake import create_manual_research_job
 from app.services.orchestrator.outbox import dispatch_outbox_events
 from app.services.pipeline.normalization import extract_domain, normalize_company_name
-from app.services.pipeline.reports import build_report_payload, render_markdown_report
+from app.services.pipeline.report_content import load_company_report
+from app.services.pipeline.reports import render_markdown_report
 
 mcp_router = APIRouter(prefix="/mcp", tags=["mcp"])
 
@@ -180,30 +179,15 @@ def execute_mcp_tool(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Viewer role required")
         job_id = uuid.UUID(str(arguments["job_id"]))
         fmt = str(arguments.get("format", "markdown")).lower()
-        job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
-        if job is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
-        company = db.scalar(select(Company).where(Company.id == job.company_id))
-        if company is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
-        sc = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id))
-        td = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id))
-        ev = list(db.scalars(select(Evidence).where(Evidence.job_id == job.id)).all())
-        conflicts = list(db.scalars(select(Conflict).where(Conflict.job_id == job.id)).all())
-        rfs = list(db.scalars(select(RiskFlag).where(RiskFlag.job_id == job.id)).all())
-        payload = build_report_payload(
-            company=company,
-            job=job,
-            scorecard=sc,
-            triage=td,
-            evidence_items=ev,
-            conflicts=conflicts,
-            risk_flags=rfs,
-        )
-        _audit("research_job", str(job.id))
+        job = db.get(ResearchJob, job_id)
+        company = db.get(Company, job.company_id) if job else None
+        if job is None or company is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job or company not found")
+        payload = load_company_report(db, job, company)
+        _audit("research_job", str(job_id))
         db.commit()
         if fmt == "json":
-            return {"format": "json", "report": payload}
+            return {"format": "json", "report": payload.model_dump(mode="json")}
         return {"format": "markdown", "report": render_markdown_report(payload)}
 
     if tool_name == "get_evidence":

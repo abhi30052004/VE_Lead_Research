@@ -1,13 +1,13 @@
-import React from "react";
+import React, { lazy } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { Layout } from "./components/Layout";
 import { DashboardPage } from "./pages/DashboardPage";
-import { LeadsPage } from "./pages/LeadsPage";
-import { CompanyIntelligencePage } from "./pages/CompanyIntelligencePage";
-import { ResearchProgressPage } from "./pages/ResearchProgressPage";
-import { ReviewQueuePage } from "./pages/ReviewQueuePage";
-import { ReportsPage } from "./pages/ReportsPage";
-import { ProvidersAdminPage } from "./pages/ProvidersAdminPage";
+const LeadsPage = lazy(() => import("./pages/LeadsPage").then(({ LeadsPage }) => ({ default: LeadsPage })));
+const CompanyIntelligencePage = lazy(() => import("./pages/CompanyIntelligencePage").then(({ CompanyIntelligencePage }) => ({ default: CompanyIntelligencePage })));
+const ResearchProgressPage = lazy(() => import("./pages/ResearchProgressPage").then(({ ResearchProgressPage }) => ({ default: ResearchProgressPage })));
+const ReviewQueuePage = lazy(() => import("./pages/ReviewQueuePage").then(({ ReviewQueuePage }) => ({ default: ReviewQueuePage })));
+const ReportsPage = lazy(() => import("./pages/ReportsPage").then(({ ReportsPage }) => ({ default: ReportsPage })));
+const ProvidersAdminPage = lazy(() => import("./pages/ProvidersAdminPage").then(({ ProvidersAdminPage }) => ({ default: ProvidersAdminPage })));
 
 export const App: React.FC = () => {
   return (

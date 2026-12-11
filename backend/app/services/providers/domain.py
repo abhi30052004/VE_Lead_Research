@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
+from app.core.security import resolve_public_addresses
 from app.services.providers.manager import provider_manager
 
 logger = get_logger(__name__)
@@ -36,7 +37,7 @@ class DomainIntel:
 def inspect_domain(db: Session, domain: str, *, job_id: uuid.UUID | None = None) -> DomainIntel:
     """Inspect DNS, TLS certificate, and RDAP registration age with DB caching."""
     settings = get_settings()
-    clean_domain = domain.strip().lower().lstrip("www.")
+    clean_domain = domain.strip().lower().removeprefix("www.")
     cached = provider_manager.get_cached(db, "rdap_dns_tls", clean_domain)
     if cached is not None:
         provider_manager.finalize_reservation(
@@ -49,7 +50,7 @@ def inspect_domain(db: Session, domain: str, *, job_id: uuid.UUID | None = None)
 
     # 1. DNS A/MX check
     try:
-        socket.getaddrinfo(clean_domain, 443, proto=socket.IPPROTO_TCP)
+        addresses = resolve_public_addresses(clean_domain, 443)
         intel.dns_resolved = True
     except Exception:
         intel.dns_resolved = False
@@ -64,7 +65,7 @@ def inspect_domain(db: Session, domain: str, *, job_id: uuid.UUID | None = None)
     if intel.dns_resolved:
         try:
             ctx = ssl.create_default_context()
-            with socket.create_connection((clean_domain, 443), timeout=5.0) as sock:
+            with socket.create_connection((addresses[0], 443), timeout=5.0) as sock:
                 with ctx.wrap_socket(sock, server_hostname=clean_domain) as ssock:
                     cert = ssock.getpeercert()
                     intel.tls_valid = True
@@ -105,7 +106,8 @@ def inspect_domain(db: Session, domain: str, *, job_id: uuid.UUID | None = None)
 
     lat = int((time.perf_counter() - t0) * 1000)
     provider_manager.finalize_reservation(
-        db, None, provider="rdap_dns_tls", operation="domain_check", job_id=job_id, success=True, latency_ms=lat
+        db, None, provider="rdap_dns_tls", operation="domain_check", job_id=job_id,
+        success=intel.dns_resolved or bool(intel.rdap_raw), latency_ms=lat
     )
     provider_manager.put_cached(
         db,

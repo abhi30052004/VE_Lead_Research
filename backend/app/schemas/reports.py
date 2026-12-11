@@ -1,0 +1,102 @@
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field, model_validator
+
+Verification = Literal["VERIFIED", "PARTIALLY_VERIFIED", "CONFLICTING", "INFERRED", "UNKNOWN"]
+
+
+class ReportCompany(BaseModel):
+    id: str
+    name: str
+    domain: str | None
+    country: str
+    industry: str | None
+
+
+class ReportJob(BaseModel):
+    id: str
+    status: str
+    completed_at: datetime | None
+
+
+class ReportDecision(BaseModel):
+    tier: Literal["LOW", "MEDIUM", "HIGH"]
+    action: Literal["PROCEED", "REVIEW", "ESCALATE"]
+    insufficient_data: bool
+    rule_fired: str
+    is_override: bool
+    override_reason: str | None
+
+
+class ReportScores(BaseModel):
+    identity_confidence: float
+    credibility: float
+    risk: float
+    opportunity: float
+    research_coverage: float
+
+
+class ReportFinding(BaseModel):
+    label: str
+    detail: str
+    status: Verification
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    references: list[str] = Field(default_factory=list)
+    severity: str | None = None
+
+
+class ReportSection(BaseModel):
+    key: Literal["website", "registry", "reputation", "business", "risk", "opportunity"]
+    title: str
+    findings: list[ReportFinding]
+
+
+class ReportSource(BaseModel):
+    reference: str
+    title: str
+    url: str
+    source_type: str
+    status: Verification
+    confidence: float = Field(ge=0, le=1)
+    retrieved_at: datetime
+    evidence_ids: list[str] = Field(min_length=1)
+
+
+class CompanyReport(BaseModel):
+    schema_version: Literal[1] = 1
+    generated_at: datetime
+    company: ReportCompany
+    job: ReportJob
+    executive_summary: list[ReportFinding] = Field(min_length=1, max_length=3)
+    sections: list[ReportSection]
+    verification: list[ReportFinding]
+    scores: ReportScores | None
+    score_factors: list[ReportFinding]
+    triage: ReportDecision | None
+    important_sources: list[str]
+    sources: list[ReportSource]
+    limitations: list[str]
+    disclaimer: str
+
+    @model_validator(mode="after")
+    def check_references(self) -> CompanyReport:
+        if [section.key for section in self.sections] != ["website", "registry", "reputation", "business", "risk", "opportunity"]:
+            raise ValueError("Expected all six report categories in order")
+        references = {source.reference for source in self.sources}
+        if len(references) != len(self.sources):
+            raise ValueError("Source references must be unique")
+        findings = self.executive_summary + self.verification + self.score_factors
+        for section in self.sections:
+            findings.extend(section.findings)
+        if not references.issuperset(self.important_sources) or any(
+            not references.issuperset(finding.references) for finding in findings
+        ):
+            raise ValueError("Report contains an unknown source reference")
+        return self
+
+
+class ReportEditorialSelection(BaseModel):
+    highlights: list[int] = Field(min_length=1, max_length=3)

@@ -2,6 +2,7 @@ import React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity } from "lucide-react";
 import { api } from "../lib/api";
+import { PageLoader } from "../components/PageLoader";
 
 export const ProvidersAdminPage: React.FC = () => {
   const qc = useQueryClient();
@@ -24,7 +25,7 @@ export const ProvidersAdminPage: React.FC = () => {
     },
   });
 
-  if (isLoading) return <div className="p-6 text-sm text-slate-500">Loading provider status...</div>;
+  if (isLoading) return <PageLoader label="Loading provider status..." />;
 
   const llm = provData?.llm || {};
 

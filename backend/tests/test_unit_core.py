@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from app.core.logging import mask_secrets
@@ -156,6 +158,8 @@ def test_deterministic_scoring_and_triage_rules():
     td = evaluate_triage(sc, l, [])
     assert td.tier == "LOW"
     assert td.action == "PROCEED"
+    for risk, expected in ((34.99, "PROCEED"), (35, "REVIEW"), (64.99, "REVIEW"), (65, "ESCALATE")):
+        assert evaluate_triage(replace(sc, risk=risk), l, []).action == expected
 
     # Verify high opportunity NEVER lowers risk when domain is parked & new
     w_risky = WebsiteReport(

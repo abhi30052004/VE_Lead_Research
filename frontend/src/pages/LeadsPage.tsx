@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Search, Upload } from "lucide-react";
 import { api, CsvImportResult, LeadCreateInput } from "../lib/api";
+import { PageLoader } from "../components/PageLoader";
 import { TriageBadge } from "../components/TriageBadge";
 
 export const LeadsPage: React.FC = () => {
@@ -220,7 +221,7 @@ export const LeadsPage: React.FC = () => {
 
       <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
         {isLoading ? (
-          <div className="p-8 text-center text-sm text-slate-500">Loading leads...</div>
+          <PageLoader label="Loading leads..." />
         ) : isError ? (
           <div className="p-6 text-sm text-rose-700">Error loading leads: {(error as Error).message}</div>
         ) : leads.length === 0 ? (
@@ -256,7 +257,7 @@ export const LeadsPage: React.FC = () => {
                       <TriageBadge tier={lead.triage_tier} action={lead.triage_action} rule={lead.triage_rule} />
                     </td>
                     <td className="px-5 py-3 text-right space-x-3">
-                      <Link to={`/companies/${lead.company_id}`} className="text-xs font-semibold text-indigo-600 hover:underline">
+                      <Link to={`/companies/${lead.company_id}${lead.latest_job_id ? `?job_id=${lead.latest_job_id}` : ""}`} className="text-xs font-semibold text-indigo-600 hover:underline">
                         Intelligence
                       </Link>
                       {lead.latest_job_id && (

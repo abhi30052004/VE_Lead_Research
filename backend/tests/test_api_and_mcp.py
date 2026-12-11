@@ -32,6 +32,7 @@ def _mock_fast_providers(monkeypatch):
 
 
 def test_auth_rbac_and_token_revocation(client, auth_tokens, monkeypatch):
+    assert client.get("/api/v1/auth/me", params={"token": auth_tokens["admin"]}).status_code == 401
     _mock_fast_providers(monkeypatch)
     # Unauthenticated fails
     r = client.get("/api/v1/leads")
@@ -116,6 +117,16 @@ def test_lead_creation_csv_import_reports_review_and_exports(client, auth_tokens
     assert csv_res["failed_count"] == 1
     csv_job_id = csv_res["job_ids"][0]
 
+    dashboard = client.get("/api/v1/research/dashboard/stats", headers=headers)
+    assert dashboard.status_code == 200
+    stats = dashboard.json()["data"]
+    assert stats["total_leads"] >= 2
+    assert stats["research_completed"] >= 2
+    assert {job_id, csv_job_id} <= {row["job_id"] for row in stats["recent_research"]}
+    leads = client.get("/api/v1/leads", headers=headers, params={"q": "ApiTest Co"})
+    assert leads.status_code == 200
+    assert leads.json()["data"][0]["latest_job_id"] == job_id
+
     # 3. Review queue + RBAC override
     rq = client.get("/api/v1/review-queue", headers={"Authorization": f"Bearer {auth_tokens['manager']}"})
     assert rq.status_code == 200
@@ -148,10 +159,26 @@ def test_lead_creation_csv_import_reports_review_and_exports(client, auth_tokens
     assert r_fb.status_code == 200
 
     # Report exports (JSON, Markdown, PDF)
-    assert client.get(f"/api/v1/reports/{job_id}/json", headers=headers).status_code == 200
+    json_report = client.get(f"/api/v1/reports/{job_id}/json", headers=headers)
+    assert json_report.status_code == 200
+    report = json_report.json()["data"]
+    research = client.get(f"/api/v1/research/{job_id}", headers=headers).json()["data"]
+    company = client.get(f"/api/v1/companies/{research['company_id']}?job_id={job_id}", headers=headers).json()["data"]
+    assert report == research["report"] == company["report"]
+    assert len(report["sections"]) == 6
+    compact_research = client.get(f"/api/v1/research/{job_id}", params={"include_details": False}, headers=headers).json()["data"]
+    compact_company = client.get(
+        f"/api/v1/companies/{research['company_id']}", params={"job_id": job_id, "include_details": False}, headers=headers,
+    ).json()["data"]
+    assert compact_research["report"] == compact_company["report"] == report
+    assert compact_research["partial_results"] == {}
+    assert all(run["result"] is None for run in compact_research["agent_runs"])
+    assert set(compact_company) == {"company", "job", "report"}
+    history = client.get(f"/api/v1/companies/{research['company_id']}/research", headers=headers).json()["data"]
+    assert history[0]["job_id"] == job_id
     r_md = client.get(f"/api/v1/reports/{job_id}/markdown", headers=headers)
     assert r_md.status_code == 200
-    assert "DISCLAIMER" in r_md.text
+    assert report["disclaimer"] in r_md.text
     r_pdf = client.get(f"/api/v1/reports/{job_id}/pdf", headers=headers)
     assert r_pdf.status_code == 200
     assert r_pdf.content.startswith(b"%PDF-")

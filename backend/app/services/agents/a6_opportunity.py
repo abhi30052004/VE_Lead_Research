@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from app.schemas.research import (
     BusinessActivityReport,
     OpportunityRecommendation,
@@ -42,6 +44,8 @@ def run_a6_opportunity_investigator(
         list(dict.fromkeys(business_report.evidence_ids + website_report.evidence_ids[:3] + reputation_report.evidence_ids[:2])),
         valid_evidence_ids,
     )
+    if not ev_pool:
+        return OpportunityReport(model_used="deterministic:insufficient-evidence"), "disabled", "deterministic", 0
 
     llm_res = llm_manager.generate_structured(
         system_prompt=(
@@ -63,11 +67,14 @@ def run_a6_opportunity_investigator(
 
     if llm_res.available and isinstance(llm_res.parsed, OpportunityReport) and llm_res.parsed.recommendations:
         rep = llm_res.parsed
-        rep.evidence_ids = filter_valid_evidence_ids(rep.evidence_ids, valid_evidence_ids) or ev_pool
+        allowed_ids = set(ev_pool)
+        rep.evidence_ids = filter_valid_evidence_ids(rep.evidence_ids, allowed_ids)
         for rec in rep.recommendations:
-            rec.evidence_ids = filter_valid_evidence_ids(rec.evidence_ids, valid_evidence_ids) or ev_pool[:2]
-        rep.model_used = f"{llm_res.provider}:{llm_res.model}"
-        return rep, llm_res.provider, llm_res.model, llm_res.tokens_used
+            rec.evidence_ids = filter_valid_evidence_ids(rec.evidence_ids, allowed_ids)
+        rep.recommendations = [rec for rec in rep.recommendations if rec.evidence_ids]
+        if rep.evidence_ids and rep.recommendations:
+            rep.model_used = f"{llm_res.provider}:{llm_res.model}"
+            return rep, llm_res.provider, llm_res.model, llm_res.tokens_used
 
     # Deterministic structured evaluation from real A4 output
     activity_blob = " ".join(
@@ -82,11 +89,11 @@ def run_a6_opportunity_investigator(
 
     recs: list[OpportunityRecommendation] = []
     for service_name, kws in VE_SERVICE_CATALOG:
-        hits = [k for k in kws if k in activity_blob]
+        hits = [k for k in kws if re.search(rf"\b{re.escape(k)}\b", activity_blob)]
         if len(hits) >= 2:
             suitability = "HIGH"
             conf = 0.78
-        elif len(hits) == 1 or business_report.hiring_and_expansion_signals:
+        elif len(hits) == 1:
             suitability = "MEDIUM"
             conf = 0.62
         else:
@@ -111,20 +118,14 @@ def run_a6_opportunity_investigator(
     if reputation_report.employee_presence_signals:
         size_band = f"Estimated from public signals: {reputation_report.employee_presence_signals[0]}"
         size_conf = 0.65
-    elif len(website_report.pages_crawled) >= 4 and (website_report.domain_age_days or 0) >= 730:
-        size_band = "11-200 employees (established web footprint)"
-        size_conf = 0.5
-    elif website_report.reachable:
-        size_band = "1-50 employees (small/growing footprint)"
-        size_conf = 0.4
     else:
         size_band = "Unknown"
-        size_conf = 0.2
+        size_conf = 0.0
 
     maturity = (
-        "Established"
+        "Established web presence (inference from domain age and crawl coverage)"
         if (website_report.domain_age_days or 0) >= 1095 and len(website_report.pages_crawled) >= 3
-        else ("Growth / Emerging" if website_report.reachable else "Unknown")
+        else "Unknown"
     )
     overall_fit = "HIGH" if any(r.suitability == "HIGH" for r in recs) else ("MEDIUM" if recs else "LOW")
 

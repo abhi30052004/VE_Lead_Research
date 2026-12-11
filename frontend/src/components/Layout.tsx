@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -13,7 +13,9 @@ import {
   Users,
 } from "lucide-react";
 import { api, ApiError, getAuthToken, setAuthToken } from "../lib/api";
+import { LoginWelcome } from "./BrandLoader";
 import { LoginScreen } from "./LoginScreen";
+import { PageLoader } from "./PageLoader";
 
 const navItems = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -31,38 +33,52 @@ export const Layout: React.FC = () => {
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [tokenInput, setTokenInput] = useState(getAuthToken());
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [welcome, setWelcome] = useState<"verify" | "show" | null>(null);
 
-  const { data: me, isError, error } = useQuery({
+  const { data: me, isFetching, isError, error } = useQuery({
     queryKey: ["auth-me"],
     queryFn: api.getMe,
     retry: false,
     enabled: hasToken,
   });
+  const showWelcome = welcome === "show";
+  const enteringWorkspace = showWelcome || (welcome === "verify" && !isError);
+
+  useEffect(() => {
+    if (welcome === "verify" && me && !isFetching && !isError) setWelcome("show");
+  }, [welcome, me, isFetching, isError]);
+
+  useEffect(() => {
+    if (!showWelcome) return;
+    void qc.prefetchQuery({ queryKey: ["dashboard-stats"], queryFn: api.getDashboardStats });
+    const timer = window.setTimeout(() => setWelcome(null), 1100);
+    return () => window.clearTimeout(timer);
+  }, [qc, showWelcome]);
 
   useEffect(() => {
     if (isError && error instanceof ApiError && error.status === 401) {
       setAuthToken("");
       setHasToken(false);
+      setWelcome(null);
       setSessionNotice("Your session expired or is invalid. Please sign in again.");
       qc.clear();
     }
   }, [isError, error, qc]);
 
-  const handleAuthenticated = (token: string) => {
+  const handleAuthenticated = (token: string, verified = false) => {
     setAuthToken(token);
     setTokenInput(token);
     setHasToken(true);
     setSessionNotice(null);
+    setWelcome(verified ? "show" : "verify");
     qc.invalidateQueries();
     navigate("/");
   };
 
-  const handleLogout = async () => {
-    try {
-      await api.logout();
-    } catch {
-      // Clear local session regardless if token already expired
-    }
+  const handleLogout = () => {
+    // Start revocation while the authenticated request can still read the token.
+    void api.logout().catch(() => {});
+    setWelcome(null);
     setAuthToken("");
     setTokenInput("");
     setHasToken(false);
@@ -82,8 +98,8 @@ export const Layout: React.FC = () => {
   }
 
   return (
-    <div className="flex min-h-screen bg-slate-50 text-slate-900">
-      <aside className="flex w-64 flex-col border-r border-slate-200 bg-white">
+    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 lg:flex-row">
+      <aside inert={showWelcome} className="flex w-full shrink-0 flex-col border-b border-slate-200 bg-white lg:w-64 lg:border-r lg:border-b-0">
         <div className="flex items-center gap-2.5 border-b border-slate-200 px-5 py-4">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600 text-white">
             <ShieldCheck className="h-5 w-5" />
@@ -94,14 +110,14 @@ export const Layout: React.FC = () => {
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 px-3 py-4">
+        <nav className="flex min-w-0 flex-1 gap-1 overflow-x-auto px-3 py-2 lg:flex-col lg:py-4">
           {navItems.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
               end={item.to === "/"}
               className={({ isActive }) =>
-                `flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition ${
+                `flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-medium transition ${
                   isActive ? "bg-indigo-50 text-indigo-700" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
                 }`
               }
@@ -112,8 +128,8 @@ export const Layout: React.FC = () => {
           ))}
         </nav>
 
-        <div className="border-t border-slate-200 p-4 space-y-2">
-          <div className="flex items-center justify-between text-xs">
+        <div className="flex items-center justify-between gap-3 border-t border-slate-200 p-3 lg:block lg:space-y-2 lg:p-4">
+          <div className="flex min-w-0 items-center justify-between gap-2 text-xs">
             <span className="truncate font-medium text-slate-700">{me ? me.full_name : "Loading..."}</span>
             {me && (
               <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-indigo-700">
@@ -142,8 +158,12 @@ export const Layout: React.FC = () => {
         </div>
       </aside>
 
-      <main className="flex-1 overflow-y-auto p-6">
-        <Outlet />
+      <main inert={enteringWorkspace} className="relative min-h-64 min-w-0 flex-1 p-4 sm:p-6">
+        {!enteringWorkspace && (
+          <Suspense fallback={<PageLoader />}>
+            <Outlet />
+          </Suspense>
+        )}
       </main>
 
       {showAuthModal && (
@@ -175,6 +195,7 @@ export const Layout: React.FC = () => {
           </div>
         </div>
       )}
+      {showWelcome && <LoginWelcome />}
     </div>
   );
 };

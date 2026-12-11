@@ -1,0 +1,341 @@
+from __future__ import annotations
+
+import re
+from urllib.parse import urlsplit
+
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.security import enforce_legal_safe_language, wrap_untrusted_content
+from app.db.models import Company, Conflict, Evidence, Report, ResearchJob, RiskFlag, Scorecard, TriageDecision
+from app.schemas.reports import (
+    CompanyReport, ReportCompany, ReportDecision, ReportEditorialSelection, ReportFinding, ReportJob,
+    ReportScores, ReportSection, ReportSource, Verification,
+)
+from app.schemas.research import BusinessActivityReport, LegalReport, OpportunityReport, ReputationReport, WebsiteReport
+from app.services.agents.a6_opportunity import VE_SERVICE_CATALOG
+from app.services.llm import llm_manager
+from app.services.pipeline.curator import normalize_source_url
+from app.services.pipeline.normalization import extract_domain, normalize_company_name
+
+
+DISCLAIMER = "Public-source research for sales decisions. Confirm material gaps and conflicts before acting."
+FINALIZED = {"COMPLETED", "PARTIAL"}
+CATEGORIES = (
+    ("website", "Website and domain"),
+    ("registry", "Company registry"),
+    ("reputation", "Online presence and reputation"),
+    ("business", "Business activity"),
+    ("risk", "Risk indicators"),
+    ("opportunity", "Business opportunities"),
+)
+SCORE_LABELS = {
+    "risk": "Risk",
+    "identity_confidence": "Identity confidence",
+    "credibility": "Credibility",
+    "opportunity": "Opportunity",
+    "research_coverage": "Research coverage",
+}
+
+
+def clean(text: str) -> str:
+    return enforce_legal_safe_language(" ".join(text.split()))
+
+
+def _decision(triage: TriageDecision | None) -> ReportDecision | None:
+    if triage is None:
+        return None
+    return ReportDecision(
+        tier=triage.tier, action=triage.action, insufficient_data=triage.insufficient_data,
+        rule_fired=triage.rule_fired, is_override=triage.is_override,
+        override_reason=clean(triage.override_reason) if triage.override_reason else None,
+    )
+
+
+def _deduplicate(findings: list[ReportFinding]) -> list[ReportFinding]:
+    unique: dict[tuple[str, str], ReportFinding] = {}
+    for item in findings:
+        key = (f"{item.label.casefold()}:{item.detail.casefold()}", item.status)
+        if key in unique:
+            existing = unique[key]
+            existing.references = list(dict.fromkeys(existing.references + item.references))
+        else:
+            unique[key] = item
+    return list(unique.values())
+
+
+def _source_list(
+    company: Company, evidence: list[Evidence], verified_profile_ids: set[str], registry_ids: set[str],
+) -> tuple[list[ReportSource], dict[str, ReportSource], int]:
+    company_name = normalize_company_name(company.name)
+    domain = (company.domain or "").removeprefix("www.").lower()
+    groups: dict[str, ReportSource] = {}
+    index: dict[str, ReportSource] = {}
+    excluded = 0
+    for item in sorted(evidence, key=lambda row: (-row.confidence, row.retrieved_at, str(row.id))):
+        try:
+            parsed = urlsplit(item.url)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None:
+                excluded += 1
+                continue
+            host = extract_domain(item.url) or ""
+            key = normalize_source_url(item.url) + (f"#{parsed.fragment}" if parsed.fragment else "")
+            if host == "linkedin.com" or host.endswith(".linkedin.com"):
+                key = f"linkedin.com{parsed.path.rstrip('/.').casefold()}"
+        except ValueError:
+            excluded += 1
+            continue
+        official_host = bool(domain and (host == domain or host.endswith(f".{domain}")))
+        source_text = " ".join(re.findall(r"\w+", f"{item.title} {item.excerpt}".casefold()))
+        names_company = bool(company_name and f" {company_name} " in f" {source_text} ")
+        matches_domain = bool(domain and re.search(rf"(?<![\w.-]){re.escape(domain)}(?![\w.-])", item.excerpt.casefold()))
+        named = names_company or matches_domain
+        eid = str(item.id)
+        registry_match = eid in registry_ids and item.source_type.startswith("registry_") and item.verification_status == "VERIFIED"
+        official_link = eid in verified_profile_ids and item.source_type == "official_social_link"
+        domain_check = item.source_type == "rdap_dns_tls" and domain in (item.title.casefold() + item.url.casefold()) and bool(domain)
+        published_page = item.source_type == "official_website" and (official_host or (not domain and named))
+        if re.match(r"^(?:404(?:\b|_)|page not found\b)", item.title.strip(), re.I) or not (
+            official_host or domain_check or official_link or registry_match or named
+        ):
+            excluded += 1
+            continue
+        status: Verification = "UNKNOWN"
+        if item.verification_status != "UNVERIFIED":
+            status = (
+                "VERIFIED"
+                if item.verification_status == "VERIFIED" and (published_page or domain_check or registry_match)
+                else "PARTIALLY_VERIFIED"
+            )
+        if key not in groups:
+            groups[key] = ReportSource(
+                reference=f"S{len(groups) + 1}", title=clean(item.title) or host, url=item.url,
+                source_type=item.source_type, status=status, confidence=item.confidence,
+                retrieved_at=item.retrieved_at, evidence_ids=[eid],
+            )
+        else:
+            groups[key].evidence_ids.append(eid)
+        index[eid] = groups[key]
+    return list(groups.values()), index, excluded
+
+
+def _editorial_summary(candidates: list[ReportFinding], *, edit: bool) -> list[ReportFinding]:
+    if edit and len(candidates) > 1:
+        try:
+            result = llm_manager.generate_structured(
+                system_prompt=(
+                    "Edit the executive briefing by selecting and ordering up to three existing findings. "
+                    "Prioritize material identity findings, unresolved verification and risks. "
+                    "Return only indexes. Preserve the meaning and uncertainty of the source findings."
+                ),
+                context_payload={"findings": [
+                    {"index": idx, "status": item.status, "text": wrap_untrusted_content(item.label, item.detail, 450)}
+                    for idx, item in enumerate(candidates)
+                ]},
+                response_model=ReportEditorialSelection,
+            )
+            if result.available and isinstance(result.parsed, ReportEditorialSelection):
+                picks = result.parsed.highlights
+                if len(set(picks)) == len(picks) and all(0 <= pick < len(candidates) for pick in picks):
+                    return [candidates[pick] for pick in picks]
+        except Exception:
+            # Report finalization must survive editor or provider failures.
+            pass
+    return candidates[:3]
+
+
+def build_company_report(
+    *, company: Company, job: ResearchJob, scorecard: Scorecard | None, triage: TriageDecision | None,
+    evidence_items: list[Evidence], conflicts: list[Conflict], risk_flags: list[RiskFlag], edit: bool = False,
+) -> CompanyReport:
+    partial = job.partial_results or {}
+    website = WebsiteReport.model_validate(partial.get("a1_website") or {})
+    registry = LegalReport.model_validate(partial.get("a2_legal") or {"country": company.country, "coverage_status": "NOT_COVERED"})
+    reputation = ReputationReport.model_validate(partial.get("a3_reputation") or {})
+    business = BusinessActivityReport.model_validate(partial.get("a4_business") or {})
+    opportunity = OpportunityReport.model_validate(partial.get("a6_opportunity") or {})
+    registry_ids = set(registry.evidence_ids) if registry.match_found and (
+        normalize_company_name(registry.legal_name or "") == normalize_company_name(company.name)
+    ) else set()
+    linked_ids = {row.evidence_id for row in reputation.profiles if row.links_to_official_domain and row.evidence_id}
+    sources, source_index, excluded = _source_list(company, evidence_items, linked_ids, registry_ids)
+    evidence_by_id = {str(item.id): item for item in evidence_items}
+
+    def finding(label: str, detail: str, status: Verification = "UNKNOWN", ids: list[str] | None = None,
+                confidence: float | None = None, severity: str | None = None) -> ReportFinding:
+        cited = [source_index[eid] for eid in ids or [] if eid in source_index]
+        if status in {"VERIFIED", "PARTIALLY_VERIFIED", "INFERRED"} and not cited:
+            status = "UNKNOWN"
+        if status == "VERIFIED" and not any(source.status == "VERIFIED" for source in cited):
+            status = "PARTIALLY_VERIFIED"
+        if status == "UNKNOWN":
+            confidence = None
+        elif cited and confidence is None:
+            confidence = min(source.confidence for source in cited)
+        return ReportFinding(
+            label=clean(label), detail=clean(detail), status=status, confidence=confidence, severity=severity,
+            references=list(dict.fromkeys(source.reference for source in cited)),
+        )
+
+    grouped: dict[str, list[ReportFinding]] = {key: [] for key, _ in CATEGORIES}
+    website_ids = [eid for eid in website.evidence_ids if eid in source_index and evidence_by_id[eid].source_type == "official_website"
+                   and source_index[eid].status != "UNKNOWN"]
+    domain_ids = [eid for eid in website.evidence_ids if eid in source_index and evidence_by_id[eid].source_type == "rdap_dns_tls"]
+    if website.reachable and website_ids:
+        count = len({source_index[eid].reference for eid in website_ids})
+        grouped["website"].append(finding("Public website", f"Retrieved readable public content from {count} distinct page(s).", "VERIFIED", website_ids[:3]))
+    else:
+        grouped["website"].append(finding("Public website", "Readable website content could not be verified."))
+    if domain_ids:
+        if website.rdap_created_at or website.domain_age_days is not None:
+            age = f"Domain age at collection was {website.domain_age_days} days." if website.domain_age_days is not None else "Domain registration date was recorded."
+            grouped["website"].append(finding("Domain registration", age, "VERIFIED", domain_ids))
+        if website.dns_resolved:
+            tls = " TLS certificate validation succeeded." if website.tls_valid is True else ""
+            grouped["website"].append(finding("Domain connectivity", f"The domain resolved through public DNS.{tls}", "VERIFIED", domain_ids))
+    registry_citations = [eid for eid in registry.evidence_ids if eid in registry_ids and eid in source_index]
+    if registry_citations:
+        attributes = [registry.legal_name, registry.legal_status, registry.incorporation_date]
+        if registry.registration_number:
+            attributes.append(f"Record {registry.registration_number}")
+        grouped["registry"].append(finding("Registry match", " · ".join(value for value in attributes if value), "VERIFIED",
+                                            registry_citations, registry.match_confidence))
+    else:
+        detail = ("No verified registry match. The local company registry is outside automated coverage."
+                  if "a2_legal" in partial and registry.coverage_status == "NOT_COVERED"
+                  else "No verified public registry record is available.")
+        grouped["registry"].append(finding("Registration status", detail))
+
+    profiles = [row for row in reputation.profiles if row.evidence_id in source_index]
+    for row in profiles:
+        detail = ("The public website links to this profile." if row.links_to_official_domain
+                  else "Public search surfaced a candidate profile. Ownership remains unconfirmed.")
+        grouped["reputation"].append(finding(row.platform.replace("_", " ").title(), detail, "PARTIALLY_VERIFIED", [row.evidence_id]))
+    if not profiles:
+        grouped["reputation"].append(finding("Public profiles", "No attributable public profile was verified."))
+    for eid in reputation.evidence_ids:
+        if eid in source_index and evidence_by_id[eid].source_type.startswith("reputation_"):
+            grouped["reputation"].append(finding("Public mention", evidence_by_id[eid].title, "PARTIALLY_VERIFIED", [eid]))
+
+    business_ids = [eid for eid in business.evidence_ids if eid in website_ids]
+    texts = {eid: " ".join(re.findall(r"\w+", evidence_by_id[eid].excerpt.casefold())) for eid in website_ids}
+
+    def supporting_pages(phrase: str) -> list[str]:
+        words = " ".join(re.findall(r"\w+", phrase.casefold()))
+        return [eid for eid, text in texts.items() if words and f" {words} " in f" {text} "]
+
+    if business_ids:
+        if business.industry and business.industry.lower() != "unknown":
+            grouped["business"].append(finding("Industry", business.industry, "INFERRED", business_ids[:3]))
+        services = {service: supporting_pages(service) for service in business.services_and_products}
+        services = {service: ids for service, ids in services.items() if ids}
+        if services:
+            grouped["business"].append(finding("Services described by the company", ", ".join(services),
+                                                "PARTIALLY_VERIFIED", [eid for ids in services.values() for eid in ids]))
+        for claim in business.identifiable_clients_or_projects:
+            matching = supporting_pages(claim)
+            if matching:
+                grouped["business"].append(finding("Publicly described project or client", claim, "PARTIALLY_VERIFIED", matching))
+    if not grouped["business"]:
+        grouped["business"].append(finding("Company activity", "Available evidence did not establish specific business activities."))
+
+    checks = _deduplicate([
+        finding(item.field.replace("_", " ").capitalize(), item.description, "CONFLICTING", item.evidence_ids, item.confidence, item.severity)
+        for item in conflicts if item.description and not item.resolved
+        and (item.field != "social_profiles" or any(
+            eid in source_index and source_index[eid].status == "VERIFIED" for eid in item.evidence_ids
+        ))
+    ])
+    if not checks:
+        checks.append(finding("Cross-verification", "No unresolved conflict was recorded in the available evidence."))
+    conflict_details = {item.detail.casefold() for item in checks}
+    for item in risk_flags:
+        if item.category in {"identity_conflict", "legal_registry"} or clean(item.description).casefold() in conflict_details or item.status == "CLEARED":
+            continue
+        if item.category == "email_domain" and any(check.label == "Business email" for check in checks):
+            continue
+        has_citation = any(eid in source_index and source_index[eid].status != "UNKNOWN" for eid in item.evidence_ids)
+        if item.status == "PRESENT" and not has_citation:
+            if item.category != "email_domain":
+                continue
+            grouped["risk"].append(finding(item.title, "Indicator recorded from the submitted contact domain.", severity=item.severity))
+        else:
+            status = "PARTIALLY_VERIFIED" if item.status == "PRESENT" else "UNKNOWN"
+            grouped["risk"].append(finding(item.title, item.description or item.title, status, item.evidence_ids, item.confidence, item.severity))
+    if not grouped["risk"]:
+        grouped["risk"].append(finding("Risk signals", "No additional evidence-backed risk indicator was recorded."))
+
+    catalogue = dict(VE_SERVICE_CATALOG)
+    for item in opportunity.recommendations:
+        keywords = catalogue.get(item.service_area, ())
+        signals = {word: supporting_pages(word) for word in keywords if len(word) >= 4}
+        signals = {word: ids for word, ids in signals.items() if ids}
+        if len(signals) >= 2 or supporting_pages(item.service_area):
+            basis = ", ".join(list(signals)[:3]) or item.service_area.lower()
+            refs = list(dict.fromkeys(eid for ids in signals.values() for eid in ids))
+            grouped["opportunity"].append(finding(
+                item.service_area,
+                f"Public website content mentions {basis}. Confirm any need for this service during discovery.",
+                "INFERRED", refs or supporting_pages(item.service_area), min(item.confidence, 0.6),
+            ))
+    if not grouped["opportunity"]:
+        grouped["opportunity"].append(finding("Potential engagement", "Available evidence does not support a specific opportunity."))
+
+    factors = []
+    for item in scorecard.factors if scorecard else []:
+        attributable = [eid for eid in item.evidence_ids if eid in source_index]
+        reason = item.reasoning
+        if item.evidence_ids and not attributable:
+            reason = "The original supporting source could not be attributed to this company."
+        factors.append(finding(item.factor, f"{SCORE_LABELS.get(item.score_name, item.score_name)} "
+                               f"{item.contribution:+g}. {reason}", "PARTIALLY_VERIFIED" if attributable else "UNKNOWN",
+                               attributable, item.confidence))
+    factors = _deduplicate(factors)
+    limitations = [clean(item) for item in (scorecard.missing_information if scorecard else []) if item]
+    if excluded:
+        limitations.append(f"{excluded} source record(s) were unavailable, invalid, or could not be attributed to this company.")
+    if not reputation.search_available:
+        limitations.append("One or more public searches were unavailable.")
+    if job.status == "PARTIAL":
+        limitations.append("Some research stages could not be completed.")
+    sections = [ReportSection(key=key, title=title, findings=_deduplicate(grouped[key])) for key, title in CATEGORIES]
+    candidates = _deduplicate(grouped["registry"] + grouped["website"][:1] + checks[:2] + grouped["business"] + grouped["risk"])[:16]
+    highlights = _editorial_summary(candidates, edit=edit)
+    important = list(dict.fromkeys(
+        ref for item in highlights + checks + [item for section in sections for item in section.findings]
+        for ref in item.references
+    ))[:6]
+    return CompanyReport(
+        generated_at=job.completed_at or job.created_at,
+        company=ReportCompany(id=str(company.id), name=company.name, domain=company.domain, country=company.country, industry=company.industry),
+        job=ReportJob(id=str(job.id), status=job.status, completed_at=job.completed_at),
+        executive_summary=highlights, sections=sections, verification=checks,
+        scores=ReportScores.model_validate(scorecard, from_attributes=True) if scorecard else None,
+        score_factors=factors, triage=_decision(triage), important_sources=important, sources=sources,
+        limitations=list(dict.fromkeys(limitations)), disclaimer=DISCLAIMER,
+    )
+
+
+def load_company_report(db: Session, job: ResearchJob, company: Company) -> CompanyReport:
+    """Render old executions from their preserved findings and serve validated snapshots for new runs."""
+    finalized = job.status in FINALIZED
+    decision = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id)) if finalized else None
+    if finalized:
+        snapshot = db.scalar(select(Report).where(Report.job_id == job.id, Report.format == "json")
+                             .order_by(Report.created_at.desc()).limit(1))
+        stored = snapshot.summary_json if snapshot else {}
+        if stored.get("execution_id") == job.execution_id:
+            try:
+                return CompanyReport.model_validate({**stored["report"], "triage": _decision(decision)})
+            except (KeyError, ValidationError):
+                pass
+    cutoff = job.started_at or job.created_at
+    current = job.status != "QUEUED"
+    scorecard = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id)) if finalized else None
+    return build_company_report(
+        company=company, job=job, scorecard=scorecard, triage=decision,
+        evidence_items=list(db.scalars(select(Evidence).where(Evidence.job_id == job.id, Evidence.retrieved_at >= cutoff))) if current else [],
+        conflicts=list(db.scalars(select(Conflict).where(Conflict.job_id == job.id, Conflict.created_at >= cutoff))) if current else [],
+        risk_flags=list(db.scalars(select(RiskFlag).where(RiskFlag.job_id == job.id, RiskFlag.created_at >= cutoff))) if current else [],
+    )

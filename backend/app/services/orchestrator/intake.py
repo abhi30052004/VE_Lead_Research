@@ -4,7 +4,7 @@ import hashlib
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
@@ -65,6 +65,8 @@ def intake_lead(
         country=country,
         explicit_key=idempotency_key,
     )
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"ve-lead:{idem_key}"})
 
     # 1. Lead-level idempotency check
     existing_lead = db.scalar(select(Lead).where(Lead.idempotency_key == idem_key))
@@ -86,16 +88,21 @@ def intake_lead(
     norm_name = normalize_company_name(company_name)
     norm_url = normalize_website_url(website)
     domain = extract_domain(norm_url)
+    country = country.strip().upper()
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"ve-company:{norm_name}:{country}"})
 
     # 2. Find or create Company (reuses company to preserve research history!)
     company: Company | None = None
     if domain:
-        company = db.scalar(select(Company).where(Company.domain == domain))
+        company = db.scalar(select(Company).where(
+            Company.domain == domain, Company.normalized_name == norm_name, Company.country == country,
+        ))
     if company is None:
         company = db.scalar(
             select(Company).where(
                 Company.normalized_name == norm_name,
-                Company.country == country.strip().upper(),
+                Company.country == country,
             )
         )
     if company is None:
@@ -103,7 +110,7 @@ def intake_lead(
             name=company_name.strip(),
             normalized_name=norm_name,
             domain=domain,
-            country=country.strip().upper(),
+            country=country,
             industry=industry.strip() if industry else None,
         )
         db.add(company)
@@ -121,7 +128,7 @@ def intake_lead(
         company_name=company_name.strip(),
         website=norm_url,
         contact_email=business_email.strip().lower(),
-        country=country.strip().upper(),
+        country=country,
         industry=industry.strip() if industry else None,
         notes=notes,
         status="RESEARCHING",

@@ -15,7 +15,7 @@
 | Retry fails or repeats stale state | Verify `ResearchJob.execution_id` incremented on `/retry` (`thread_id = job_id:execution_id`). |
 | Paid API not being called | Check `TAVILY_MONTHLY_LIMIT` / `FIRECRAWL_MONTHLY_LIMIT`. `0` explicitly disables the provider. |
 | LLM disabled / fallback active | Inspect `/api/v1/providers` (`llm` block). If Groq keys are missing or rate-limited, system falls back to secondary Groq -> Ollama -> deterministic mode. |
-| Webhook returns `401` or `409` | `401`: verify `X-VE-Signature` (`sha256=<hmac>`) and `X-VE-Timestamp` tolerance. `409`: duplicate replay nonce within 10-minute window. |
+| Webhook returns `401` or `409` | For `401`, verify the `X-VE-Signature` HMAC over the timestamp, a dot and the raw request body, and check timestamp tolerance. For `409`, check for a replayed delivery or duplicate explicit idempotency key. |
 | SSRF rejection on website crawl | Target URL resolved to private/loopback/metadata IP or used a non-HTTP(S) scheme. |
 
 ## Security & Compliance Notes

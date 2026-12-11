@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     access_token_default_ttl_hours: int = 720
     bootstrap_admin_token: str = ""
     demo_mode: bool = False
-    demo_admin_username: str = "demo_admin"
+    demo_admin_username: str = "admin"
     demo_admin_password_hash: str = ""
 
     # --- Rate Limits (requests per minute) ---

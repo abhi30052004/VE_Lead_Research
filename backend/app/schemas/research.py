@@ -49,6 +49,7 @@ class LegalReport(BaseModel):
     legal_name: str | None = None
     legal_status: str | None = None
     registered_address: str | None = None
+    incorporation_date: str | None = None
     officers: list[OfficerInfo] = Field(default_factory=list)
     match_confidence: float = 0.0
     match_reasoning: str = ""
@@ -70,6 +71,7 @@ class SocialProfileOut(BaseModel):
 class ReputationReport(BaseModel):
     profiles: list[SocialProfileOut] = Field(default_factory=list)
     public_reviews_summary: str = ""
+    search_available: bool = True
     complaints_or_news: list[str] = Field(default_factory=list)
     employee_presence_signals: list[str] = Field(default_factory=list)
     inconsistent_profiles: list[str] = Field(default_factory=list)

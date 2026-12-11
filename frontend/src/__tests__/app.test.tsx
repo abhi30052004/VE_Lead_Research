@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { Layout } from "../components/Layout";
+import { LoginScreen } from "../components/LoginScreen";
 import { DashboardPage } from "../pages/DashboardPage";
 import { LeadsPage } from "../pages/LeadsPage";
 import { ResearchProgressPage } from "../pages/ResearchProgressPage";
@@ -163,14 +164,44 @@ describe("VE Lead Research Frontend", () => {
 
     expect(await screen.findByText(/Research Progress: Partial Co/i)).toBeInTheDocument();
     expect(screen.getByText(/Provider timeout/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Retry Job/i })).toBeInTheDocument();
+    const retryButton = screen.getByRole("button", { name: /Retry Job/i });
+    expect(retryButton).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Company Intelligence" })).toHaveAttribute("href", "/companies/comp-1?job_id=job-term-1");
     expect(getJobSpy).toHaveBeenCalledTimes(1);
+    vi.spyOn(api, "retryResearchJob").mockRejectedValue(new Error("Retry temporarily unavailable"));
+    fireEvent.click(retryButton);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Retry temporarily unavailable");
   });
 
   it("renders review queue and error state", async () => {
     vi.spyOn(api, "getReviewQueue").mockRejectedValue(new Error("Service unavailable"));
     renderWithProviders(<ReviewQueuePage />);
     expect(await screen.findByText(/Service unavailable/i)).toBeInTheDocument();
+  });
+
+  it("shows local demo credentials and signs in with one click", async () => {
+    vi.stubEnv("DEV", true);
+    vi.stubEnv("VITE_DEMO_MODE", "true");
+    vi.stubEnv("VITE_DEMO_USERNAME", "local-demo");
+    vi.stubEnv("VITE_DEMO_PASSWORD", "local-test-password");
+    try {
+      vi.spyOn(api, "getAuthConfig").mockResolvedValue({ demo_mode: true, demo_username: "local-demo" });
+      const login = vi.spyOn(api, "login").mockResolvedValue({
+        token: "ve_pat_local_demo",
+        expires_at: "2026-12-31T00:00:00Z",
+        user: { id: "u-demo", email: "local-demo@example.test", full_name: "Demo Administrator", role: "admin", is_active: true },
+      });
+      const authenticated = vi.fn();
+      renderWithProviders(<LoginScreen onAuthenticated={authenticated} />);
+      const button = await screen.findByRole("button", { name: "Log in as local-demo" });
+      expect(screen.getByText("local-test-password")).toBeInTheDocument();
+      expect(login).not.toHaveBeenCalled();
+      fireEvent.click(button);
+      await waitFor(() => expect(authenticated).toHaveBeenCalledWith("ve_pat_local_demo", true));
+      expect(login).toHaveBeenCalledWith("local-demo", "local-test-password");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("supports demo username/password login, dashboard access, and logout without auto-submit", async () => {
@@ -188,7 +219,7 @@ describe("VE Lead Research Frontend", () => {
       role: "admin",
       is_active: true,
     });
-    vi.spyOn(api, "getDashboardStats").mockResolvedValue({
+    const dashboard = vi.spyOn(api, "getDashboardStats").mockResolvedValue({
       total_leads: 0,
       total_companies: 0,
       research_completed: 0,
@@ -198,9 +229,12 @@ describe("VE Lead Research Frontend", () => {
       opportunity_overview: { average_opportunity_score: 0, high_opportunity_count: 0 },
       recent_research: [],
     });
-    const logoutSpy = vi.spyOn(api, "logout").mockResolvedValue({ logged_out: true });
+    const logoutSpy = vi.spyOn(api, "logout").mockImplementation(() => {
+      expect(getAuthToken()).toBe("ve_pat_demo_session");
+      return new Promise(() => {});
+    });
 
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 10_000 } } });
     render(
       <QueryClientProvider client={qc}>
         <MemoryRouter initialEntries={["/"]}>
@@ -214,29 +248,38 @@ describe("VE Lead Research Frontend", () => {
     );
 
     expect(await screen.findByText(/AI-Powered Lead Research & Verification/i)).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: /Login as Demo Admin/i })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /Fill demo username/i })).toBeInTheDocument();
 
     // Validation on empty submit
     fireEvent.click(screen.getByRole("button", { name: /^Login$/i }));
     expect(await screen.findByText(/Please enter both username and password/i)).toBeInTheDocument();
     expect(loginSpy).not.toHaveBeenCalled();
 
-    // Fill Only populates without auto-submitting
-    fireEvent.click(screen.getByRole("button", { name: /Fill Only/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Fill demo username/i }));
     expect((screen.getByLabelText(/Username/i) as HTMLInputElement).value).toBe("demo_admin");
-    expect((screen.getByLabelText(/^Password$/i) as HTMLInputElement).value).toBe("DemoAdmin@123");
+    expect(screen.getByLabelText(/^Password$/i)).toHaveValue("");
     expect(loginSpy).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: /Show password/i }));
     expect((screen.getByLabelText(/^Password$/i) as HTMLInputElement).type).toBe("text");
 
-    // One-click "Login as Demo Admin" button logs straight in
-    fireEvent.click(screen.getByRole("button", { name: /Login as Demo Admin/i }));
+    fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: "test-password" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Login$/i }));
+    const postLoginLoader = await screen.findByTestId("ve-post-login-loader");
+    expect(postLoginLoader).toBeInTheDocument();
+    expect(postLoginLoader).toHaveClass("place-items-center", "backdrop-blur-md");
+    expect(postLoginLoader.firstElementChild?.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+    expect(postLoginLoader).toHaveTextContent("Virtual Employee");
+    expect(postLoginLoader.querySelector('[role="progressbar"]')).toBeNull();
+    expect(screen.queryByTestId("ve-page-loader")).not.toBeInTheDocument();
+    await waitFor(() => expect(dashboard).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByTestId("ve-post-login-loader")).not.toBeInTheDocument(), { timeout: 1800 });
     expect(await screen.findByText(/Lead Research Dashboard/i)).toBeInTheDocument();
-    expect(loginSpy).toHaveBeenCalledWith("demo_admin", "DemoAdmin@123");
+    expect(dashboard).toHaveBeenCalledTimes(1);
+    expect(loginSpy).toHaveBeenCalledWith("demo_admin", "test-password");
     expect(getAuthToken()).toBe("ve_pat_demo_session");
 
-    // Logout -> returns to Login screen
+    // Return to login while the revocation request is still pending.
     fireEvent.click(screen.getByRole("button", { name: /Logout/i }));
     await waitFor(() => expect(logoutSpy).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(/AI-Powered Lead Research & Verification/i)).toBeInTheDocument();
@@ -273,5 +316,17 @@ describe("VE Lead Research Frontend", () => {
     await waitFor(() => expect(probeSpy).toHaveBeenCalledTimes(1));
     expect(await screen.findByText("QUOTA_EXCEEDED")).toBeInTheDocument();
     expect(screen.getByText("ERROR")).toBeInTheDocument();
+  });
+
+  it("uses a plain spinner for page loading", async () => {
+    vi.spyOn(api, "getDashboardStats").mockImplementation(() => new Promise(() => {}));
+    const { container } = renderWithProviders(<DashboardPage />);
+    const loader = await screen.findByTestId("ve-page-loader");
+    expect(loader).toBeInTheDocument();
+    expect(loader).toHaveClass("absolute", "inset-0", "items-center", "justify-center");
+    expect(screen.getByText(/Loading dashboard metrics/i)).toBeInTheDocument();
+    expect(container.querySelectorAll("svg")).toHaveLength(1);
+    expect(loader).not.toHaveTextContent("Virtual Employee");
+    expect(screen.queryByTestId("ve-post-login-loader")).not.toBeInTheDocument();
   });
 });

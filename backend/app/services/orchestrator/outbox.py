@@ -4,7 +4,7 @@ import hashlib
 import hmac
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 from sqlalchemy import select
@@ -29,7 +29,7 @@ def check_redis_endpoint(url: str, *, timeout: float = 0.8) -> tuple[bool, str]:
         client.ping()
         return True, "PONG"
     except Exception as exc:
-        return False, f"{type(exc).__name__}: {str(exc)[:180]}"
+        return False, type(exc).__name__
     finally:
         if client is not None:
             try:
@@ -56,7 +56,7 @@ def enqueue_research_job(job_id: str, *, execution_id: str | None = None) -> Non
     from app.workers.tasks import run_research_job_task
 
     if settings.celery_task_always_eager:
-        run_research_job_task(job_id)
+        run_research_job_task(job_id, execution_id=execution_id)
         return
 
     ok, detail = check_redis_endpoint(settings.celery_broker_url, timeout=0.8)
@@ -67,6 +67,7 @@ def enqueue_research_job(job_id: str, *, execution_id: str | None = None) -> Non
     task_id = f"research:{job_id}:{execution_id}" if execution_id else f"research:{job_id}"
     run_research_job_task.apply_async(
         args=[job_id],
+        kwargs={"execution_id": execution_id},
         task_id=task_id,
         retry=False,
         ignore_result=True,
@@ -108,7 +109,7 @@ def dispatch_outbox_events(db: Session, *, limit: int = 20) -> int:
                     continue
 
                 # Idempotency & stale-event guard: never duplicate terminal, running, or superseded executions.
-                if job.status in ("COMPLETED", "PARTIAL", "CANCELLED") or (ev_exec_id and ev_exec_id != job.execution_id):
+                if job.status in ("COMPLETED", "PARTIAL", "CANCELLED", "FAILED") or (ev_exec_id and ev_exec_id != job.execution_id):
                     ev.delivery_status = "DELIVERED"
                     ev.last_error = f"Skipped dispatch (job status={job.status})"
                     ev.dispatched_at = datetime.now(timezone.utc)
@@ -166,6 +167,17 @@ def recover_outbox_events(db: Session, *, limit: int = 20) -> int:
     once Celery broker connectivity is healthy, then dispatch pending outbox events.
     """
     settings = get_settings()
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(seconds=settings.research_job_budget_seconds + 60)
+    stalled = select(ResearchJob).where(ResearchJob.status == "RUNNING", ResearchJob.started_at < cutoff).limit(limit)
+    if not settings.is_sqlite:
+        stalled = stalled.with_for_update(skip_locked=True)
+    for job in db.scalars(stalled):
+        job.status = "FAILED"
+        job.current_stage = "FAILED"
+        job.completed_at = now
+        job.error_message = "The research worker exceeded the job deadline. Retry to start a fresh execution."
+    db.flush()
     if not settings.celery_task_always_eager:
         ok, _ = check_redis_endpoint(settings.celery_broker_url, timeout=0.8)
         if not ok:

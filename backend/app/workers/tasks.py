@@ -16,12 +16,15 @@ from app.workers.celery_app import celery_app
 logger = get_logger(__name__)
 
 
-@celery_app.task(name="ve.run_research_job", bind=True, max_retries=2, ignore_result=True)
-def run_research_job_task(self, job_id: str) -> str:  # type: ignore[no-untyped-def]
+@celery_app.task(
+    name="ve.run_research_job", bind=True, max_retries=2, ignore_result=True,
+    time_limit=get_settings().research_job_budget_seconds,
+)
+def run_research_job_task(self, job_id: str, execution_id: str | None = None) -> str:  # type: ignore[no-untyped-def]
     """Celery task executing the LangGraph research workflow for a job."""
     retries_done = int(getattr(self.request, "retries", 0) or 0)
     try:
-        return execute_research_workflow(job_id, allow_running_retry=retries_done > 0)
+        return execute_research_workflow(job_id, allow_running_retry=retries_done > 0, execution_id=execution_id)
     except Exception as exc:
         logger.exception("Research task error for %s: %s", job_id, exc)
         eager = getattr(self.request, "called_directly", False) or get_settings().celery_task_always_eager
@@ -40,12 +43,16 @@ def run_research_job_task(self, job_id: str) -> str:  # type: ignore[no-untyped-
             return "FAILED"
 
         with session_scope() as db:
-            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
-            if job is not None and job.status not in ("COMPLETED", "PARTIAL", "CANCELLED"):
-                job.status = "FAILED"
-                job.current_stage = "FAILED"
-                job.error_message = str(exc)[:500]
-        job_event_bus.publish(job_id, "failed", {"status": "FAILED", "stage": "FAILED", "error": str(exc)[:300]})
+            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid).with_for_update())
+            if job is None or (execution_id and job.execution_id != execution_id):
+                return "SKIPPED"
+            if job.status in ("COMPLETED", "PARTIAL", "CANCELLED", "FAILED"):
+                return job.status
+            job.status = "FAILED"
+            job.current_stage = "FAILED"
+            job.completed_at = datetime.now(timezone.utc)
+            job.error_message = "Research failed before a report could be finalized."
+        job_event_bus.publish(job_id, "failed", {"status": "FAILED", "stage": "FAILED"})
         if eager:
             raise
         return "FAILED"

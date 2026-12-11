@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -11,15 +12,16 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
+from app.services.pipeline.normalization import normalize_company_name
 from app.services.providers.manager import provider_manager
 
 logger = get_logger(__name__)
 
 # Explicit country coverage policy
 COVERED_COUNTRIES: dict[str, list[str]] = {
-    "GB": ["companies_house", "fca", "gleif"],
-    "UK": ["companies_house", "fca", "gleif"],
-    "UNITED KINGDOM": ["companies_house", "fca", "gleif"],
+    "GB": ["companies_house", "gleif"],
+    "UK": ["companies_house", "gleif"],
+    "UNITED KINGDOM": ["companies_house", "gleif"],
     "US": ["sec_edgar", "gleif"],
     "USA": ["sec_edgar", "gleif"],
     "UNITED STATES": ["sec_edgar", "gleif"],
@@ -44,6 +46,7 @@ class RegistryLookupResult:
     legal_name: str | None = None
     legal_status: str | None = None
     registered_address: str | None = None
+    incorporation_date: str | None = None
     officers: list[RegistryOfficer] = field(default_factory=list)
     match_confidence: float = 0.0
     match_reasoning: str = ""
@@ -68,11 +71,13 @@ def lookup_company_registry(
     candidate_names: list[str] | None = None,
     job_id: uuid.UUID | None = None,
 ) -> RegistryLookupResult:
-    """Query covered open registries (Companies House, SEC EDGAR, FCA, GLEIF) without treating uncovered as negative."""
+    """Query available public registries and retain the limits of each lookup."""
     settings = get_settings()
     coverage_status, registries = get_country_coverage(country)
-    names_to_try = [company_name] + [n for n in (candidate_names or []) if n and n != company_name]
-    cache_key = f"{country.upper()}:{company_name.lower()}"
+    # Website titles are self-reported. They cannot replace the submitted identity for a registry match.
+    cache_key = f"exact-match:{country.upper()}:{company_name.lower()}"
+    if "companies_house" in registries and not settings.companies_house_api_key:
+        coverage_status = "NOT_COVERED"
 
     cached = provider_manager.get_cached(db, "registry", cache_key)
     if cached is not None:
@@ -93,23 +98,23 @@ def lookup_company_registry(
     if coverage_status == "NOT_COVERED":
         result.limitations.append(
             f"Primary national corporate registry for '{country}' is NOT_COVERED by free automated APIs; "
-            "checked global GLEIF LEI register and public search only. Lack of a registry match is NOT negative."
+            "global GLEIF lookup provides limited coverage."
         )
 
     # Try Companies House (UK)
     if "companies_house" in registries:
         if settings.companies_house_api_key:
-            ch = _query_companies_house(db, names_to_try[0], settings.companies_house_api_key, settings.provider_timeout_seconds, job_id)
+            ch = _query_companies_house(db, company_name, settings.companies_house_api_key, settings.provider_timeout_seconds, job_id)
             if ch and ch.match_found:
                 ch.coverage_status = coverage_status
                 _cache_registry(db, cache_key, ch, settings.cache_ttl_registry_seconds)
                 return ch
         else:
-            result.limitations.append("Companies House API key not set; falling back to GLEIF and public search.")
+            result.limitations.append("Companies House API key is missing.")
 
     # Try SEC EDGAR (US public filings)
     if "sec_edgar" in registries:
-        sec = _query_sec_edgar(db, names_to_try[0], settings.sec_edgar_user_agent, settings.provider_timeout_seconds, job_id)
+        sec = _query_sec_edgar(db, company_name, settings.sec_edgar_user_agent, settings.provider_timeout_seconds, job_id)
         if sec and sec.match_found:
             sec.coverage_status = coverage_status
             _cache_registry(db, cache_key, sec, settings.cache_ttl_registry_seconds)
@@ -117,7 +122,7 @@ def lookup_company_registry(
         result.limitations.append("SEC EDGAR covers US public/SEC-reporting entities; private US LLCs/corps may not appear.")
 
     # Try GLEIF (global Legal Entity Identifier open API, no key required)
-    gleif = _query_gleif(db, names_to_try[0], settings.provider_timeout_seconds, job_id)
+    gleif = _query_gleif(db, company_name, settings.provider_timeout_seconds, job_id, country=country)
     if gleif and gleif.match_found:
         gleif.coverage_status = coverage_status
         gleif.limitations.extend(result.limitations)
@@ -126,10 +131,9 @@ def lookup_company_registry(
 
     if not result.match_reasoning:
         result.match_reasoning = (
-            f"No exact match found in checked open registries ({', '.join(registries)}). "
+            "No unambiguous matching registry record was obtained. "
             + ("Country registry is not covered." if coverage_status == "NOT_COVERED" else "Entity may be private or registered under a different legal name.")
         )
-    _cache_registry(db, cache_key, result, settings.cache_ttl_registry_seconds)
     return result
 
 
@@ -154,12 +158,14 @@ def _query_companies_house(
             )
             r.raise_for_status()
             items = r.json().get("items", [])
-            if not items:
+            matches = {item['company_number']: item for item in items if item.get('company_number')
+                       and normalize_company_name(item.get('title') or '') == normalize_company_name(name)}
+            if len(matches) != 1:
                 provider_manager.finalize_reservation(
                     db, None, provider="companies_house", operation="registry_lookup", job_id=job_id, success=True, latency_ms=int((time.perf_counter() - t0) * 1000)
                 )
                 return None
-            top = items[0]
+            top = next(iter(matches.values()))
             company_num = top.get("company_number")
             officers: list[RegistryOfficer] = []
             if company_num:
@@ -194,6 +200,7 @@ def _query_companies_house(
             legal_name=top.get("title"),
             legal_status=status,
             registered_address=top.get("address_snippet"),
+            incorporation_date=top.get("date_of_creation"),
             officers=officers,
             match_confidence=0.85,
             match_reasoning=f"Matched Companies House record #{company_num} for '{top.get('title')}'.",
@@ -230,13 +237,16 @@ def _query_sec_edgar(
             provider_manager.finalize_reservation(
                 db, None, provider="sec_edgar", operation="registry_lookup", job_id=job_id, success=True, latency_ms=lat
             )
-            if not hits:
+            matches = {}
+            for hit in hits:
+                src = hit.get("_source", {})
+                for display_name in src.get("display_names", []):
+                    match = re.fullmatch(r"(.+?)\s*\(CIK\s+(\d+)\)", display_name, re.IGNORECASE)
+                    if match and normalize_company_name(match[1]) == normalize_company_name(name):
+                        matches[match[2]] = (match[1], src)
+            if len(matches) != 1:
                 return None
-            src = hits[0].get("_source", {})
-            ciks = src.get("ciks", [])
-            names = src.get("display_names", [])
-            cik = ciks[0] if ciks else None
-            legal_name = names[0] if names else name
+            cik, (legal_name, src) = next(iter(matches.items()))
             return RegistryLookupResult(
                 country="US",
                 coverage_status="COVERED",
@@ -259,7 +269,7 @@ def _query_sec_edgar(
         return None
 
 
-def _query_gleif(db: Session, name: str, timeout: int, job_id: uuid.UUID | None) -> RegistryLookupResult | None:
+def _query_gleif(db: Session, name: str, timeout: int, job_id: uuid.UUID | None, *, country: str = "") -> RegistryLookupResult | None:
     t0 = time.perf_counter()
     try:
         with httpx.Client(timeout=timeout) as client:
@@ -277,9 +287,16 @@ def _query_gleif(db: Session, name: str, timeout: int, job_id: uuid.UUID | None)
             provider_manager.finalize_reservation(
                 db, None, provider="gleif", operation="registry_lookup", job_id=job_id, success=True, latency_ms=lat
             )
-            if not data:
+            country_code = {"UK": "GB", "UNITED KINGDOM": "GB", "USA": "US", "UNITED STATES": "US"}.get(country.upper(), country.upper())
+            matches = []
+            for row in data:
+                entity = row.get("attributes", {}).get("entity", {})
+                record_country = entity.get("legalAddress", {}).get("country")
+                if row.get("id") and normalize_company_name(entity.get("legalName", {}).get("name") or "") == normalize_company_name(name) and (len(country_code) != 2 or country_code == record_country):
+                    matches.append(row)
+            if len(matches) != 1:
                 return None
-            rec = data[0]
+            rec = matches[0]
             attrs = rec.get("attributes", {})
             ent = attrs.get("entity", {})
             addr = ent.get("legalAddress", {})

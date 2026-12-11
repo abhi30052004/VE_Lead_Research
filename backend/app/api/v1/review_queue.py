@@ -22,7 +22,12 @@ def list_review_queue(
     db: Session = Depends(get_db),
 ):
     stmt = (
-        select(TriageDecision)
+        select(TriageDecision, Company.name, Company.domain, Company.country, ResearchJob.status,
+               Scorecard.risk, Scorecard.identity_confidence, Scorecard.research_coverage)
+        .join(ResearchJob, ResearchJob.id == TriageDecision.job_id)
+        .outerjoin(Company, Company.id == TriageDecision.company_id)
+        .outerjoin(Scorecard, Scorecard.job_id == TriageDecision.job_id)
+        .where(ResearchJob.status.in_(["COMPLETED", "PARTIAL"]))
         .where(or_(TriageDecision.tier.in_(["MEDIUM", "HIGH"]), TriageDecision.insufficient_data.is_(True)))
         .order_by(TriageDecision.updated_at.desc())
     )
@@ -31,20 +36,16 @@ def list_review_queue(
     if insufficient_data is not None:
         stmt = stmt.where(TriageDecision.insufficient_data.is_(insufficient_data))
 
-    decisions = list(db.scalars(stmt.limit(limit)).all())
     items = []
-    for td in decisions:
-        comp = db.scalar(select(Company).where(Company.id == td.company_id))
-        job = db.scalar(select(ResearchJob).where(ResearchJob.id == td.job_id))
-        sc = db.scalar(select(Scorecard).where(Scorecard.job_id == td.job_id))
+    for td, name, domain, country, job_status, risk, identity, coverage in db.execute(stmt.limit(limit)):
         items.append(
             {
                 "job_id": str(td.job_id),
                 "company_id": str(td.company_id),
-                "company_name": comp.name if comp else "Unknown",
-                "domain": comp.domain if comp else None,
-                "country": comp.country if comp else "",
-                "job_status": job.status if job else None,
+                "company_name": name or "Unknown",
+                "domain": domain,
+                "country": country or "",
+                "job_status": job_status,
                 "tier": td.tier,
                 "action": td.action,
                 "insufficient_data": td.insufficient_data,
@@ -52,9 +53,9 @@ def list_review_queue(
                 "decided_by": td.decided_by,
                 "is_override": td.is_override,
                 "override_reason": td.override_reason,
-                "risk": sc.risk if sc else None,
-                "identity_confidence": sc.identity_confidence if sc else None,
-                "research_coverage": sc.research_coverage if sc else None,
+                "risk": risk,
+                "identity_confidence": identity,
+                "research_coverage": coverage,
                 "updated_at": td.updated_at.isoformat(),
             }
         )

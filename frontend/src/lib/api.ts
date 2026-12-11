@@ -176,6 +176,45 @@ export interface TriageData {
   updated_at: string;
 }
 
+export type VerificationStatus = "VERIFIED" | "PARTIALLY_VERIFIED" | "CONFLICTING" | "INFERRED" | "UNKNOWN";
+
+export interface ReportFinding {
+  label: string;
+  detail: string;
+  status: VerificationStatus;
+  confidence: number | null;
+  references: string[];
+  severity: string | null;
+}
+
+export interface ReportSource {
+  reference: string;
+  title: string;
+  url: string;
+  source_type: string;
+  status: VerificationStatus;
+  confidence: number;
+  retrieved_at: string;
+  evidence_ids: string[];
+}
+
+export interface CompanyReportData {
+  schema_version: 1;
+  generated_at: string;
+  company: { id: string; name: string; domain: string | null; country: string; industry: string | null };
+  job: { id: string; status: string; completed_at: string | null };
+  executive_summary: ReportFinding[];
+  sections: { key: string; title: string; findings: ReportFinding[] }[];
+  verification: ReportFinding[];
+  scores: Pick<ScorecardData, "identity_confidence" | "credibility" | "risk" | "opportunity" | "research_coverage"> | null;
+  score_factors: ReportFinding[];
+  triage: Omit<TriageData, "updated_at" | "decided_by"> | null;
+  important_sources: string[];
+  sources: ReportSource[];
+  limitations: string[];
+  disclaimer: string;
+}
+
 export interface AgentRunItem {
   id: string;
   agent: string;
@@ -192,6 +231,7 @@ export interface AgentRunItem {
 }
 
 export interface ResearchJobDetail {
+  report?: CompanyReportData | null;
   id: string;
   company_id: string;
   company_name: string;
@@ -240,6 +280,7 @@ export interface ConflictItem {
 }
 
 export interface CompanyIntelligence {
+  report?: CompanyReportData | null;
   company: { id: string; name: string; domain: string | null; country: string; industry: string | null };
   job: {
     id: string;
@@ -301,9 +342,10 @@ export const api = {
   getAuthConfig: () => request<AuthConfig>("/auth/config"),
   login: (username: string, password: string) =>
     request<LoginResponse>("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
-  logout: () => request<{ logged_out: boolean }>("/auth/logout", { method: "POST" }),
+  logout: () => request<{ logged_out: boolean }>("/auth/logout", { method: "POST", keepalive: true }),
   getMe: () => request<UserInfo>("/auth/me"),
-  getDashboardStats: () => request<DashboardStats>("/research/dashboard/stats"),
+  getDashboardStats: ({ signal }: { signal?: AbortSignal } = {}) =>
+    request<DashboardStats>("/research/dashboard/stats", { signal }),
   listLeads: (params?: { q?: string; status?: string; triage_tier?: string }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set("q", params.q);
@@ -321,14 +363,15 @@ export const api = {
   },
   listCompanies: () => request<any[]>("/companies"),
   getCompanyIntelligence: (companyId: string, jobId?: string) =>
-    request<CompanyIntelligence>(`/companies/${companyId}${jobId ? `?job_id=${jobId}` : ""}`),
+    request<CompanyIntelligence>(`/companies/${companyId}?include_details=false${jobId ? `&job_id=${jobId}` : ""}`),
   getCompanyHistory: (companyId: string) => request<any[]>(`/companies/${companyId}/research`),
   startResearch: (companyId: string, depth: "quick" | "standard" | "deep" = "standard") =>
     request<{ job_id: string; status: string }>("/research", {
       method: "POST",
       body: JSON.stringify({ company_id: companyId, depth }),
     }),
-  getResearchJob: (jobId: string) => request<ResearchJobDetail>(`/research/${jobId}`),
+  getResearchJob: (jobId: string) => request<ResearchJobDetail>(`/research/${jobId}?include_details=false`),
+  getJobEvidence: (jobId: string) => request<EvidenceItem[]>(`/research/${jobId}/evidence`),
   retryResearchJob: (jobId: string) =>
     request<{ job_id: string; status: string; retry_count: number }>(`/research/${jobId}/retry`, { method: "POST" }),
   cancelResearchJob: (jobId: string) =>
@@ -346,7 +389,7 @@ export const api = {
   ) => request(`/research/${jobId}/review`, { method: "POST", body: JSON.stringify(body) }),
   submitFeedback: (jobId: string, body: { verdict_correct: boolean; reason: string }) =>
     request(`/research/${jobId}/feedback`, { method: "POST", body: JSON.stringify(body) }),
-  getJsonReport: (jobId: string) => request<Record<string, any>>(`/reports/${jobId}/json`),
+  getJsonReport: (jobId: string) => request<CompanyReportData>(`/reports/${jobId}/json`),
   downloadReportBlob: async (jobId: string, fmt: "markdown" | "pdf") => {
     const token = getAuthToken();
     const res = await fetch(`${API_BASE}/reports/${jobId}/${fmt}`, {
@@ -361,8 +404,4 @@ export const api = {
     request<{ month: string; usage: any[]; cache: { total_entries: number; active_entries: number }; llm: Record<string, any> }>(
       "/providers/usage"
     ),
-  createSseUrl: (jobId: string) => {
-    const token = encodeURIComponent(getAuthToken());
-    return `${API_BASE}/research/${jobId}/events?token=${token}`;
-  },
 };

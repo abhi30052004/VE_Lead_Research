@@ -27,10 +27,6 @@ def get_current_user(
         raw_token = authorization[7:].strip()
     elif x_api_key:
         raw_token = x_api_key.strip()
-    elif request.query_params.get("token"):
-        # Allowed specifically for browser SSE EventSource connections that cannot set headers
-        raw_token = request.query_params.get("token", "").strip()
-
     if not raw_token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing authentication token")
 

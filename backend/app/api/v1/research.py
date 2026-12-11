@@ -3,10 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer, load_only
 from sse_starlette.sse import EventSourceResponse
 
 from app.api.v1.deps import enforce_rate_limit, get_request_id, require_role
@@ -31,6 +32,7 @@ from app.schemas.research import FeedbackRequest, ResearchStartRequest, ReviewOv
 from app.services.orchestrator.events import job_event_bus
 from app.services.orchestrator.intake import create_manual_research_job
 from app.services.orchestrator.outbox import dispatch_outbox_events
+from app.services.pipeline.report_content import load_company_report
 
 router = APIRouter(prefix="/research", tags=["research"])
 
@@ -43,38 +45,48 @@ def dashboard_stats(
     _user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    total_leads = db.scalar(select(func.count(Lead.id))) or 0
-    total_companies = db.scalar(select(func.count(Company.id))) or 0
-    completed_jobs = db.scalar(select(func.count(ResearchJob.id)).where(ResearchJob.status.in_(["COMPLETED", "PARTIAL"]))) or 0
-    running_jobs = db.scalar(select(func.count(ResearchJob.id)).where(ResearchJob.status.in_(["QUEUED", "RUNNING"]))) or 0
-    failed_jobs = db.scalar(select(func.count(ResearchJob.id)).where(ResearchJob.status == "FAILED")) or 0
-
-    low_count = db.scalar(select(func.count(TriageDecision.id)).where(TriageDecision.tier == "LOW")) or 0
-    med_count = db.scalar(select(func.count(TriageDecision.id)).where(TriageDecision.tier == "MEDIUM")) or 0
-    high_count = db.scalar(select(func.count(TriageDecision.id)).where(TriageDecision.tier == "HIGH")) or 0
-
-    avg_opp = db.scalar(select(func.avg(Scorecard.opportunity))) or 0.0
-    high_opp_count = db.scalar(select(func.count(Scorecard.id)).where(Scorecard.opportunity >= 60.0)) or 0
-
-    recent_jobs = list(db.scalars(select(ResearchJob).order_by(ResearchJob.created_at.desc()).limit(10)).all())
+    total_leads, total_companies = db.execute(select(
+        select(func.count(Lead.id)).scalar_subquery(),
+        select(func.count(Company.id)).scalar_subquery(),
+    )).one()
+    completed_jobs, running_jobs, failed_jobs = db.execute(select(
+        func.count().filter(ResearchJob.status.in_(["COMPLETED", "PARTIAL"])),
+        func.count().filter(ResearchJob.status.in_(["QUEUED", "RUNNING"])),
+        func.count().filter(ResearchJob.status == "FAILED"),
+    )).one()
+    distribution = dict(db.execute(
+        select(TriageDecision.tier, func.count()).group_by(TriageDecision.tier),
+    ).all())
+    avg_opp, high_opp_count = db.execute(select(
+        func.avg(Scorecard.opportunity),
+        func.count().filter(Scorecard.opportunity >= 60.0),
+    )).one()
+    recent_jobs = db.execute(
+        select(ResearchJob, Company.name, Company.domain, Company.country, TriageDecision.tier,
+               TriageDecision.action, Scorecard.risk, Scorecard.opportunity)
+        .options(load_only(ResearchJob.id, ResearchJob.company_id, ResearchJob.status,
+                           ResearchJob.progress_pct, ResearchJob.created_at))
+        .outerjoin(Company, Company.id == ResearchJob.company_id)
+        .outerjoin(TriageDecision, TriageDecision.job_id == ResearchJob.id)
+        .outerjoin(Scorecard, Scorecard.job_id == ResearchJob.id)
+        .order_by(ResearchJob.created_at.desc(), ResearchJob.id.desc())
+        .limit(10)
+    )
     recent = []
-    for j in recent_jobs:
-        comp = db.scalar(select(Company).where(Company.id == j.company_id))
-        td = db.scalar(select(TriageDecision).where(TriageDecision.job_id == j.id))
-        sc = db.scalar(select(Scorecard).where(Scorecard.job_id == j.id))
+    for j, name, domain, country, tier, action, risk, opportunity in recent_jobs:
         recent.append(
             {
                 "job_id": str(j.id),
                 "company_id": str(j.company_id),
-                "company_name": comp.name if comp else "Unknown",
-                "domain": comp.domain if comp else None,
-                "country": comp.country if comp else "",
+                "company_name": name or "Unknown",
+                "domain": domain,
+                "country": country or "",
                 "status": j.status,
                 "progress_pct": j.progress_pct,
-                "triage_tier": td.tier if td else None,
-                "triage_action": td.action if td else None,
-                "risk": sc.risk if sc else None,
-                "opportunity": sc.opportunity if sc else None,
+                "triage_tier": tier,
+                "triage_action": action,
+                "risk": risk,
+                "opportunity": opportunity,
                 "created_at": j.created_at.isoformat(),
             }
         )
@@ -86,9 +98,9 @@ def dashboard_stats(
             "research_completed": int(completed_jobs),
             "research_running": int(running_jobs),
             "research_failures": int(failed_jobs),
-            "triage_distribution": {"LOW": int(low_count), "MEDIUM": int(med_count), "HIGH": int(high_count)},
+            "triage_distribution": {tier: distribution.get(tier, 0) for tier in ("LOW", "MEDIUM", "HIGH")},
             "opportunity_overview": {
-                "average_opportunity_score": round(float(avg_opp), 1),
+                "average_opportunity_score": round(float(avg_opp or 0), 1),
                 "high_opportunity_count": int(high_opp_count),
             },
             "recent_research": recent,
@@ -141,6 +153,7 @@ def start_manual_research(
 def get_research_status(
     job_id: uuid.UUID,
     request: Request,
+    include_details: bool = Query(default=True),
     _user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
@@ -148,16 +161,21 @@ def get_research_status(
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
     company = db.scalar(select(Company).where(Company.id == job.company_id))
-    runs = list(db.scalars(select(AgentRun).where(AgentRun.job_id == job.id).order_by(AgentRun.created_at.asc())).all())
-    sc = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id))
+    runs_stmt = select(AgentRun).where(AgentRun.job_id == job.id).order_by(AgentRun.created_at.asc())
+    if not include_details:
+        runs_stmt = runs_stmt.options(defer(AgentRun.result))
+    runs = list(db.scalars(runs_stmt))
+    detailed_finalized = include_details and job.status in {"COMPLETED", "PARTIAL"}
+    sc = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id)) if detailed_finalized else None
     factors = list(db.scalars(select(ScoreFactor).where(ScoreFactor.scorecard_id == sc.id)).all()) if sc else []
-    td = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id))
+    td = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id)) if detailed_finalized else None
 
     return ok_response(
         {
             "id": str(job.id),
             "company_id": str(job.company_id),
             "company_name": company.name if company else "Unknown",
+            "report": load_company_report(db, job, company).model_dump(mode="json") if company else None,
             "company_domain": company.domain if company else None,
             "company_country": company.country if company else "",
             "lead_id": str(job.lead_id) if job.lead_id else None,
@@ -169,7 +187,7 @@ def get_research_status(
             "execution_id": job.execution_id,
             "request_id": job.request_id,
             "error_message": job.error_message,
-            "partial_results": job.partial_results,
+            "partial_results": job.partial_results if include_details else {},
             "agent_runs": [
                 {
                     "id": str(r.id),
@@ -181,7 +199,7 @@ def get_research_status(
                     "latency_ms": r.latency_ms,
                     "tokens_used": r.tokens_used,
                     "error": r.error,
-                    "result": r.result,
+                    "result": r.result if include_details else None,
                     "created_at": r.created_at.isoformat(),
                     "completed_at": r.completed_at.isoformat() if r.completed_at else None,
                 }
@@ -325,11 +343,11 @@ def retry_research_job(
     db: Session = Depends(get_db),
 ):
     """Retry a research job with a brand-new execution_id so LangGraph never reuses an earlier checkpoint."""
-    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
+    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id).with_for_update())
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
-    if job.status == "RUNNING":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Job is currently running")
+    if job.status not in TERMINAL_STATES:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only terminal research jobs can be retried")
 
     old_exec = job.execution_id
     job.retry_count += 1
@@ -338,6 +356,9 @@ def retry_research_job(
     job.progress_pct = 0
     job.current_stage = "QUEUED"
     job.error_message = None
+    job.started_at = None
+    job.completed_at = None
+    job.partial_results = {}
 
     from app.db.models import OutboxEvent
 
@@ -376,13 +397,14 @@ def cancel_research_job(
     user: User = Depends(require_role("analyst")),
     db: Session = Depends(get_db),
 ):
-    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
+    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id).with_for_update())
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
     if job.status in TERMINAL_STATES:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Job already in terminal state {job.status}")
     job.status = "CANCELLED"
     job.current_stage = "CANCELLED"
+    job.completed_at = datetime.now(timezone.utc)
     db.add(
         AuditLog(
             user_id=user.id,
@@ -498,15 +520,19 @@ def review_or_override_triage(
     user: User = Depends(require_role("manager")),
     db: Session = Depends(get_db),
 ):
-    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
+    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id).with_for_update())
     td = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job_id))
     if job is None or td is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job or triage decision not found")
+    if job.status not in {"COMPLETED", "PARTIAL"}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Research is awaiting a current decision")
 
     prev_tier, prev_action = td.tier, td.action
     if body.decision == "OVERRIDE":
         if not body.tier or not body.action:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Override requires tier and action")
+        if {"LOW": "PROCEED", "MEDIUM": "REVIEW", "HIGH": "ESCALATE"}[body.tier] != body.action:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Override action must match its risk tier")
         td.tier = body.tier
         td.action = body.action
         td.is_override = True

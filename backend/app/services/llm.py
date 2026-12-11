@@ -81,8 +81,8 @@ class LLMManager:
                 "secondary_known": settings.groq_secondary_model in VERIFIED_GROQ_CATALOGUE,
             }
         try:
-            client = self._client or httpx.Client(timeout=settings.llm_timeout_seconds)
-            resp = client.get(
+            resp = self._request(
+                "GET",
                 "https://api.groq.com/openai/v1/models",
                 headers={"Authorization": f"Bearer {settings.groq_api_key}"},
             )
@@ -95,7 +95,7 @@ class LLMManager:
                 "available_count": len(ids),
             }
         except Exception as exc:
-            return {"verified_live": False, "reason": str(exc)}
+            return {"verified_live": False, "reason": type(exc).__name__}
 
     def generate_structured(
         self,
@@ -143,14 +143,15 @@ class LLMManager:
                         latency_ms=latency_ms,
                     )
                 except (ValidationError, json.JSONDecodeError, ValueError) as exc:
-                    last_error = f"{provider}/{model} schema error: {exc}"
+                    last_error = f"{provider}/{model} schema error: {type(exc).__name__}"
                     logger.warning("LLM structured parse attempt %d failed: %s", attempt + 1, last_error)
                     if attempt < settings.llm_max_retries:
                         user_prompt += "\nPrevious response was invalid JSON. Output ONLY a single raw JSON object."
                         continue
                     break
                 except Exception as exc:
-                    last_error = f"{provider}/{model} unavailable: {exc}"
+                    detail = f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+                    last_error = f"{provider}/{model} unavailable: {detail}"
                     logger.warning("LLM provider error: %s", last_error)
                     break
 
@@ -161,12 +162,18 @@ class LLMManager:
             error=last_error,
         )
 
+    def _request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        if self._client:
+            return self._client.request(method, url, **kwargs)
+        with httpx.Client(timeout=get_settings().llm_timeout_seconds) as client:
+            return client.request(method, url, **kwargs)
+
     def _call_provider(self, provider: str, model: str, system_prompt: str, user_prompt: str) -> tuple[str, int]:
         settings = get_settings()
-        client = self._client or httpx.Client(timeout=settings.llm_timeout_seconds)
 
         if provider == "groq":
-            resp = client.post(
+            resp = self._request(
+                "POST",
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={
                     "Authorization": f"Bearer {settings.groq_api_key}",
@@ -175,6 +182,7 @@ class LLMManager:
                 json={
                     "model": model,
                     "temperature": 0.1,
+                    "max_completion_tokens": 4096,
                     "response_format": {"type": "json_object"},
                     "messages": [
                         {"role": "system", "content": system_prompt},
@@ -190,7 +198,8 @@ class LLMManager:
 
         if provider == "ollama":
             base = settings.ollama_base_url.rstrip("/")
-            resp = client.post(
+            resp = self._request(
+                "POST",
                 f"{base}/api/chat",
                 json={
                     "model": model,
