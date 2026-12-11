@@ -31,9 +31,10 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 def get_auth_config(request: Request):
     """Public auth capability endpoint; never exposes passwords, hashes, or prod admin credentials."""
     settings = get_settings()
+    enabled = settings.demo_login_enabled
     data = AuthConfigResponse(
-        demo_mode=settings.demo_mode,
-        demo_username=settings.demo_admin_username if settings.demo_mode else None,
+        demo_mode=enabled,
+        demo_username=settings.demo_admin_username if enabled else None,
     ).model_dump(mode="json")
     return ok_response(data, request_id=get_request_id(request))
 
@@ -48,7 +49,8 @@ def login_demo_admin(
     """Authenticate configured demo admin account with Argon2id verification and issue a PAT session token."""
     settings = get_settings()
     req_id = get_request_id(request)
-    client_ip = request.client.host if request.client else "unknown"
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    client_ip = forwarded_for.split(",")[0].strip() if forwarded_for else (request.client.host if request.client else "unknown")
     guard_key = f"{client_ip}:{body.username.lower()}"
 
     if login_guard.is_locked(guard_key):
@@ -57,7 +59,7 @@ def login_demo_admin(
             detail="Too many failed login attempts. Please try again later.",
         )
 
-    if not settings.demo_mode or not settings.demo_admin_password_hash:
+    if not settings.demo_login_enabled:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Demo username/password login is disabled. Use a Personal Access Token.",

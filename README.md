@@ -94,10 +94,11 @@ Or bootstrap a local admin PAT directly by setting `BOOTSTRAP_ADMIN_TOKEN=<your-
    - Supply your Neon `DATABASE_URL`, `GROQ_API_KEY` (plus optional `TAVILY_API_KEY` / `FIRECRAWL_API_KEY` and limits), `BOOTSTRAP_ADMIN_TOKEN`, and `CORS_ALLOWED_ORIGINS` (your Vercel origin, e.g. `https://your-app.vercel.app`, and optionally `CORS_ORIGIN_REGEX=^https://.*\.vercel\.app$` for Vercel preview deployments).
    - Health check path is `/api/v1/health/ready`, and startup automatically runs `alembic upgrade head`.
    - If deploying only the web service on Render Free tier without a separate background worker, set `CELERY_TASK_ALWAYS_EAGER=true`.
+   - `render.yaml` enables demo sign-in (`DEMO_MODE=true`, `DEMO_ADMIN_USERNAME=admin`, Argon2id hash in `DEMO_ADMIN_PASSWORD_HASH`). For strict non-demo production, set `DEMO_MODE=false` (or generate a new hash from `backend/` with `python -m app.core.bootstrap --hash-password`). When demo sign-in is disabled, the application offers Personal Access Token sign-in.
 
 2. **Frontend on Vercel (uses `frontend/vercel.json`):**
    - Create a Vercel project with **Root Directory** set to `frontend` (Framework Preset: `Vite`, Build Command: `npm run build`, Output Directory: `dist`).
-   - Set environment variable `VITE_API_BASE=https://<your-render-api-service>.onrender.com/api/v1` (and `VITE_DEMO_MODE=false` for production).
+   - Set `VITE_API_BASE=https://<your-render-api-service>.onrender.com/api/v1`, then redeploy. The frontend reads demo availability from the backend `/api/v1/auth/config` endpoint and enables one-click demo login whenever `DEMO_MODE=true`.
    - `frontend/vercel.json` includes SPA fallback rewrites so client routes (`/leads`, `/companies/:id`, `/progress/:id`, etc.) work on direct refresh.
 
 ## Running Tests

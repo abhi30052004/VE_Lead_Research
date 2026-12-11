@@ -17,20 +17,32 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
   const [showPatFallback, setShowPatFallback] = useState(false);
   const [patInput, setPatInput] = useState("");
 
-  const { data: authConfig } = useQuery({
+  const {
+    data: authConfig,
+    isLoading: isLoadingAuthConfig,
+    isError: isAuthConfigError,
+  } = useQuery({
     queryKey: ["auth-config"],
     queryFn: api.getAuthConfig,
-    retry: false,
+    retry: 3,
+    retryDelay: 1500,
   });
 
-  const isDemoEnabled = Boolean(authConfig?.demo_mode) && import.meta.env.VITE_DEMO_MODE !== "false";
+  const demoDisabled = authConfig?.demo_mode === false;
   const demoUsername = authConfig?.demo_username;
-  const demoPassword = import.meta.env.DEV && demoUsername === import.meta.env.VITE_DEMO_USERNAME
-    ? import.meta.env.VITE_DEMO_PASSWORD
-    : undefined;
+  const configuredDemoPass = import.meta.env.VITE_DEMO_PASSWORD?.trim();
+  const demoPassword =
+    configuredDemoPass && (!import.meta.env.VITE_DEMO_USERNAME || demoUsername === import.meta.env.VITE_DEMO_USERNAME)
+      ? configuredDemoPass
+      : demoUsername === "admin"
+      ? "admin123"
+      : undefined;
 
   const handleUseDemoCredentials = () => {
     setUsername(demoUsername || "");
+    if (demoPassword) {
+      setPassword(demoPassword);
+    }
     setErrorMsg(null);
   };
 
@@ -95,7 +107,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
           </div>
         )}
 
-        <form onSubmit={handleLoginSubmit} noValidate className="space-y-4">
+        {isLoadingAuthConfig && (
+          <p className="text-center text-xs text-slate-500">Connecting to authentication service...</p>
+        )}
+
+        {isAuthConfigError && (
+          <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
+            Unable to load backend auth configuration. Verify <code>VITE_API_BASE</code> and backend CORS settings, or wait for the backend to wake up.
+          </div>
+        )}
+
+        {demoDisabled && (
+          <p className="text-sm text-slate-600">Demo sign-in is disabled for this deployment. Use a Personal Access Token to sign in.</p>
+        )}
+
+        <form onSubmit={handleLoginSubmit} noValidate hidden={demoDisabled} className="space-y-4">
           <div>
             <label htmlFor="login-username" className="mb-1 block text-xs font-semibold text-slate-700">
               Username
@@ -147,7 +173,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
           </button>
         </form>
 
-        {isDemoEnabled && demoUsername && (
+        {authConfig?.demo_mode && demoUsername && (
           <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-4">
             <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-indigo-900">
               <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
@@ -163,21 +189,33 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
                 </div>
               )}
             </div>
-            <div className="mt-3 flex gap-2">
+            <div className="mt-3 flex flex-wrap gap-2">
               <button
                 type="button"
                 disabled={submitting}
                 onClick={() => {
                   if (demoPassword) {
+                    setUsername(demoUsername);
+                    setPassword(demoPassword);
                     void signIn(demoUsername, demoPassword);
                   } else {
                     handleUseDemoCredentials();
                   }
                 }}
-                className="rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+                className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
               >
                 {demoPassword ? `Log in as ${demoUsername}` : "Fill demo username"}
               </button>
+              {demoPassword && (
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={handleUseDemoCredentials}
+                  className="rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+                >
+                  Fill credentials
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -186,15 +224,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
           <button
             type="button"
             onClick={() => setShowPatFallback((v) => !v)}
-            className="flex w-full items-center justify-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800"
+            className={demoDisabled ? "hidden" : "flex w-full items-center justify-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800"}
           >
             <KeyRound className="h-3.5 w-3.5" />
             {showPatFallback ? "Hide Personal Access Token sign-in" : "Sign in with Personal Access Token (PAT)"}
           </button>
 
-          {showPatFallback && (
+          {(showPatFallback || demoDisabled) && (
             <form onSubmit={handlePatSubmit} className="mt-3 space-y-2">
+              <label htmlFor="login-pat" className="block text-xs font-medium text-slate-700">Personal Access Token</label>
               <input
+                id="login-pat"
                 type="password"
                 value={patInput}
                 onChange={(e) => setPatInput(e.target.value)}

@@ -128,6 +128,10 @@ class Settings(BaseSettings):
         return self
 
     @property
+    def demo_login_enabled(self) -> bool:
+        return self.demo_mode and bool(self.demo_admin_password_hash.strip())
+
+    @property
     def cors_origins_list(self) -> list[str]:
         return [o.strip().rstrip("/") for o in self.cors_allowed_origins.split(",") if o.strip()]
 

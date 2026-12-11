@@ -181,7 +181,6 @@ describe("VE Lead Research Frontend", () => {
 
   it("shows local demo credentials and signs in with one click", async () => {
     vi.stubEnv("DEV", true);
-    vi.stubEnv("VITE_DEMO_MODE", "true");
     vi.stubEnv("VITE_DEMO_USERNAME", "local-demo");
     vi.stubEnv("VITE_DEMO_PASSWORD", "local-test-password");
     try {
@@ -202,6 +201,40 @@ describe("VE Lead Research Frontend", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("displays admin/admin123 and supports one-click demo login in deployed production builds", async () => {
+    vi.stubEnv("DEV", false);
+    vi.stubEnv("VITE_DEMO_USERNAME", "");
+    vi.stubEnv("VITE_DEMO_PASSWORD", "");
+    try {
+      vi.spyOn(api, "getAuthConfig").mockResolvedValue({ demo_mode: true, demo_username: "admin" });
+      const login = vi.spyOn(api, "login").mockResolvedValue({
+        token: "ve_pat_prod_demo",
+        expires_at: "2026-12-31T00:00:00Z",
+        user: { id: "u-admin", email: "admin@virtualemployee.local", full_name: "Demo Administrator", role: "admin", is_active: true },
+      });
+      const authenticated = vi.fn();
+      renderWithProviders(<LoginScreen onAuthenticated={authenticated} />);
+
+      const button = await screen.findByRole("button", { name: "Log in as admin" });
+      expect(screen.getByText("admin")).toBeInTheDocument();
+      expect(screen.getByText("admin123")).toBeInTheDocument();
+
+      fireEvent.click(button);
+      await waitFor(() => expect(authenticated).toHaveBeenCalledWith("ve_pat_prod_demo", true));
+      expect(login).toHaveBeenCalledWith("admin", "admin123");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("offers token sign-in when the deployment disables demo login", async () => {
+    vi.spyOn(api, "getAuthConfig").mockResolvedValue({ demo_mode: false, demo_username: null });
+    renderWithProviders(<LoginScreen onAuthenticated={vi.fn()} />);
+    expect(await screen.findByText(/Demo sign-in is disabled for this deployment/i)).toBeInTheDocument();
+    expect(screen.getByLabelText("Personal Access Token")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Login" })).not.toBeInTheDocument();
   });
 
   it("supports demo username/password login, dashboard access, and logout without auto-submit", async () => {

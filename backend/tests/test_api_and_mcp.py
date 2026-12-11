@@ -321,6 +321,10 @@ def test_demo_username_password_login_logout_and_brute_force(client, auth_tokens
     r_off = client.post("/api/v1/auth/login", json={"username": "demo_admin", "password": "TestPassword!123"})
     assert r_off.status_code == 401
 
+    monkeypatch.setenv("DEMO_MODE", "true")
+    get_settings.cache_clear()
+    assert client.get("/api/v1/auth/config").json()["data"] == {"demo_mode": False, "demo_username": None}
+
     # 2. Enable DEMO_MODE=true with Argon2id hash
     test_pw = "TestDemoPass#2026"
     monkeypatch.setenv("DEMO_MODE", "true")
