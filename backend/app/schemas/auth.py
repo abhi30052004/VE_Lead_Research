@@ -1,0 +1,35 @@
+from __future__ import annotations
+
+from datetime import datetime
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+
+class UserInfo(BaseModel):
+    id: UUID
+    email: str
+    full_name: str
+    role: str
+    is_active: bool
+
+
+class TokenCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    scopes: list[str] = Field(default_factory=lambda: ["read", "write"])
+    expires_in_hours: int | None = Field(default=720, ge=1, le=8760)
+
+
+class TokenListItem(BaseModel):
+    id: UUID
+    name: str
+    scopes: list[str]
+    expires_at: datetime | None
+    revoked_at: datetime | None
+    last_used_at: datetime | None
+    created_at: datetime
+
+
+class TokenCreatedResponse(BaseModel):
+    token: str
+    token_info: TokenListItem

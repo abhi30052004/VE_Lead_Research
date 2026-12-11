@@ -1,0 +1,94 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from app.core.config import get_settings
+from app.schemas.research import LegalReport
+from app.services.pipeline.cross_verifier import ConflictDraft
+from app.services.pipeline.scoring import ScorecardDraft
+
+
+@dataclass
+class TriageDraft:
+    tier: str  # LOW | MEDIUM | HIGH
+    action: str  # PROCEED | REVIEW | ESCALATE
+    insufficient_data: bool
+    rule_fired: str
+
+
+def evaluate_triage(
+    scorecard: ScorecardDraft,
+    legal_report: LegalReport,
+    conflicts: list[ConflictDraft],
+) -> TriageDraft:
+    """
+    Deterministic triage engine evaluating exact configured rules.
+    High opportunity never lowers risk or overrides High risk.
+    """
+    settings = get_settings()
+    has_official_warning = bool(legal_report.official_warnings)
+    material_conflicts = [c for c in conflicts if c.severity in ("MEDIUM", "HIGH")]
+
+    # Rule 1: Official warning with identity confidence >= 80
+    if has_official_warning and scorecard.identity_confidence >= settings.triage_official_warning_identity_threshold:
+        return TriageDraft(
+            tier="HIGH",
+            action="ESCALATE",
+            insufficient_data=False,
+            rule_fired=f"RULE_1_OFFICIAL_WARNING_AND_IDENTITY_GE_{settings.triage_official_warning_identity_threshold}",
+        )
+
+    # Rule 2: Risk >= 65
+    if scorecard.risk >= settings.triage_high_risk_threshold:
+        return TriageDraft(
+            tier="HIGH",
+            action="ESCALATE",
+            insufficient_data=False,
+            rule_fired=f"RULE_2_RISK_GE_{settings.triage_high_risk_threshold}",
+        )
+
+    # Rule 3: Risk 35-64 or material conflicts
+    if scorecard.risk >= settings.triage_medium_risk_threshold or bool(material_conflicts):
+        return TriageDraft(
+            tier="MEDIUM",
+            action="REVIEW",
+            insufficient_data=scorecard.research_coverage < settings.triage_min_coverage_threshold,
+            rule_fired=(
+                f"RULE_3_RISK_GE_{settings.triage_medium_risk_threshold}_OR_MATERIAL_CONFLICTS"
+            ),
+        )
+
+    # Rule 4: Coverage < 50% or identity confidence < 60
+    if (
+        scorecard.research_coverage < settings.triage_min_coverage_threshold
+        or scorecard.identity_confidence < settings.triage_min_identity_review_threshold
+    ):
+        return TriageDraft(
+            tier="MEDIUM",
+            action="REVIEW",
+            insufficient_data=True,
+            rule_fired=(
+                f"RULE_4_INSUFFICIENT_DATA_COV_LT_{settings.triage_min_coverage_threshold}"
+                f"_OR_ID_LT_{settings.triage_min_identity_review_threshold}"
+            ),
+        )
+
+    # Rule 5: Risk < 35 and identity confidence >= 70
+    if (
+        scorecard.risk < settings.triage_medium_risk_threshold
+        and scorecard.identity_confidence >= settings.triage_low_identity_min_threshold
+    ):
+        return TriageDraft(
+            tier="LOW",
+            action="PROCEED",
+            insufficient_data=False,
+            rule_fired=f"RULE_5_RISK_LT_{settings.triage_medium_risk_threshold}_AND_IDENTITY_GE_{settings.triage_low_identity_min_threshold}",
+        )
+
+    # Safe fallback: route to human review
+    return TriageDraft(
+        tier="MEDIUM",
+        action="REVIEW",
+        insufficient_data=False,
+        rule_fired="RULE_6_DEFAULT_HUMAN_REVIEW",
+    )

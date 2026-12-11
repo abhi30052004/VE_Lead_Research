@@ -1,0 +1,59 @@
+from __future__ import annotations
+
+import hashlib
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy.orm import Session
+
+from app.core.security import enforce_legal_safe_language, sanitize_untrusted_text
+from app.db.models import Evidence
+
+
+def create_evidence(
+    db: Session,
+    *,
+    company_id: uuid.UUID,
+    job_id: uuid.UUID,
+    agent: str,
+    title: str,
+    summary: str,
+    url: str,
+    source_type: str,
+    excerpt: str = "",
+    verification_status: str = "PARTIALLY_VERIFIED",
+    confidence: float = 0.7,
+    related_score_factor: str | None = None,
+    is_primary_source: bool = False,
+    published_at: datetime | None = None,
+) -> Evidence:
+    """Persist an immutable, job-versioned Evidence record."""
+    safe_summary = enforce_legal_safe_language(sanitize_untrusted_text(summary, max_len=1500))
+    safe_excerpt = sanitize_untrusted_text(excerpt, max_len=1200)
+    content_hash = hashlib.sha256(f"{url}|{title}|{safe_excerpt}".encode("utf-8")).hexdigest()
+
+    ev = Evidence(
+        company_id=company_id,
+        job_id=job_id,
+        agent=agent,
+        title=sanitize_untrusted_text(title, max_len=250) or "Untitled Evidence",
+        summary=safe_summary,
+        url=url[:1024],
+        source_type=source_type[:64],
+        published_at=published_at,
+        retrieved_at=datetime.now(timezone.utc),
+        excerpt=safe_excerpt,
+        verification_status=verification_status,
+        confidence=round(max(0.0, min(1.0, confidence)), 2),
+        related_score_factor=related_score_factor,
+        is_primary_source=is_primary_source,
+        content_hash=content_hash,
+    )
+    db.add(ev)
+    db.flush()
+    return ev
+
+
+def filter_valid_evidence_ids(candidate_ids: list[str], valid_ids: set[str]) -> list[str]:
+    """Ensure agents never cite fabricated or nonexistent evidence IDs."""
+    return [eid for eid in candidate_ids if eid in valid_ids]

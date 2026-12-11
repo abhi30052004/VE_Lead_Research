@@ -1,0 +1,86 @@
+from __future__ import annotations
+
+import uuid
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.api.v1.router import api_v1_router
+from app.core.bootstrap import ensure_bootstrap_admin
+from app.core.config import get_settings
+from app.core.logging import configure_logging, get_logger, request_id_ctx
+from app.db.base import Base
+from app.db import session as db_session
+from app.db.session import session_scope
+from app.mcp_server.server import mcp_router
+from app.schemas.common import error_response
+
+logger = get_logger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    configure_logging()
+    Base.metadata.create_all(bind=db_session.engine)
+    with session_scope() as db:
+        ensure_bootstrap_admin(db)
+    logger.info("VE AI Lead Research API started.")
+    yield
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(
+        title=settings.app_name,
+        version="1.0.0",
+        lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins_list,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Request-ID", "X-VE-Signature", "X-VE-Timestamp"],
+    )
+
+    @app.middleware("http")
+    async def request_context_middleware(request: Request, call_next):
+        req_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+        request.state.request_id = req_id
+        tok = request_id_ctx.set(req_id)
+        try:
+            response = await call_next(request)
+            response.headers["X-Request-ID"] = req_id
+            return response
+        finally:
+            request_id_ctx.reset(tok)
+
+    @app.exception_handler(HTTPException)
+    async def http_exc_handler(request: Request, exc: HTTPException):
+        req_id = getattr(request.state, "request_id", "-")
+        detail = exc.detail
+        message = detail.get("message") if isinstance(detail, dict) else str(detail)
+        details = detail if isinstance(detail, dict) else None
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=error_response(f"HTTP_{exc.status_code}", message or "Request error", request_id=req_id, details=details),
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exc_handler(request: Request, exc: RequestValidationError):
+        req_id = getattr(request.state, "request_id", "-")
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content=error_response("VALIDATION_ERROR", "Invalid request payload", request_id=req_id, details=exc.errors()),
+        )
+
+    app.include_router(api_v1_router, prefix=settings.api_v1_prefix)
+    app.include_router(mcp_router)
+    return app
+
+
+app = create_app()

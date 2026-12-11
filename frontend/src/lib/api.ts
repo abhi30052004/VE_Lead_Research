@@ -1,0 +1,353 @@
+export const API_BASE = import.meta.env.VITE_API_BASE || "/api/v1";
+const TOKEN_STORAGE_KEY = "ve_pat_token";
+
+export function getAuthToken(): string {
+  return localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+}
+
+export function setAuthToken(token: string): void {
+  if (token.trim()) {
+    localStorage.setItem(TOKEN_STORAGE_KEY, token.trim());
+  } else {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  }
+}
+
+export interface ApiEnvelope<T> {
+  success: boolean;
+  data: T;
+  error: { code: string; message: string; details?: unknown } | null;
+  request_id: string;
+  meta: Record<string, unknown>;
+}
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getAuthToken();
+  const headers = new Headers(init.headers);
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (!(init.body instanceof FormData) && !headers.has("Content-Type") && init.body) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  const text = await res.text();
+  let parsed: ApiEnvelope<T> | null = null;
+  try {
+    parsed = text ? (JSON.parse(text) as ApiEnvelope<T>) : null;
+  } catch {
+    parsed = null;
+  }
+
+  if (!res.ok || (parsed && !parsed.success)) {
+    const code = parsed?.error?.code || `HTTP_${res.status}`;
+    const msg = parsed?.error?.message || res.statusText || "Request failed";
+    throw new ApiError(res.status, code, msg);
+  }
+  if (!parsed) {
+    throw new ApiError(res.status, "INVALID_RESPONSE", "Empty or non-JSON API response");
+  }
+  return parsed.data;
+}
+
+export interface UserInfo {
+  id: string;
+  email: string;
+  full_name: string;
+  role: string;
+  is_active: boolean;
+}
+
+export interface LeadItem {
+  id: string;
+  company_id: string;
+  source: string;
+  company_name: string;
+  website: string | null;
+  contact_email?: string | null;
+  country: string;
+  industry: string | null;
+  status: string;
+  latest_job_id: string | null;
+  latest_job_status: string | null;
+  triage_tier: "LOW" | "MEDIUM" | "HIGH" | null;
+  triage_action: "PROCEED" | "REVIEW" | "ESCALATE" | null;
+  triage_rule: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LeadCreateInput {
+  company_name: string;
+  website?: string;
+  business_email: string;
+  country: string;
+  industry?: string;
+  notes?: string;
+  depth?: "quick" | "standard" | "deep";
+}
+
+export interface CsvImportResult {
+  total_rows: number;
+  created_count: number;
+  deduplicated_count: number;
+  failed_count: number;
+  lead_ids: string[];
+  job_ids: string[];
+  errors: { row: number; error: string }[];
+}
+
+export interface DashboardStats {
+  total_leads: number;
+  total_companies: number;
+  research_completed: number;
+  research_running: number;
+  research_failures: number;
+  triage_distribution: { LOW: number; MEDIUM: number; HIGH: number };
+  opportunity_overview: { average_opportunity_score: number; high_opportunity_count: number };
+  recent_research: {
+    job_id: string;
+    company_id: string;
+    company_name: string;
+    domain: string | null;
+    country: string;
+    status: string;
+    progress_pct: number;
+    triage_tier: "LOW" | "MEDIUM" | "HIGH" | null;
+    triage_action: string | null;
+    risk: number | null;
+    opportunity: number | null;
+    created_at: string;
+  }[];
+}
+
+export interface ScoreFactorItem {
+  score_name: string;
+  factor: string;
+  weight: number;
+  contribution: number;
+  reasoning: string;
+  evidence_ids: string[];
+  confidence: number;
+  missing_info: string | null;
+}
+
+export interface ScorecardData {
+  identity_confidence: number;
+  credibility: number;
+  risk: number;
+  opportunity: number;
+  research_coverage: number;
+  rationale: string;
+  missing_information: string[];
+  factors: ScoreFactorItem[];
+}
+
+export interface TriageData {
+  tier: "LOW" | "MEDIUM" | "HIGH";
+  action: "PROCEED" | "REVIEW" | "ESCALATE";
+  insufficient_data: boolean;
+  rule_fired: string;
+  decided_by: string;
+  is_override: boolean;
+  override_reason: string | null;
+  updated_at: string;
+}
+
+export interface AgentRunItem {
+  id: string;
+  agent: string;
+  attempt: number;
+  status: string;
+  provider: string | null;
+  model: string | null;
+  latency_ms: number | null;
+  tokens_used: number;
+  error: string | null;
+  result: Record<string, unknown> | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface ResearchJobDetail {
+  id: string;
+  company_id: string;
+  company_name: string;
+  company_domain: string | null;
+  company_country: string;
+  lead_id: string | null;
+  status: "QUEUED" | "RUNNING" | "PARTIAL" | "COMPLETED" | "FAILED" | "CANCELLED";
+  depth: string;
+  progress_pct: number;
+  current_stage: string;
+  retry_count: number;
+  execution_id: string;
+  request_id: string;
+  error_message: string | null;
+  partial_results: Record<string, unknown>;
+  agent_runs: AgentRunItem[];
+  scorecard: ScorecardData | null;
+  triage: TriageData | null;
+  started_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+}
+
+export interface EvidenceItem {
+  id: string;
+  agent: string;
+  title: string;
+  summary: string;
+  url: string;
+  source_type: string;
+  excerpt: string;
+  verification_status: string;
+  confidence: number;
+  is_primary_source: boolean;
+  retrieved_at: string;
+}
+
+export interface ConflictItem {
+  id: string;
+  field: string;
+  values: { source: string; value: string }[];
+  evidence_ids: string[];
+  confidence: number;
+  severity: string;
+  description: string;
+}
+
+export interface CompanyIntelligence {
+  company: { id: string; name: string; domain: string | null; country: string; industry: string | null };
+  job: {
+    id: string;
+    status: string;
+    depth: string;
+    progress_pct: number;
+    current_stage: string;
+    retry_count: number;
+    execution_id: string;
+    partial_results: Record<string, any>;
+    created_at: string;
+    completed_at: string | null;
+  } | null;
+  website_snapshots?: any[];
+  registry_records?: any[];
+  social_profiles?: any[];
+  conflicts?: ConflictItem[];
+  risk_flags?: any[];
+  scorecard?: ScorecardData | null;
+  triage?: TriageData | null;
+  evidence?: EvidenceItem[];
+}
+
+export interface ReviewQueueItem {
+  job_id: string;
+  company_id: string;
+  company_name: string;
+  domain: string | null;
+  country: string;
+  job_status: string | null;
+  tier: "LOW" | "MEDIUM" | "HIGH";
+  action: "PROCEED" | "REVIEW" | "ESCALATE";
+  insufficient_data: boolean;
+  rule_fired: string;
+  decided_by: string;
+  is_override: boolean;
+  override_reason: string | null;
+  risk: number | null;
+  identity_confidence: number | null;
+  research_coverage: number | null;
+  updated_at: string;
+}
+
+export interface ProviderItem {
+  provider: string;
+  configured: boolean;
+  monthly_limit: number;
+  monthly_limit_meaning: string;
+  monthly_used: number;
+  status: string;
+  detail: string;
+  latency_ms?: number | null;
+  checked_at: string | null;
+}
+
+export const TERMINAL_JOB_STATUSES = new Set(["COMPLETED", "PARTIAL", "FAILED", "CANCELLED"]);
+
+export const api = {
+  getMe: () => request<UserInfo>("/auth/me"),
+  getDashboardStats: () => request<DashboardStats>("/research/dashboard/stats"),
+  listLeads: (params?: { q?: string; status?: string; triage_tier?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set("q", params.q);
+    if (params?.status) qs.set("status", params.status);
+    if (params?.triage_tier) qs.set("triage_tier", params.triage_tier);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<LeadItem[]>(`/leads${suffix}`);
+  },
+  createLead: (body: LeadCreateInput) =>
+    request<LeadItem>("/leads", { method: "POST", body: JSON.stringify(body) }),
+  importLeadsCsv: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return request<CsvImportResult>("/leads/import", { method: "POST", body: fd });
+  },
+  listCompanies: () => request<any[]>("/companies"),
+  getCompanyIntelligence: (companyId: string, jobId?: string) =>
+    request<CompanyIntelligence>(`/companies/${companyId}${jobId ? `?job_id=${jobId}` : ""}`),
+  getCompanyHistory: (companyId: string) => request<any[]>(`/companies/${companyId}/research`),
+  startResearch: (companyId: string, depth: "quick" | "standard" | "deep" = "standard") =>
+    request<{ job_id: string; status: string }>("/research", {
+      method: "POST",
+      body: JSON.stringify({ company_id: companyId, depth }),
+    }),
+  getResearchJob: (jobId: string) => request<ResearchJobDetail>(`/research/${jobId}`),
+  retryResearchJob: (jobId: string) =>
+    request<{ job_id: string; status: string; retry_count: number }>(`/research/${jobId}/retry`, { method: "POST" }),
+  cancelResearchJob: (jobId: string) =>
+    request<{ job_id: string; status: string }>(`/research/${jobId}/cancel`, { method: "POST" }),
+  getReviewQueue: (params?: { tier?: string; insufficient_data?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.tier) qs.set("tier", params.tier);
+    if (params?.insufficient_data !== undefined) qs.set("insufficient_data", String(params.insufficient_data));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<ReviewQueueItem[]>(`/review-queue${suffix}`);
+  },
+  reviewTriage: (
+    jobId: string,
+    body: { decision: "CONFIRM" | "OVERRIDE"; tier?: "LOW" | "MEDIUM" | "HIGH"; action?: "PROCEED" | "REVIEW" | "ESCALATE"; reason: string }
+  ) => request(`/research/${jobId}/review`, { method: "POST", body: JSON.stringify(body) }),
+  submitFeedback: (jobId: string, body: { verdict_correct: boolean; reason: string }) =>
+    request(`/research/${jobId}/feedback`, { method: "POST", body: JSON.stringify(body) }),
+  getJsonReport: (jobId: string) => request<Record<string, any>>(`/reports/${jobId}/json`),
+  downloadReportBlob: async (jobId: string, fmt: "markdown" | "pdf") => {
+    const token = getAuthToken();
+    const res = await fetch(`${API_BASE}/reports/${jobId}/${fmt}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new ApiError(res.status, `HTTP_${res.status}`, "Failed to download report");
+    return res.blob();
+  },
+  getProviders: () => request<{ providers: ProviderItem[]; llm: Record<string, any> }>("/providers"),
+  probeProvidersHealth: () => request<{ providers: ProviderItem[]; llm: Record<string, any> }>("/providers/health"),
+  getProvidersUsage: () =>
+    request<{ month: string; usage: any[]; cache: { total_entries: number; active_entries: number }; llm: Record<string, any> }>(
+      "/providers/usage"
+    ),
+  createSseUrl: (jobId: string) => {
+    const token = encodeURIComponent(getAuthToken());
+    return `${API_BASE}/research/${jobId}/events?token=${token}`;
+  },
+};

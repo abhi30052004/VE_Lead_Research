@@ -1,0 +1,216 @@
+from __future__ import annotations
+
+import csv
+import io
+import uuid
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+
+from app.api.v1.deps import enforce_rate_limit, get_request_id, require_role
+from app.core.config import get_settings
+from app.db.models import Lead, ResearchJob, TriageDecision, User
+from app.db.session import get_db
+from app.schemas.common import ok_response
+from app.schemas.leads import CsvImportErrorItem, CsvImportResult, LeadCreate, LeadResponse, LeadUpdate
+from app.services.orchestrator.intake import intake_lead
+from app.services.orchestrator.outbox import dispatch_outbox_events
+
+router = APIRouter(prefix="/leads", tags=["leads"])
+
+
+def _serialize_lead(db: Session, lead: Lead, *, include_contact: bool) -> dict:
+    job = db.scalar(
+        select(ResearchJob)
+        .where(ResearchJob.company_id == lead.company_id)
+        .order_by(ResearchJob.created_at.desc())
+    )
+    triage = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id)) if job else None
+    return LeadResponse(
+        id=lead.id,
+        company_id=lead.company_id,
+        source=lead.source,
+        company_name=lead.company_name,
+        website=lead.website,
+        contact_email=lead.contact_email if include_contact else None,
+        country=lead.country,
+        industry=lead.industry,
+        status=lead.status,
+        latest_job_id=job.id if job else None,
+        latest_job_status=job.status if job else None,
+        triage_tier=triage.tier if triage else None,
+        triage_action=triage.action if triage else None,
+        triage_rule=triage.rule_fired if triage else None,
+        created_at=lead.created_at,
+        updated_at=lead.updated_at,
+    ).model_dump(mode="json")
+
+
+@router.post("", status_code=status.HTTP_202_ACCEPTED)
+def create_lead(
+    body: LeadCreate,
+    request: Request,
+    user: User = Depends(require_role("analyst")),
+    _rl: None = Depends(enforce_rate_limit("lead_create", get_settings().rate_limit_research_per_min)),
+    db: Session = Depends(get_db),
+):
+    req_id = get_request_id(request)
+    outcome = intake_lead(
+        db,
+        company_name=body.company_name,
+        website=body.website,
+        business_email=body.business_email,
+        country=body.country,
+        industry=body.industry,
+        notes=body.notes,
+        source=body.source,
+        idempotency_key=body.idempotency_key,
+        depth=body.depth,
+        created_by_user_id=user.id,
+        request_id=req_id,
+    )
+    if outcome.deduplicated and body.idempotency_key:
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "Duplicate idempotency_key",
+                "lead_id": str(outcome.lead.id),
+                "job_id": str(outcome.job.id),
+            },
+        )
+    db.commit()
+    dispatch_outbox_events(db)
+    db.commit()
+    db.expire_all()
+    return ok_response(_serialize_lead(db, outcome.lead, include_contact=True), request_id=req_id)
+
+
+@router.get("")
+def list_leads(
+    request: Request,
+    q: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    country: str | None = Query(default=None),
+    triage_tier: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    user: User = Depends(require_role("viewer")),
+    db: Session = Depends(get_db),
+):
+    stmt = select(Lead).order_by(Lead.created_at.desc())
+    if q:
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(or_(Lead.company_name.ilike(like), Lead.website.ilike(like), Lead.industry.ilike(like)))
+    if status_filter:
+        stmt = stmt.where(Lead.status == status_filter)
+    if country:
+        stmt = stmt.where(Lead.country == country.upper())
+
+    rows = list(db.scalars(stmt.offset(offset).limit(limit)).all())
+    include_contact = user.role in ("admin", "manager", "analyst")
+    serialized = [_serialize_lead(db, r, include_contact=include_contact) for r in rows]
+    if triage_tier:
+        serialized = [s for s in serialized if s.get("triage_tier") == triage_tier.upper()]
+    return ok_response(serialized, request_id=get_request_id(request), meta={"count": len(serialized)})
+
+
+@router.patch("/{lead_id}")
+def update_lead(
+    lead_id: uuid.UUID,
+    body: LeadUpdate,
+    request: Request,
+    user: User = Depends(require_role("analyst")),
+    db: Session = Depends(get_db),
+):
+    lead = db.scalar(select(Lead).where(Lead.id == lead_id))
+    if lead is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lead not found")
+    if body.website is not None:
+        lead.website = body.website
+    if body.industry is not None:
+        lead.industry = body.industry
+    if body.notes is not None:
+        lead.notes = body.notes
+    if body.status is not None:
+        lead.status = body.status
+    db.commit()
+    return ok_response(_serialize_lead(db, lead, include_contact=True), request_id=get_request_id(request))
+
+
+@router.post("/import", status_code=status.HTTP_202_ACCEPTED)
+async def import_leads_csv(
+    request: Request,
+    file: UploadFile = File(...),
+    user: User = Depends(require_role("analyst")),
+    _rl: None = Depends(enforce_rate_limit("lead_import", get_settings().rate_limit_import_per_min)),
+    db: Session = Depends(get_db),
+):
+    req_id = get_request_id(request)
+    raw_bytes = await file.read()
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="CSV must be UTF-8 encoded")
+
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="CSV file is empty or missing headers")
+
+    created_count = 0
+    deduplicated_count = 0
+    errors: list[CsvImportErrorItem] = []
+    lead_ids: list[uuid.UUID] = []
+    job_ids: list[uuid.UUID] = []
+    total_rows = 0
+
+    for idx, row in enumerate(reader, start=2):
+        total_rows += 1
+        norm_row = {str(k).strip().lower(): (v.strip() if isinstance(v, str) else "") for k, v in row.items() if k}
+        try:
+            payload = LeadCreate(
+                company_name=norm_row.get("company_name") or norm_row.get("company") or "",
+                website=norm_row.get("website") or None,
+                business_email=norm_row.get("business_email") or norm_row.get("email") or norm_row.get("contact_email") or "",
+                country=norm_row.get("country") or "",
+                industry=norm_row.get("industry") or None,
+                notes=norm_row.get("notes") or None,
+                source="csv",
+            )
+            outcome = intake_lead(
+                db,
+                company_name=payload.company_name,
+                website=payload.website,
+                business_email=payload.business_email,
+                country=payload.country,
+                industry=payload.industry,
+                notes=payload.notes,
+                source="csv",
+                created_by_user_id=user.id,
+                request_id=req_id,
+            )
+            lead_ids.append(outcome.lead.id)
+            job_ids.append(outcome.job.id)
+            if outcome.deduplicated:
+                deduplicated_count += 1
+            else:
+                created_count += 1
+        except Exception as exc:
+            errors.append(CsvImportErrorItem(row=idx, error=str(exc)))
+
+    db.commit()
+    dispatch_outbox_events(db)
+    db.commit()
+    db.expire_all()
+
+    res = CsvImportResult(
+        total_rows=total_rows,
+        created_count=created_count,
+        deduplicated_count=deduplicated_count,
+        failed_count=len(errors),
+        lead_ids=lead_ids,
+        job_ids=job_ids,
+        errors=errors,
+    ).model_dump(mode="json")
+    return ok_response(res, request_id=req_id)

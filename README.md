@@ -1,0 +1,103 @@
+# VE – AI-Powered Free Lead Research & Company Verification System
+
+Production-oriented automated company research, verification, deterministic scoring, and human-in-the-loop triage platform for Virtual Employee.
+
+> **Disclaimer:** This platform is a sales research and decision-support tool, not a legal, credit, or KYC decision system. Automated reports use cautious language ("risk indicators", "unverified", "insufficient evidence") and classify missing/uncovered data as `UNKNOWN` / `NOT_COVERED`.
+
+## Overview
+
+When a lead arrives via the UI, CSV import, HMAC-authenticated webhook, or authorized CRM integration, the system:
+1. Normalizes and deduplicates the lead and company record.
+2. Creates an idempotent `ResearchJob` and publishes a `RESEARCH_JOB_CREATED` transactional outbox event.
+3. Dispatches the job via Redis/Celery into a LangGraph workflow running all six specialized agents (`A1`–`A6`), Curator/Enricher, Cross-Verifier, deterministic Python Scoring (5 separate 0–100 dimensions), Triage rules (`Low/Proceed`, `Medium/Review`, `High/Escalate`), and report generation (`JSON`, `Markdown`, `PDF`).
+
+## Prerequisites
+
+- Python 3.12+
+- Node.js 22+ & npm
+- PostgreSQL 16+ (or Neon; SQLite supported for local dev & tests)
+- Redis 7+ (for production Celery queuing & SSE Pub/Sub)
+
+## Quick Start (Local)
+
+```bash
+cp backend/.env.example backend/.env     # Configure backend keys/secrets; never commit
+cp frontend/.env.example frontend/.env  # Configure frontend API base; never commit
+
+# Option A: Start Postgres & Redis via Docker Compose
+docker compose up -d postgres redis
+
+# Backend
+cd backend
+python -m venv .venv
+# Windows: .venv\Scripts\activate  |  Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+alembic upgrade head
+uvicorn app.main:app --reload
+
+# Celery Worker (when CELERY_TASK_ALWAYS_EAGER=false)
+celery -A app.workers.celery_app worker -l info -c 2
+
+# Frontend
+cd ../frontend
+npm install
+npm run dev
+```
+
+To bootstrap an initial local admin PAT without hardcoding credentials in code, set `BOOTSTRAP_ADMIN_TOKEN=<your-token>` in `backend/.env` before starting FastAPI.
+
+## Free-First Provider Strategy
+
+| Capability | Primary | Free Fallback |
+|---|---|---|
+| Search | Tavily (when key set & `TAVILY_MONTHLY_LIMIT != 0`) | SearXNG (`SEARXNG_BASE_URL`) -> DuckDuckGo HTML |
+| Crawling | Firecrawl (when key set & `FIRECRAWL_MONTHLY_LIMIT != 0`) | `httpx` + `trafilatura` + `robots.txt` + SSRF guard |
+| LLM | Groq (`openai/gpt-oss-120b` -> `openai/gpt-oss-20b`) | Local Ollama -> `disabled` deterministic mode |
+| Legal Registry | Companies House (GB), SEC EDGAR (US), GLEIF (Global) | Explicit `NOT_COVERED` status + public search |
+| Domain | RDAP + DNS + TLS inspection | Cached `SourceFetch` records |
+
+**Quota Policy:** `TAVILY_MONTHLY_LIMIT=0` and `FIRECRAWL_MONTHLY_LIMIT=0` mean **DISABLED** (zero requests permitted). Set a positive integer for a strict monthly cap, or `-1` for unlimited.
+
+## Production Deployment Procedure
+
+1. **Provision isolated database & Redis:**
+   - Use a dedicated PostgreSQL 16+ database or fresh Neon branch (do **not** run `alembic upgrade head` against a database carrying an unrelated `alembic_version` such as `007_crm_sandbox_outbox` without reconciling schema first).
+   - Ensure Redis 7+ is reachable via `REDIS_URL`, `CELERY_BROKER_URL`, and `CELERY_RESULT_BACKEND`.
+2. **Configure `backend/.env` and `frontend/.env`:**
+   - Set `APP_ENV=production`, `DEBUG=false`, `CELERY_TASK_ALWAYS_EAGER=false`.
+   - Replace `WEBHOOK_HMAC_SECRET` with a strong random secret and set `BOOTSTRAP_ADMIN_TOKEN` (or provision tokens via `app.core.bootstrap.create_cli_user_token`).
+   - Set `CORS_ALLOWED_ORIGINS` to your production frontend origin(s) and `VITE_API_BASE` in `frontend/.env`.
+   - Keep `TAVILY_MONTHLY_LIMIT=0` and `FIRECRAWL_MONTHLY_LIMIT=0` unless paid/free-tier quotas are intentionally enabled.
+3. **Run migrations & start services:**
+   ```bash
+   cd backend
+   alembic upgrade head
+   uvicorn app.main:app --host 0.0.0.0 --port 8000
+   # Separate terminal / process (on Windows add --pool=solo):
+   celery -A app.workers.celery_app worker -l info -c 2
+
+   cd ../frontend
+   npm ci
+   npm run build   # Serve frontend/dist behind Nginx/CDN proxying /api -> backend:8000
+   ```
+   > Note: `docker-compose.yml` starts a local `postgres` container and overrides `DATABASE_URL` inside `api`/`worker` for local container stacks; omit the local `postgres` override when targeting Neon.
+
+## Running Tests
+
+```bash
+# Backend unit, integration, API, MCP, security & 30-company golden dataset
+cd backend
+pytest -v
+
+# Frontend tests & production build
+cd ../frontend
+npm test
+npm run build
+```
+
+## Documentation Index
+
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Pipeline, agents, LLM manager, guardrails, and MCP server
+- [API.md](API.md) — `/api/v1` endpoints, auth, webhooks, SSE, and MCP tools
+- [DATABASE.md](DATABASE.md) — Schema entities, migrations, and evidence immutability
+- [OPERATIONS.md](OPERATIONS.md) — Deployment, retention, troubleshooting runbook, and security notes

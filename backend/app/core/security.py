@@ -1,0 +1,292 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+import ipaddress
+import re
+import secrets
+import socket
+import threading
+import time
+from collections import defaultdict, deque
+from typing import Any
+from urllib.parse import urlparse
+
+from app.core.config import get_settings
+
+VALID_ROLES = ("admin", "manager", "analyst", "viewer", "service")
+ROLE_LEVELS = {
+    "viewer": 10,
+    "analyst": 20,
+    "manager": 30,
+    "admin": 40,
+    "service": 5,  # strictly scoped to webhook intake only
+}
+
+BLOCKED_HOSTNAMES = {
+    "localhost",
+    "localhost.localdomain",
+    "metadata.google.internal",
+    "metadata",
+    "169.254.169.254",
+    "100.100.100.200",
+}
+
+CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+
+_INJECTION_LINE_PATTERNS = [
+    re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions?", re.IGNORECASE),
+    re.compile(r"disregard\s+(all\s+)?(previous|prior)\s+instructions?", re.IGNORECASE),
+    re.compile(r"^\s*(system|assistant|developer)\s*:\s*", re.IGNORECASE),
+    re.compile(r"<\|im_start\|>|<\|im_end\|>|\[INST\]|\[/INST\]", re.IGNORECASE),
+    re.compile(r"you\s+are\s+now\s+(a|an|in)\s+", re.IGNORECASE),
+]
+
+_PRIVATE_LEAD_KEYS = {
+    "contact_email",
+    "email",
+    "business_email",
+    "phone",
+    "contact_phone",
+    "notes",
+    "additional_notes",
+    "crm_data",
+    "raw_payload",
+    "lead_email",
+    "lead_phone",
+}
+
+_UNSAFE_LEGAL_TERMS = [
+    (re.compile(r"\bfraudulent\b", re.IGNORECASE), "high-risk indicator"),
+    (re.compile(r"\bfraud\b", re.IGNORECASE), "unverified risk indicator"),
+    (re.compile(r"\bscam(mer|s)?\b", re.IGNORECASE), "unverified risk indicator"),
+    (re.compile(r"\billegal\b", re.IGNORECASE), "unverified compliance indicator"),
+]
+
+
+class SSRFError(Exception):
+    """Raised when a URL violates SSRF safety rules."""
+
+
+def generate_token(prefix: str = "ve_pat_") -> tuple[str, str]:
+    """Generate a personal access token and its SHA-256 hash."""
+    raw = f"{prefix}{secrets.token_urlsafe(32)}"
+    return raw, hash_token(raw)
+
+
+def hash_token(raw_token: str) -> str:
+    """Hash a token with SHA-256 for storage and constant-time comparison."""
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def role_satisfies(user_role: str, required_role: str) -> bool:
+    """Check RBAC permission. Service tokens are restricted solely to service endpoints."""
+    if user_role == "service":
+        return required_role == "service"
+    if required_role == "service":
+        return user_role in ("admin", "service")
+    return ROLE_LEVELS.get(user_role, 0) >= ROLE_LEVELS.get(required_role, 999)
+
+
+def verify_webhook_hmac(
+    payload: bytes,
+    signature_header: str | None,
+    timestamp_header: str | None,
+    secret: str,
+    tolerance_seconds: int = 300,
+) -> tuple[bool, str]:
+    """Validate HMAC-SHA256 webhook signature and timestamp tolerance."""
+    if not secret:
+        return False, "Webhook secret is not configured"
+    if not signature_header or not timestamp_header:
+        return False, "Missing signature or timestamp header"
+    try:
+        ts = int(timestamp_header)
+    except ValueError:
+        return False, "Invalid timestamp header"
+
+    now = int(time.time())
+    if abs(now - ts) > tolerance_seconds:
+        return False, "Webhook timestamp outside tolerance window"
+
+    sig_value = signature_header.strip()
+    if sig_value.startswith("sha256="):
+        sig_value = sig_value[7:]
+
+    signed_payload = f"{timestamp_header}.".encode("utf-8") + payload
+    expected_with_ts = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+    expected_raw = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+
+    if hmac.compare_digest(sig_value.lower(), expected_with_ts.lower()) or hmac.compare_digest(
+        sig_value.lower(), expected_raw.lower()
+    ):
+        return True, "ok"
+    return False, "Signature mismatch"
+
+
+def _is_blocked_ip(ip_str: str) -> bool:
+    ip = ipaddress.ip_address(ip_str)
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+        or (ip.version == 4 and ip in CGNAT_NETWORK)
+    )
+
+
+def validate_url_ssrf(url: str, resolve_dns: bool = True) -> str:
+    """Validate an external HTTP(S) URL against SSRF targets and private IP ranges."""
+    parsed = urlparse(url.strip())
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise SSRFError(f"Unsupported URL scheme: {parsed.scheme}")
+    if not parsed.netloc or not parsed.hostname:
+        raise SSRFError("URL must contain a valid hostname")
+    if parsed.username or parsed.password:
+        raise SSRFError("URL credentials are not permitted")
+
+    host = parsed.hostname.lower().rstrip(".")
+    if host in BLOCKED_HOSTNAMES or host.endswith(".local") or host.endswith(".internal"):
+        raise SSRFError(f"Blocked internal hostname: {host}")
+
+    # Direct IP literal check
+    ip_obj = None
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        ip_obj = None
+
+    if ip_obj is not None:
+        if _is_blocked_ip(host):
+            raise SSRFError(f"Blocked private or reserved IP address: {host}")
+        return url.strip()
+
+    if resolve_dns:
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+            for info in infos:
+                addr = info[4][0]
+                if _is_blocked_ip(addr):
+                    raise SSRFError(f"Hostname {host} resolved to blocked IP {addr}")
+        except socket.gaierror:
+            # Allow unresolved hostnames to fail gracefully at HTTP fetch time unless literal blocked
+            pass
+    return url.strip()
+
+
+def sanitize_untrusted_text(text: str, max_len: int = 8000) -> str:
+    """Strip prompt-injection patterns from untrusted external web content."""
+    if not text:
+        return ""
+    cleaned_lines: list[str] = []
+    for line in text.splitlines():
+        if any(pat.search(line) for pat in _INJECTION_LINE_PATTERNS):
+            cleaned_lines.append("[filtered-instruction-like-text]")
+        else:
+            cleaned_lines.append(line)
+    joined = "\n".join(cleaned_lines).strip()
+    if len(joined) > max_len:
+        return joined[:max_len] + "...[truncated]"
+    return joined
+
+
+def wrap_untrusted_content(source_label: str, text: str, max_len: int = 8000) -> str:
+    """Isolate untrusted external content inside explicit XML delimiters."""
+    safe = sanitize_untrusted_text(text, max_len=max_len)
+    return f'<untrusted_data source="{source_label}">\n{safe}\n</untrusted_data>'
+
+
+def filter_private_lead_data(data: dict[str, Any]) -> dict[str, Any]:
+    """Strip private lead contact fields before sending payloads to external LLMs."""
+    filtered: dict[str, Any] = {}
+    for k, v in data.items():
+        if k.lower() in _PRIVATE_LEAD_KEYS:
+            continue
+        if isinstance(v, dict):
+            filtered[k] = filter_private_lead_data(v)
+        elif isinstance(v, list):
+            filtered[k] = [filter_private_lead_data(item) if isinstance(item, dict) else item for item in v]
+        else:
+            filtered[k] = v
+    return filtered
+
+
+def enforce_legal_safe_language(text: str, quoted_official_excerpts: list[str] | None = None) -> str:
+    """Ensure automated report prose uses legally cautious wording unless quoting an official source."""
+    if not text:
+        return text
+    excerpts = [e.lower() for e in (quoted_official_excerpts or []) if e]
+    # If text exactly reproduces an official excerpt in quotes, preserve it; otherwise sanitize.
+    result = text
+    for pat, replacement in _UNSAFE_LEGAL_TERMS:
+        def _replace(match: re.Match[str]) -> str:
+            start = max(0, match.start() - 40)
+            end = min(len(result), match.end() + 40)
+            window = result[start:end].lower()
+            if any(ex in window or match.group(0).lower() in ex for ex in excerpts) and ('"' in window or "'" in window):
+                return match.group(0)
+            return replacement
+
+        result = pat.sub(_replace, result)
+    return result
+
+
+class RateLimiter:
+    """Sliding-window rate limiter using Redis when reachable, with in-memory fallback."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._windows: dict[str, deque[float]] = defaultdict(deque)
+        self._redis_client: Any = None
+
+    def _get_redis(self) -> Any:
+        if self._redis_client is not None:
+            return self._redis_client
+        try:
+            import redis
+
+            settings = get_settings()
+            client = redis.Redis.from_url(settings.redis_url, socket_connect_timeout=0.5, socket_timeout=0.5)
+            client.ping()
+            self._redis_client = client
+            return client
+        except Exception:
+            return None
+
+    def allow(self, key: str, limit_per_min: int) -> tuple[bool, int]:
+        """Return (allowed, remaining_requests_in_window)."""
+        if limit_per_min <= 0:
+            return True, 9999
+
+        client = self._get_redis()
+        if client is not None:
+            try:
+                bucket = int(time.time() // 60)
+                rkey = f"rl:{key}:{bucket}"
+                count = client.incr(rkey)
+                if count == 1:
+                    client.expire(rkey, 65)
+                allowed = count <= limit_per_min
+                return allowed, max(0, limit_per_min - count)
+            except Exception:
+                pass
+
+        now = time.time()
+        cutoff = now - 60.0
+        with self._lock:
+            dq = self._windows[key]
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            if len(dq) >= limit_per_min:
+                return False, 0
+            dq.append(now)
+            return True, limit_per_min - len(dq)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._windows.clear()
+
+
+rate_limiter = RateLimiter()
