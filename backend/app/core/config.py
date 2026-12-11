@@ -3,7 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -35,6 +35,7 @@ class Settings(BaseSettings):
 
     # --- Authentication & Security ---
     cors_allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cors_origin_regex: str = ""
     webhook_hmac_secret: str = "dev-webhook-hmac-secret-change-in-prod"
     webhook_timestamp_tolerance_seconds: int = 300
     access_token_default_ttl_hours: int = 720
@@ -113,9 +114,22 @@ class Settings(BaseSettings):
             raise ValueError("Monthly limit must be -1 (unlimited), 0 (disabled), or > 0.")
         return v
 
+    @model_validator(mode="after")
+    def sync_managed_redis_urls(self) -> "Settings":
+        """If a managed REDIS_URL is provided without explicit Celery URLs, reuse REDIS_URL."""
+        default_broker = "redis://localhost:6379/1"
+        default_backend = "redis://localhost:6379/2"
+        default_redis = "redis://localhost:6379/0"
+        if self.redis_url and self.redis_url != default_redis:
+            if self.celery_broker_url == default_broker:
+                self.celery_broker_url = self.redis_url
+            if self.celery_result_backend == default_backend:
+                self.celery_result_backend = self.redis_url
+        return self
+
     @property
     def cors_origins_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_allowed_origins.split(",") if o.strip()]
+        return [o.strip().rstrip("/") for o in self.cors_allowed_origins.split(",") if o.strip()]
 
     @property
     def is_sqlite(self) -> bool:

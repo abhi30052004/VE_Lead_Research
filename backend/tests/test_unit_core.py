@@ -241,3 +241,25 @@ def test_ssrf_security_privacy_and_legal_wording():
     masked = mask_secrets("Authorization: Bearer gsk_supersecretkey1234567890")
     assert "gsk_supersecretkey1234567890" not in masked
     assert "REDACTED" in masked
+
+
+def test_deployment_settings_cors_and_managed_redis(monkeypatch):
+    from app.core.config import Settings
+
+    s = Settings(
+        _env_file=None,
+        cors_allowed_origins="https://my-app.vercel.app/, http://localhost:5173 ",
+        redis_url="rediss://default:secret@redis.example.com:6379/0",
+    )
+    assert s.cors_origins_list == ["https://my-app.vercel.app", "http://localhost:5173"]
+    assert s.celery_broker_url == "rediss://default:secret@redis.example.com:6379/0"
+    assert s.celery_result_backend == "rediss://default:secret@redis.example.com:6379/0"
+
+    s_explicit = Settings(
+        _env_file=None,
+        redis_url="redis://cache.internal:6379",
+        celery_broker_url="redis://cache.internal:6379/1",
+        celery_result_backend="redis://cache.internal:6379/2",
+    )
+    assert s_explicit.celery_broker_url == "redis://cache.internal:6379/1"
+    assert s_explicit.celery_result_backend == "redis://cache.internal:6379/2"

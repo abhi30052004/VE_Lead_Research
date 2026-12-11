@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ssl
+
 from celery import Celery
 
 from app.core.config import get_settings
@@ -13,7 +15,14 @@ celery_app = Celery(
     include=["app.workers.tasks"],
 )
 
+_extra_tls_opts: dict[str, object] = {}
+if settings.celery_broker_url.startswith("rediss://"):
+    _extra_tls_opts["broker_use_ssl"] = {"ssl_cert_reqs": ssl.CERT_REQUIRED}
+if settings.celery_result_backend.startswith("rediss://"):
+    _extra_tls_opts["redis_backend_use_ssl"] = {"ssl_cert_reqs": ssl.CERT_REQUIRED}
+
 celery_app.conf.update(
+    **_extra_tls_opts,
     task_serializer="json",
     accept_content=["json"],
     result_serializer="json",

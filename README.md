@@ -87,6 +87,19 @@ Or bootstrap a local admin PAT directly by setting `BOOTSTRAP_ADMIN_TOKEN=<your-
    ```
    > Note: `docker-compose.yml` starts a local `postgres` container and overrides `DATABASE_URL` inside `api`/`worker` for local container stacks; omit the local `postgres` override when targeting Neon.
 
+### Deploying Backend on Render & Frontend on Vercel
+
+1. **Backend on Render (uses root `render.yaml`):**
+   - Connect the repository on Render via **New -> Blueprint** (provisions `ve-lead-research-api`, `ve-lead-research-worker`, and `ve-lead-research-redis`).
+   - Supply your Neon `DATABASE_URL`, `GROQ_API_KEY` (plus optional `TAVILY_API_KEY` / `FIRECRAWL_API_KEY` and limits), `BOOTSTRAP_ADMIN_TOKEN`, and `CORS_ALLOWED_ORIGINS` (your Vercel origin, e.g. `https://your-app.vercel.app`, and optionally `CORS_ORIGIN_REGEX=^https://.*\.vercel\.app$` for Vercel preview deployments).
+   - Health check path is `/api/v1/health/ready`, and startup automatically runs `alembic upgrade head`.
+   - If deploying only the web service on Render Free tier without a separate background worker, set `CELERY_TASK_ALWAYS_EAGER=true`.
+
+2. **Frontend on Vercel (uses `frontend/vercel.json`):**
+   - Create a Vercel project with **Root Directory** set to `frontend` (Framework Preset: `Vite`, Build Command: `npm run build`, Output Directory: `dist`).
+   - Set environment variable `VITE_API_BASE=https://<your-render-api-service>.onrender.com/api/v1` (and `VITE_DEMO_MODE=false` for production).
+   - `frontend/vercel.json` includes SPA fallback rewrites so client routes (`/leads`, `/companies/:id`, `/progress/:id`, etc.) work on direct refresh.
+
 ## Running Tests
 
 ```bash

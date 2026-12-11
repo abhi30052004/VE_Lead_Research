@@ -1,0 +1,120 @@
+services:
+  - type: web
+    name: ve-lead-research-api
+    runtime: python
+    rootDir: backend
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health/ready
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.9"
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: CELERY_TASK_ALWAYS_EAGER
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: ve-lead-research-redis
+          property: connectionString
+      - key: CELERY_BROKER_URL
+        fromService:
+          type: keyvalue
+          name: ve-lead-research-redis
+          property: connectionString
+      - key: CELERY_RESULT_BACKEND
+        fromService:
+          type: keyvalue
+          name: ve-lead-research-redis
+          property: connectionString
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: CORS_ORIGIN_REGEX
+        value: ""
+      - key: WEBHOOK_HMAC_SECRET
+        generateValue: true
+      - key: BOOTSTRAP_ADMIN_TOKEN
+        sync: false
+      - key: DEMO_MODE
+        value: "false"
+      - key: DEMO_ADMIN_USERNAME
+        value: demo_admin
+      - key: DEMO_ADMIN_PASSWORD_HASH
+        sync: false
+      - key: LLM_PROVIDER
+        value: groq
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_PRIMARY_MODEL
+        value: openai/gpt-oss-120b
+      - key: GROQ_SECONDARY_MODEL
+        value: openai/gpt-oss-20b
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: TAVILY_MONTHLY_LIMIT
+        value: "0"
+      - key: FIRECRAWL_API_KEY
+        sync: false
+      - key: FIRECRAWL_MONTHLY_LIMIT
+        value: "0"
+
+  - type: worker
+    name: ve-lead-research-worker
+    runtime: python
+    rootDir: backend
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: celery -A app.workers.celery_app worker -l info -c 2
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.9"
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: CELERY_TASK_ALWAYS_EAGER
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: ve-lead-research-redis
+          property: connectionString
+      - key: CELERY_BROKER_URL
+        fromService:
+          type: keyvalue
+          name: ve-lead-research-redis
+          property: connectionString
+      - key: CELERY_RESULT_BACKEND
+        fromService:
+          type: keyvalue
+          name: ve-lead-research-redis
+          property: connectionString
+      - key: LLM_PROVIDER
+        value: groq
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_PRIMARY_MODEL
+        value: openai/gpt-oss-120b
+      - key: GROQ_SECONDARY_MODEL
+        value: openai/gpt-oss-20b
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: TAVILY_MONTHLY_LIMIT
+        value: "0"
+      - key: FIRECRAWL_API_KEY
+        sync: false
+      - key: FIRECRAWL_MONTHLY_LIMIT
+        value: "0"
+
+  - type: keyvalue
+    name: ve-lead-research-redis
+    plan: free
+    ipAllowList: []
