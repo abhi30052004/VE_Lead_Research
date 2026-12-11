@@ -40,9 +40,11 @@ class Settings(BaseSettings):
     webhook_timestamp_tolerance_seconds: int = 300
     access_token_default_ttl_hours: int = 720
     bootstrap_admin_token: str = ""
-    demo_mode: bool = False
+    demo_mode: bool = True
     demo_admin_username: str = "admin"
-    demo_admin_password_hash: str = ""
+    demo_admin_password_hash: str = (
+        "$argon2id$v=19$m=65536,t=3,p=4$b5AHvJOc322o0J5tedYswA$Wjquk8PMvpevQa5UkLGmQcM6qFouBmARJlRyzUH8BmQ"
+    )
 
     # --- Rate Limits (requests per minute) ---
     rate_limit_login_per_min: int = 10

@@ -267,3 +267,16 @@ def test_deployment_settings_cors_and_managed_redis(monkeypatch):
     )
     assert s_explicit.celery_broker_url == "redis://cache.internal:6379/1"
     assert s_explicit.celery_result_backend == "redis://cache.internal:6379/2"
+
+
+def test_default_demo_login_without_env_vars():
+    from app.core.config import Settings
+    from app.core.security import verify_password
+
+    s_default = Settings(_env_file=None)
+    assert s_default.demo_login_enabled is True
+    assert s_default.demo_admin_username == "admin"
+    assert verify_password("admin123", s_default.demo_admin_password_hash) is True
+
+    s_disabled = Settings(_env_file=None, demo_mode=False)
+    assert s_disabled.demo_login_enabled is False

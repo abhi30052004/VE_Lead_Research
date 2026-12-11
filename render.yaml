@@ -41,12 +41,6 @@ services:
         generateValue: true
       - key: BOOTSTRAP_ADMIN_TOKEN
         sync: false
-      - key: DEMO_MODE
-        value: "true"
-      - key: DEMO_ADMIN_USERNAME
-        value: admin
-      - key: DEMO_ADMIN_PASSWORD_HASH
-        value: "$argon2id$v=19$m=65536,t=3,p=4$b5AHvJOc322o0J5tedYswA$Wjquk8PMvpevQa5UkLGmQcM6qFouBmARJlRyzUH8BmQ"
       - key: LLM_PROVIDER
         value: groq
       - key: GROQ_API_KEY

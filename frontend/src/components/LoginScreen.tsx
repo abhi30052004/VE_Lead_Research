@@ -21,6 +21,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
     data: authConfig,
     isLoading: isLoadingAuthConfig,
     isError: isAuthConfigError,
+    error: authConfigError,
   } = useQuery({
     queryKey: ["auth-config"],
     queryFn: api.getAuthConfig,
@@ -113,7 +114,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
 
         {isAuthConfigError && (
           <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
-            Unable to load backend auth configuration. Verify <code>VITE_API_BASE</code> and backend CORS settings, or wait for the backend to wake up.
+            Unable to load backend auth configuration ({(authConfigError as Error)?.message || "connection failed"}). Verify <code>VITE_API_BASE</code> and backend CORS settings, or wait for the backend to wake up.
           </div>
         )}
 
