@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+import uuid
+from sqlalchemy.orm import Session
 
 from app.schemas.research import (
     BusinessActivityReport,
@@ -164,6 +166,8 @@ def _build_deterministic_recommendations(
                 suitability=suitability,  # type: ignore[arg-type]
                 observed_signal=observed,
                 potential_requirement=potential_req,
+                suggested_discovery_question=f"How do you currently support {', '.join(hits[:2])}, and are there capacity gaps worth exploring?",
+                procurement_barriers=["Supplier onboarding, security requirements, budget and procurement ownership are unverified."],
                 suggested_sales_approach=sales_approach,
                 reasoning=f"{observed} {potential_req}",
                 confidence=conf,
@@ -177,6 +181,8 @@ def _build_deterministic_recommendations(
 
 def run_a6_opportunity_investigator(
     *,
+    db: Session | None = None,
+    job_id: uuid.UUID | None = None,
     company_name: str,
     country: str,
     website_report: WebsiteReport,
@@ -239,6 +245,7 @@ def run_a6_opportunity_investigator(
             "available_evidence_ids": ev_pool,
         },
         response_model=OpportunityReport,
+        db=db, job_id=job_id, valid_evidence_ids=set(ev_pool),
     )
 
     if llm_res.available and isinstance(llm_res.parsed, OpportunityReport) and llm_res.parsed.recommendations:
@@ -258,6 +265,10 @@ def run_a6_opportunity_investigator(
             rec.reasoning = _sanitize_opportunity_text(rec.reasoning, f"{rec.observed_signal} {rec.potential_requirement}")
             rec.confidence = round(max(0.0, min(1.0, rec.confidence)), 2)
             rec.confidence_level = _confidence_level(rec.confidence)  # type: ignore[arg-type]
+            if not rec.suggested_discovery_question:
+                rec.suggested_discovery_question = "How is this activity currently supported, and where would additional capacity help?"
+            if not rec.procurement_barriers:
+                rec.procurement_barriers = ["Procurement process and supplier eligibility have not been verified."]
             if not rec.assumptions_and_limitations:
                 rec.assumptions_and_limitations = list(_DEFAULT_ASSUMPTIONS)
             cleaned_recs.append(rec)
@@ -316,3 +327,12 @@ def run_a6_opportunity_investigator(
         "deterministic",
         0,
     )
+
+
+def run_a6_with_session(*, job_id, **kwargs):
+    """Worker thread owns its SQLAlchemy session; never share the A5 session."""
+    from app.db.session import SessionLocal
+    with SessionLocal() as db:
+        result = run_a6_opportunity_investigator(db=db, job_id=job_id, **kwargs)
+        db.commit()
+        return result

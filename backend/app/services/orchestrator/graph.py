@@ -44,7 +44,7 @@ from app.services.agents.a2_legal import run_a2_legal_investigator
 from app.services.agents.a3_reputation import run_a3_reputation_investigator
 from app.services.agents.a4_business import run_a4_business_investigator
 from app.services.agents.a5_risk import run_a5_risk_investigator
-from app.services.agents.a6_opportunity import run_a6_opportunity_investigator
+from app.services.agents.a6_opportunity import run_a6_opportunity_investigator, run_a6_with_session
 from app.services.agents.a7_financial import run_a7_financial_investigator
 from app.services.agents.a8_regulatory import run_a8_regulatory_investigator
 from app.services.orchestrator.budget_manager import SharedResearchBudget
@@ -986,6 +986,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         return {
             "quality_gate": {
                 "sufficient": qg.sufficient,
+                "requirements": qg.requirements,
                 "reasons": qg.reasons,
                 "missing_categories": qg.missing_categories,
                 "missing_critical_claims": qg.missing_critical_claims,
@@ -1041,6 +1042,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 tried_queries=set(state.get("targeted_queries_tried") or []),
                 depth=state.get("depth", "standard"),
                 re_research_round=int(state.get("re_research_round", 0)),
+                remaining_seconds=_remaining_budget_seconds(state),
+                pages=state.get("pages") or [],
             )
             job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
             if job:
@@ -1075,7 +1078,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             t_a6 = t0
             with ThreadPoolExecutor(max_workers=1) as a6_pool:
                 a6_fut = a6_pool.submit(
-                    run_a6_opportunity_investigator,
+                    run_a6_with_session,
+                    job_id=job_uuid,
                     company_name=state["company_name"],
                     country=state["country"],
                     website_report=w_rep,
@@ -1410,6 +1414,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             provs_used = list(db.scalars(select(AgentRun.provider).where(AgentRun.job_id == job_uuid, AgentRun.provider.is_not(None))).all())
             fc_outcome = fact_check_and_repair_report(
                 lambda do_edit: build_company_report(
+                    db=db,
                     company=company,
                     job=job,
                     scorecard=sc,

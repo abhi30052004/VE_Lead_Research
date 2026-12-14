@@ -22,6 +22,7 @@ from app.services.pipeline.normalization import (
 from app.services.providers.crawl import fetch_page
 from app.services.providers.registry import _normalize_country_iso2, lookup_company_registry
 from app.services.providers.search import SearchUnavailable, search_web_public
+from app.services.providers.knowledge import discover_company, wikipedia_description
 
 logger = get_logger(__name__)
 
@@ -145,6 +146,11 @@ def _score_candidate(
         signal_count += 1
         reasons.append("Extracted identity signals from reachable public website")
 
+    if cand.source == "official_website" and cand.metadata.get("wikidata"):
+        score += 0.25
+        signal_count += 1
+        reasons.append("Website content corroborates matched Wikidata P856 reference")
+
     # 3. Registry & registration number corroboration
     if cand.registration_number:
         score += 0.30
@@ -257,8 +263,60 @@ def resolve_company_entity(
             source="email_domain",
         )
 
+    # Structured discovery precedes downstream investigators and preserves rejected matches.
+    knowledge = None
+    if allow_external_discovery:
+        try:
+            discovery = discover_company(db, company_name, website=norm_site_url, job_id=job_id)
+            knowledge = discovery["selected"]
+            for item in discovery["candidates"]:
+                db.add(EntityCandidateRecord(
+                    company_id=company_id, job_id=job_id, candidate_name=item["name"][:255],
+                    normalized_name=normalize_company_name(item["name"])[:255], source="wikidata",
+                    relationship_type="CANDIDATE", fuzzy_similarity=0.0, evidence_score=0.0,
+                    is_selected=False, resolution_status="DISCOVERY", details=item))
+            if knowledge:
+                site = knowledge["websites"][0]
+                domain = normalize_domain_psl(site).get("registered_domain")
+                ev = create_evidence(db, company_id=company_id, job_id=job_id, agent="ENTITY_RESOLVER",
+                    title=f"Wikidata identity: {knowledge['name']}", summary=knowledge["description"],
+                    url=knowledge["source_url"], source_type="wikidata", excerpt=str(knowledge)[:1200],
+                    verification_status="PARTIALLY_VERIFIED", confidence=0.65)
+                evidence_ids.append(str(ev.id))
+                if domain:
+                    candidates_by_key.setdefault(f"domain:{domain}", EntityCandidate(
+                        candidate_id=f"cand-{knowledge['qid']}", name=knowledge["name"],
+                        normalized_name=normalize_company_name(knowledge["name"]), domain=domain,
+                        registered_domain=domain, website_url=site, source="wikidata",
+                        evidence_ids=[str(ev.id)], metadata=knowledge))
+                article = wikipedia_description(db, knowledge, job_id=job_id)
+                if article and article["excerpt"]:
+                    wiki_ev = create_evidence(db, company_id=company_id, job_id=job_id, agent="ENTITY_RESOLVER",
+                        title=f"Wikipedia company description: {knowledge['name']}", summary=article["excerpt"][:1000],
+                        url=article["url"], source_type="wikipedia", excerpt=article["excerpt"],
+                        verification_status="PARTIALLY_VERIFIED", confidence=0.6)
+                    evidence_ids.append(str(wiki_ev.id))
+                    knowledge["supporting_references"] = article["references"]
+                    # Follow bounded official references with the same robots/SSRF guards as all crawling.
+                    followed = 0
+                    for reference in article["references"]:
+                        if followed >= 2:
+                            break
+                        if normalize_domain_psl(reference).get("registered_domain") != domain:
+                            continue
+                        followed += 1
+                        ref_page = fetch_page(db, reference, job_id=job_id)
+                        if ref_page and ref_page.status_code == 200 and normalize_company_name(company_name) in normalize_company_name(ref_page.text):
+                            ref_ev = create_evidence(db, company_id=company_id, job_id=job_id, agent="ENTITY_RESOLVER",
+                                title=ref_page.title or "Official supporting reference", summary=ref_page.text[:800],
+                                url=ref_page.final_url, source_type="official_website", excerpt=ref_page.text[:1200],
+                                verification_status="PARTIALLY_VERIFIED", confidence=0.75, is_primary_source=True)
+                            evidence_ids.append(str(ref_ev.id))
+        except Exception as exc:
+            limitations.append(f"Structured company discovery unavailable ({type(exc).__name__}).")
+
     # 2. Discover candidate websites via permitted public search when website is missing
-    if allow_external_discovery and not norm_site_url:
+    if allow_external_discovery and not norm_site_url and not knowledge:
         c_hint = "" if (country or "").strip().upper() in ("WORLDWIDE", "GLOBAL", "UNKNOWN", "") else f" {country.strip()}"
         try:
             hits = search_web_public(db, f'"{company_name}"{c_hint} official website', job_id=job_id, max_results=4)
@@ -317,7 +375,7 @@ def resolve_company_entity(
     if allow_external_discovery and top_site_candidate and top_site_candidate.website_url:
         try:
             page = fetch_page(db, top_site_candidate.website_url, job_id=job_id)
-            if page and 200 <= page.status_code < 300 and page.text.strip():
+            if page and 200 <= page.status_code < 300 and page.text.strip() and normalize_company_name(company_name) in normalize_company_name(page.title + " " + page.text[:12000]):
                 fpsl = normalize_domain_psl(page.final_url or page.url)
                 final_reg = fpsl.get("registered_domain") or top_site_candidate.registered_domain
                 ev = create_evidence(
@@ -356,7 +414,7 @@ def resolve_company_entity(
                     relationship_type=rel,
                     source="official_website",
                     evidence_ids=[str(ev.id)],
-                    metadata={"emails": page.emails[:3]},
+                    metadata={"emails": page.emails[:3], "wikidata": knowledge if knowledge and final_reg == top_site_candidate.registered_domain else None},
                 )
         except Exception as exc:
             logger.debug("Entity website fetch skipped/failed: %s", exc)
@@ -425,7 +483,7 @@ def resolve_company_entity(
 
     related = [c for c in scored if c.relationship_type in ("PARENT", "SUBSIDIARY", "TRADING_NAME")]
     unrelated = [c for c in scored if c.relationship_type == "UNRELATED_SIMILAR"]
-    primary_pool = [c for c in scored if c.relationship_type not in ("UNRELATED_SIMILAR",)]
+    primary_pool = [c for c in scored if c.relationship_type not in ("UNRELATED_SIMILAR", "PARENT", "SUBSIDIARY")]
 
     # 6. Determine RESOLVED vs AMBIGUOUS vs UNRESOLVED (never merge ambiguous companies!)
     status: str = "UNRESOLVED"
@@ -493,6 +551,7 @@ def resolve_company_entity(
                     "match_reasons": cand.match_reasons,
                     "conflict_reasons": cand.conflict_reasons,
                     "evidence_ids": cand.evidence_ids,
+                    "metadata": cand.metadata,
                 },
             )
         )

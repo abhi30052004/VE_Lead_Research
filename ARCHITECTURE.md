@@ -29,9 +29,10 @@ React 19 + TypeScript + Vite (TanStack Query + SSE)
 `backend/app/services/providers/manager.py` enforces `FREE_ONLY_MODE=true`, `ALLOW_PAID_PROVIDERS=false`, `MAX_PAID_API_COST_USD=0`, disables unverified/unknown-cost providers, enforces per-job/daily/monthly budgets with atomic Neon reservations, rate limits, `Retry-After` backoff, circuit breakers, Neon response caching, and parallel-agent singleflight request deduplication.
 
 `backend/app/services/llm.py` exposes one shared `LLMManager` for all agents:
-1. Local Ollama (`OLLAMA_BASE_URL` / `OLLAMA_MODEL`, primary when `LLM_PROVIDER=auto` or `ollama`)
-2. Groq free tier (`GROQ_PRIMARY_MODEL` -> `GROQ_SECONDARY_MODEL`, when `GROQ_FREE_TIER_ENABLED=true` and key configured)
-3. `disabled` mode (deterministic Python extraction and report generation)
+1. Groq free tier (`GROQ_PRIMARY_MODEL`, when enabled and configured).
+2. Limited deterministic Python analysis when Groq is unavailable; no alternative model or provider.
+
+Ollama code remains dormant for future work. SearXNG has no active search path or Docker service. DuckDuckGo requires explicit opt-in.
 
 Before every external LLM call, `filter_private_lead_data` strips `contact_email`, `phone`, `notes`, and CRM payloads, `wrap_untrusted_content` isolates scraped web text inside `<untrusted_data>` delimiters, and Pydantic post-validation rejects malformed JSON, invalid enums, unsupported `evidence_ids`, and fabricated source URLs.
 

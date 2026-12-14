@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import socket
 import ssl
 import time
@@ -102,6 +103,17 @@ def inspect_domain_network(
         intel.resolved_ips = addresses[:8]
     except Exception:
         intel.dns_resolved = False
+
+    if not intel.dns_resolved and get_settings().enable_google_public_dns:
+        try:
+            with httpx.Client(timeout=min(5, timeout_seconds), trust_env=False) as client:
+                response = client.get("https://dns.google/resolve", params={"name": clean_domain, "type": "A"})
+                response.raise_for_status()
+                addresses = [a["data"] for a in response.json().get("Answer", []) if a.get("type") == 1 and ipaddress.ip_address(a["data"]).is_global]
+                intel.resolved_ips = addresses[:8]
+                intel.dns_resolved = bool(addresses)
+        except (httpx.HTTPError, ValueError, KeyError):
+            pass
 
     try:
         mx_answers = dns.resolver.resolve(clean_domain, "MX", lifetime=3.0)

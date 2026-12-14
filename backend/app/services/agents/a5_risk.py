@@ -633,6 +633,7 @@ def run_a5_risk_investigator(
             "business_industry": business_report.industry,
         },
         response_model=RiskReport,
+        db=db, job_id=job_id, valid_evidence_ids=set(valid_evidence_ids),
     )
     if llm_res.available and isinstance(llm_res.parsed, RiskReport) and llm_res.parsed.summary:
         summary_text = enforce_legal_safe_language(llm_res.parsed.summary)

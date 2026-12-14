@@ -42,6 +42,7 @@ _TEST_DIRECT_DB_URL = os.environ.get("TEST_DIRECT_DATABASE_URL", "").strip()
 os.environ["APP_ENV"] = "test"
 os.environ["CELERY_TASK_ALWAYS_EAGER"] = "true"
 os.environ["LLM_PROVIDER"] = "disabled"
+os.environ["GROQ_FREE_ALLOWANCE_CONFIRMED"] = "true"  # Offline provider tests explicitly mock network calls.
 os.environ["TAVILY_MONTHLY_LIMIT"] = "0"
 os.environ["FIRECRAWL_MONTHLY_LIMIT"] = "0"
 os.environ["WEBHOOK_HMAC_SECRET"] = "test-hmac-secret-123456"

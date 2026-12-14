@@ -31,9 +31,9 @@ def evaluate_triage(
     High opportunity never lowers risk or overrides High risk / identity uncertainty.
     """
     settings = get_settings()
-    has_official_warning = bool(legal_report.official_warnings) or bool(
-        regulatory_news_report and regulatory_news_report.material_regulatory_actions
-    )
+    validated_adverse = bool(risk_report and any(f.status == "PRESENT" and f.evidence_ids and f.confidence >= 0.7 for f in risk_report.flags))
+    has_official_warning = bool(legal_report.official_warnings and legal_report.evidence_ids and legal_report.match_found) or bool(
+        regulatory_news_report and regulatory_news_report.verification_status == "VERIFIED" and regulatory_news_report.evidence_ids and regulatory_news_report.material_regulatory_actions)
     material_conflicts = [c for c in conflicts if c.severity in ("MEDIUM", "HIGH")]
 
     # Rule 1: Official warning with identity confidence >= 80
@@ -46,7 +46,7 @@ def evaluate_triage(
         )
 
     # Rule 2: Risk >= 65
-    if scorecard.risk >= settings.triage_high_risk_threshold:
+    if scorecard.risk >= settings.triage_high_risk_threshold and (validated_adverse or has_official_warning):
         return TriageDraft(
             tier="HIGH",
             action="ESCALATE",
@@ -57,7 +57,7 @@ def evaluate_triage(
     # Rule 2B: Serious evidence-backed findings escalated by A5
     if risk_report is not None and risk_report.escalation_recommended:
         has_high_escalated = any(
-            f.escalate_for_review and f.severity == "HIGH" and f.status == "PRESENT"
+            f.escalate_for_review and f.severity == "HIGH" and f.status == "PRESENT" and bool(f.evidence_ids) and f.confidence >= 0.7
             for f in risk_report.flags
         )
         if has_high_escalated:

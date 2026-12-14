@@ -40,7 +40,7 @@ class _StubSession:
         return None
 
 
-def test_search_priority_searxng_first_tavily_limit_gleif_fallback_and_unverified_snippets(
+def test_search_tavily_first_and_disabled_legacy_provider(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider_manager.reset_runtime_guards()
@@ -50,7 +50,8 @@ def test_search_priority_searxng_first_tavily_limit_gleif_fallback_and_unverifie
     monkeypatch.setattr(provider_manager, "reserve_quota", lambda *_a, **_kw: None)
     monkeypatch.setattr(provider_manager, "finalize_reservation", lambda *_a, **_kw: None)
 
-    # 1. Self-hosted SearXNG is preferred over Tavily even if Tavily has quota
+    monkeypatch.setattr(search_mod, "verify_tavily_free_account", lambda *_a: True)
+    # 1. Legacy SearXNG configuration cannot take precedence over Tavily.
     monkeypatch.setenv("SEARXNG_BASE_URL", "https://searx.internal.example")
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-test")
     monkeypatch.setenv("TAVILY_MONTHLY_LIMIT", "100")
@@ -64,24 +65,24 @@ def test_search_priority_searxng_first_tavily_limit_gleif_fallback_and_unverifie
     )
     monkeypatch.setattr(
         search_mod,
-        "_search_searxng",
+        "_search_tavily",
         lambda *_a, **_kw: [
             SearchHit(
                 title="Acme Co",
                 url="https://acme.example/?utm_source=x",
                 snippet="Public snippet",
-                provider="searxng",
+                provider="tavily",
             ),
             SearchHit(
                 title="Acme Co Duplicate",
                 url="https://www.acme.example/",
                 snippet="Duplicate URL",
-                provider="searxng",
+                provider="tavily",
             ),
         ],
     )
     hits = search_web_public(stub, '"Acme Co" official website', max_results=5)
-    assert call_order == ["searxng"]
+    assert call_order == ["tavily"]
     assert len(hits) == 1  # deduplicated normalized URL
     assert hits[0].verified is False and hits[0].is_search_snippet is True
 
@@ -90,24 +91,8 @@ def test_search_priority_searxng_first_tavily_limit_gleif_fallback_and_unverifie
     monkeypatch.setenv("TAVILY_MONTHLY_LIMIT", "0")
     monkeypatch.setenv("ENABLE_DUCKDUCKGO_FALLBACK", "false")
     get_settings.cache_clear()
-    monkeypatch.setattr(
-        search_mod,
-        "_search_gleif_public",
-        lambda *_a, **_kw: [
-            SearchHit(
-                title="ACME LABS INC (LEI 549300TEST)",
-                url="https://search.gleif.org/#/record/549300TEST",
-                snippet="Authoritative GLEIF public record",
-                provider="gleif",
-                verified=False,
-                is_search_snippet=False,
-            )
-        ],
-    )
-    gleif_hits = search_web_public(stub, '"Acme Labs Inc"', max_results=3)
-    assert len(gleif_hits) == 1
-    assert gleif_hits[0].provider == "gleif"
-    assert gleif_hits[0].verified is False
+    with pytest.raises(search_mod.SearchUnavailable):
+        search_web_public(stub, '"Acme Labs Inc"', max_results=3)
 
 
 def test_http_redirects_dns_rebinding_and_ssrf_blocked(monkeypatch: pytest.MonkeyPatch) -> None:

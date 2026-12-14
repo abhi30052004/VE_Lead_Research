@@ -311,6 +311,7 @@ def test_a2_unavailable_registry_india_no_bypass_and_sec_not_found_does_not_mean
     assert us_unavail.match_found is False
     assert us_unavail.lookup_outcome == "REGISTRY_UNAVAILABLE"
 
+    monkeypatch.setattr("app.services.providers.sec.discover_sec_entity", lambda *a, **k: {"outcome": "NOT_FOUND", "candidates": []})
     # 2. US: SEC EDGAR returns 200 empty + GLEIF empty -> NOT_FOUND, explicitly clarifies private US LLC may still be registered
     monkeypatch.setattr(
         reg_mod.httpx,

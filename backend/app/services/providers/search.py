@@ -4,7 +4,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import parse_qs, quote_plus, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -16,6 +16,7 @@ from app.core.logging import get_logger
 from app.core.security import sanitize_untrusted_text, validate_url_ssrf
 from app.db.models import ProviderUsageLog
 from app.services.providers.manager import provider_manager
+from app.services.providers.source_roles import permitted_search_hit
 
 logger = get_logger(__name__)
 
@@ -46,6 +47,8 @@ def _dedupe_hits(hits: list[SearchHit], max_results: int) -> list[SearchHit]:
     seen: set[str] = set()
     out: list[SearchHit] = []
     for hit in hits:
+        if not permitted_search_hit(hit.url, hit.provider):
+            continue
         key = _normalize_hit_url(hit.url)
         if not key or key in seen:
             continue
@@ -63,25 +66,19 @@ def search_web_public(
     job_id: uuid.UUID | None = None,
     max_results: int = 5,
 ) -> list[SearchHit]:
-    """
-    Free-first web search with strict policy & credit conservation:
-    1. Self-hosted SearXNG (if SEARXNG_BASE_URL set — zero external API credits)
-    2. Tavily free tier (only if API key set AND TAVILY_MONTHLY_LIMIT != 0 and quota available)
-    3. Direct authoritative public data fallback (GLEIF) + DuckDuckGo HTML fallback (when enabled)
-    Search snippets are explicitly flagged verified=False and never treated as verified facts.
-    """
+    """Quota-controlled public search. Registry records are never web search results."""
     settings = get_settings()
     norm_q = " ".join(query.strip().split())
     if not norm_q:
         return []
 
     # Check cache first
-    cached = provider_manager.get_cached(db, "search", f"{norm_q}:{max_results}")
-    if cached is not None:
+    cached = provider_manager.get_cached(db, "search", f"v2:{norm_q}:{max_results}")
+    if cached is not None and cached.get("provider") in ("tavily", "duckduckgo"):
         provider_manager.finalize_reservation(
             db, None, provider=cached.get("provider", "cache"), operation="search", job_id=job_id, success=True, cached=True
         )
-        return [SearchHit(**item) for item in cached.get("hits", [])]
+        return _dedupe_hits([SearchHit(**item) for item in cached.get("hits", [])], max_results)
 
     if job_id is not None and settings.max_search_calls_per_job > 0:
         used_calls = int(
@@ -98,39 +95,8 @@ def search_web_public(
             logger.info("Search budget (%d) reached for job %s", settings.max_search_calls_per_job, job_id)
             return []
 
-    # 1. Self-hosted SearXNG first when configured (zero API credit cost)
-    if provider_manager.is_provider_configured("searxng"):
-        res_sx = provider_manager.reserve_quota(db, "searxng", job_id=job_id, units=1)
-        if res_sx is not None:
-            t0 = time.perf_counter()
-            try:
-                hits = provider_manager.execute_with_policy(
-                    "searxng",
-                    lambda: _search_searxng(norm_q, settings.searxng_base_url, max_results, settings.provider_timeout_seconds),
-                )
-                hits = _dedupe_hits(hits, max_results)
-                lat = int((time.perf_counter() - t0) * 1000)
-                provider_manager.finalize_reservation(
-                    db, res_sx, provider="searxng", operation="search", job_id=job_id, success=True, latency_ms=lat
-                )
-                provider_manager.put_cached(
-                    db,
-                    "search",
-                    f"{norm_q}:{max_results}",
-                    norm_q,
-                    {"provider": "searxng", "hits": [h.__dict__ for h in hits]},
-                    settings.cache_ttl_search_seconds,
-                )
-                return hits
-            except Exception as exc:
-                lat = int((time.perf_counter() - t0) * 1000)
-                provider_manager.finalize_reservation(
-                    db, res_sx, provider="searxng", operation="search", job_id=job_id, success=False, latency_ms=lat, error=str(exc)
-                )
-                logger.warning("SearXNG search failed, falling back: %s", exc)
-
     # 2. Tavily free tier if explicitly enabled and quota remains
-    if provider_manager.is_provider_configured("tavily"):
+    if provider_manager.is_provider_configured("tavily") and verify_tavily_free_account(settings.tavily_api_key, settings.provider_timeout_seconds):
         res = provider_manager.reserve_quota(db, "tavily", job_id=job_id, units=1)
         if res is not None:
             t0 = time.perf_counter()
@@ -138,6 +104,7 @@ def search_web_public(
                 hits = provider_manager.execute_with_policy(
                     "tavily",
                     lambda: _search_tavily(norm_q, settings.tavily_api_key.strip(), max_results, settings.provider_timeout_seconds),
+                    max_retries=0,  # Never repeat a potentially billed POST after an ambiguous failure.
                 )
                 hits = _dedupe_hits(hits, max_results)
                 lat = int((time.perf_counter() - t0) * 1000)
@@ -147,7 +114,7 @@ def search_web_public(
                 provider_manager.put_cached(
                     db,
                     "search",
-                    f"{norm_q}:{max_results}",
+                    f"v2:{norm_q}:{max_results}",
                     norm_q,
                     {"provider": "tavily", "hits": [h.__dict__ for h in hits]},
                     settings.cache_ttl_search_seconds,
@@ -178,7 +145,7 @@ def search_web_public(
                 provider_manager.put_cached(
                     db,
                     "search",
-                    f"{norm_q}:{max_results}",
+                    f"v2:{norm_q}:{max_results}",
                     norm_q,
                     {"provider": "duckduckgo", "hits": [h.__dict__ for h in hits]},
                     settings.cache_ttl_search_seconds,
@@ -190,26 +157,6 @@ def search_web_public(
                     db, res_ddg, provider="duckduckgo", operation="search", job_id=job_id, success=False, latency_ms=lat, error=str(exc)
                 )
                 logger.warning("DuckDuckGo fallback search failed: %s", exc)
-
-    # 4. Authoritative open public entity fallback (GLEIF API) when web search is unavailable or disabled
-    if provider_manager.is_provider_configured("gleif"):
-        try:
-            auth_hits = provider_manager.execute_with_policy(
-                "gleif",
-                lambda: _search_gleif_public(norm_q, max_results, settings.provider_timeout_seconds),
-            )
-            if auth_hits:
-                provider_manager.put_cached(
-                    db,
-                    "search",
-                    f"{norm_q}:{max_results}",
-                    norm_q,
-                    {"provider": "gleif", "hits": [h.__dict__ for h in auth_hits]},
-                    settings.cache_ttl_search_seconds,
-                )
-                return auth_hits
-        except Exception as exc:
-            logger.debug("GLEIF public search fallback skipped/failed: %s", exc)
 
     raise SearchUnavailable("Public search was unavailable through the configured providers")
 
@@ -223,6 +170,9 @@ def _search_tavily(query: str, api_key: str, max_results: int, timeout: int) -> 
                 "query": query,
                 "max_results": max_results,
                 "search_depth": "basic",
+                "auto_parameters": False,
+                "include_answer": False,
+                "include_usage": True,
             },
         )
         resp.raise_for_status()
@@ -241,31 +191,6 @@ def _search_tavily(query: str, api_key: str, max_results: int, timeout: int) -> 
                 snippet=sanitize_untrusted_text(item.get("content", ""), max_len=800),
                 provider="tavily",
                 published_at=item.get("published_date"),
-            )
-        )
-    return hits
-
-
-def _search_searxng(query: str, base_url: str, max_results: int, timeout: int) -> list[SearchHit]:
-    target = f"{base_url.rstrip('/')}/search"
-    with httpx.Client(timeout=timeout, trust_env=False) as client:
-        resp = client.get(target, params={"q": query, "format": "json"})
-        resp.raise_for_status()
-        data = resp.json()
-    hits: list[SearchHit] = []
-    for item in data.get("results", [])[:max_results]:
-        url = item.get("url", "")
-        try:
-            validate_url_ssrf(url, resolve_dns=False)
-        except Exception:
-            continue
-        hits.append(
-            SearchHit(
-                title=sanitize_untrusted_text(item.get("title", ""), max_len=240),
-                url=url,
-                snippet=sanitize_untrusted_text(item.get("content", ""), max_len=800),
-                provider="searxng",
-                published_at=item.get("publishedDate"),
             )
         )
     return hits
@@ -320,47 +245,6 @@ def _search_duckduckgo_html(query: str, max_results: int, timeout: int) -> list[
     return hits
 
 
-def _search_gleif_public(query: str, max_results: int, timeout: int) -> list[SearchHit]:
-    """Direct authoritative public GLEIF entity search fallback (no API key)."""
-    # Extract clean entity name from quoted/qualified query
-    clean_name = query.split('"')[1] if '"' in query else query
-    clean_name = " ".join(clean_name.replace("official website", "").split())[:100].strip()
-    if len(clean_name) < 2:
-        return []
-    with httpx.Client(timeout=min(8, timeout), trust_env=False) as client:
-        resp = client.get(
-            "https://api.gleif.org/api/v1/lei-records",
-            params={"filter[entity.legalName]": clean_name, "page[size]": min(max_results, 5)},
-        )
-        if resp.status_code != 200 or len(resp.content) > 1_000_000:
-            return []
-        items = resp.json().get("data", [])
-    hits: list[SearchHit] = []
-    for rec in items[:max_results]:
-        lei = rec.get("id", "")
-        attrs = rec.get("attributes") or {}
-        ent = attrs.get("entity") or {}
-        legal_name = ((ent.get("legalName") or {}).get("name") or "").strip()
-        country = ((ent.get("legalAddress") or {}).get("country") or "").strip()
-        if not lei or not legal_name:
-            continue
-        url = f"https://search.gleif.org/#/record/{quote_plus(lei)}"
-        hits.append(
-            SearchHit(
-                title=sanitize_untrusted_text(f"{legal_name} (LEI {lei})", max_len=240),
-                url=url,
-                snippet=sanitize_untrusted_text(
-                    f"Authoritative GLEIF public record for {legal_name} ({country or 'unknown jurisdiction'}).",
-                    max_len=800,
-                ),
-                provider="gleif",
-                verified=False,
-                is_search_snippet=False,
-            )
-        )
-    return hits
-
-
 def _unwrap_ddg_url(href: str) -> str:
     if href.startswith("//"):
         href = "https:" + href
@@ -371,3 +255,21 @@ def _unwrap_ddg_url(href: str) -> str:
         if uddg:
             return unquote(uddg[0])
     return href
+
+
+def verify_tavily_free_account(api_key: str, timeout: int = 10) -> bool:
+    """Fail closed unless the actual account has free credits and no paid overage."""
+    try:
+        with httpx.Client(timeout=min(timeout, 10), trust_env=False) as client:
+            response = client.get("https://api.tavily.com/usage", headers={"Authorization": f"Bearer {api_key.strip()}"})
+            response.raise_for_status()
+            data = response.json()
+        account, key = data.get("account", {}), data.get("key", {})
+        free = str(account.get("current_plan", "")).lower() in ("researcher", "free")
+        remaining = int(account["plan_limit"]) - int(account["plan_usage"])
+        key_limit = key.get("limit")
+        key_available = key_limit is None or int(key_limit) > int(key.get("usage", 0))
+        return free and account.get("paygo_limit") == 0 and account.get("paygo_usage") == 0 and remaining > 0 and key_available
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        provider_manager.record_fallback_reason("tavily", "Free account allowance or disabled paid overage could not be verified")
+        return False

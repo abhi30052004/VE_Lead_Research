@@ -51,8 +51,16 @@ services:
         value: "0"
       - key: LLM_PROVIDER
         value: groq
+      - key: ENABLE_OLLAMA
+        value: "false"
+      - key: OLLAMA_MODEL
+        value: ""
+      - key: ENABLE_DUCKDUCKGO_FALLBACK
+        value: "false"
       - key: OLLAMA_BASE_URL
         value: ""
+      - key: GROQ_FREE_ALLOWANCE_CONFIRMED
+        value: "false"
       - key: GROQ_FREE_TIER_ENABLED
         value: "true"
       - key: GROQ_API_KEY
@@ -60,7 +68,7 @@ services:
       - key: GROQ_PRIMARY_MODEL
         value: openai/gpt-oss-120b
       - key: GROQ_SECONDARY_MODEL
-        value: openai/gpt-oss-20b
+        value: ""
       - key: TAVILY_API_KEY
         sync: false
       - key: TAVILY_MONTHLY_LIMIT
@@ -71,10 +79,8 @@ services:
         value: "0"
       - key: COMPANIES_HOUSE_API_KEY
         sync: false
-      - key: SEARXNG_BASE_URL
-        value: ""
       - key: SEC_EDGAR_USER_AGENT
-        value: "VirtualEmployeeLeadResearch research@example.com"
+        value: ""
       - key: RESEARCH_JOB_BUDGET_SECONDS
         value: "480"
 
@@ -121,8 +127,16 @@ services:
         value: "0"
       - key: LLM_PROVIDER
         value: groq
+      - key: ENABLE_OLLAMA
+        value: "false"
+      - key: OLLAMA_MODEL
+        value: ""
+      - key: ENABLE_DUCKDUCKGO_FALLBACK
+        value: "false"
       - key: OLLAMA_BASE_URL
         value: ""
+      - key: GROQ_FREE_ALLOWANCE_CONFIRMED
+        value: "false"
       - key: GROQ_FREE_TIER_ENABLED
         value: "true"
       - key: GROQ_API_KEY
@@ -130,7 +144,7 @@ services:
       - key: GROQ_PRIMARY_MODEL
         value: openai/gpt-oss-120b
       - key: GROQ_SECONDARY_MODEL
-        value: openai/gpt-oss-20b
+        value: ""
       - key: TAVILY_API_KEY
         sync: false
       - key: TAVILY_MONTHLY_LIMIT
@@ -141,10 +155,8 @@ services:
         value: "0"
       - key: COMPANIES_HOUSE_API_KEY
         sync: false
-      - key: SEARXNG_BASE_URL
-        value: ""
       - key: SEC_EDGAR_USER_AGENT
-        value: "VirtualEmployeeLeadResearch research@example.com"
+        value: ""
       - key: RESEARCH_JOB_BUDGET_SECONDS
         value: "480"
 

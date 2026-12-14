@@ -84,7 +84,7 @@ def render_markdown_report(report: CompanyReport) -> str:
     if report.scores:
         lines.extend(["| Metric | Score / 100 |", "|---|---:|"])
         for key, label in SCORE_LABELS.items():
-            lines.append(f"| {label} | {getattr(report.scores, key):g} |")
+            lines.append(f"| {label} | {format(getattr(report.scores, key), 'g') if getattr(report.scores, key) is not None else 'Unassessed'} |")
         lines.append("")
     for section in report.sections:
         lines.extend([f"## {section.title}", "", *table(section.findings)])
@@ -200,7 +200,7 @@ def render_pdf_report(report: CompanyReport) -> bytes:
         story.append(paragraph(line))
     if report.scores:
         headings = [paragraph(label, header) for label in SCORE_LABELS.values()]
-        values = [paragraph(f"{getattr(report.scores, key):g} / 100", number) for key in SCORE_LABELS]
+        values = [paragraph(f"{format(getattr(report.scores, key), 'g') if getattr(report.scores, key) is not None else 'Unassessed'} / 100", number) for key in SCORE_LABELS]
         story.append(Spacer(1, 4))
         story.append(grid([headings, values], [doc.width / len(headings)] * len(headings)))
     for section in report.sections:

@@ -256,7 +256,7 @@ def run_a4_business_investigator(
         if source.excerpt
         and (
             source.url in allowed_urls
-            or source.source_type.startswith(("registry_", "reputation_", "social_", "official_social", "rdap_", "archive_"))
+            or source.source_type.startswith(("registry_", "reputation_", "social_", "official_social", "rdap_", "archive_", "wikipedia", "wikidata"))
         )
     ][:14]
     input_ids = {str(source.id) for source in inputs}
@@ -313,6 +313,7 @@ def run_a4_business_investigator(
             "curated_snippets": snippets,
         },
         response_model=BusinessActivityReport,
+        db=db, job_id=job_id, valid_evidence_ids=set(input_ids),
     )
 
     if llm_res.available and isinstance(llm_res.parsed, BusinessActivityReport):

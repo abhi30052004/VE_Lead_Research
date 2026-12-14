@@ -29,7 +29,7 @@ from app.services.providers.domain import (
     persist_domain_intel,
 )
 from app.services.providers.manager import provider_manager
-from app.services.providers.search import search_web_public
+from app.services.providers.search import SearchUnavailable, search_web_public
 
 _DEFAULT_INSPECT_DOMAIN = inspect_domain
 
@@ -133,6 +133,7 @@ def run_a1_website_investigator(
     supplied_website: str | None,
     max_pages: int | None = None,
     entity_resolution: EntityResolutionResult | None = None,
+    budget=None,
 ) -> tuple[WebsiteReport, list[CrawledPage]]:
     """A1 Website Investigator: discover/verify website, DNS/TLS/RDAP, crawl pages, check authenticity."""
     evidence_ids: list[str] = []
@@ -149,7 +150,11 @@ def run_a1_website_investigator(
 
     if not target_url:
         country_hint = "" if country.strip().upper() in ("WORLDWIDE", "GLOBAL", "") else f" {country.strip()}"
-        hits = search_web_public(db, f'"{company_name}"{country_hint} official website', job_id=job_id, max_results=5)
+        try:
+            hits = search_web_public(db, f'"{company_name}"{country_hint} official website', job_id=job_id, max_results=5)
+        except SearchUnavailable:
+            hits = []
+            limitations.append("Public search unavailable; official website remains unknown.")
         for hit in hits:
             if _is_official_candidate(hit.url):
                 discovered_url = hit.url
@@ -176,7 +181,7 @@ def run_a1_website_investigator(
             return (
                 WebsiteReport(
                     supplied_url=supplied_website,
-                    failure_classification="CONFIRMED_NEGATIVE",
+                    failure_classification="UNKNOWN",
                     verification_status="UNVERIFIED",
                     identity_alignment="UNVERIFIED",
                     missing_information=["Official company website URL"],
@@ -186,6 +191,11 @@ def run_a1_website_investigator(
                 [],
             )
 
+    if budget is not None:
+        allowed_pages = min(max_pages or get_settings().max_pages_per_job, budget.pools["pages"].initial_remaining)
+        if allowed_pages <= 0 or not budget.spend("pages", allowed_pages):
+            return WebsiteReport(supplied_url=supplied_website, failure_classification="UNKNOWN", limitations=["Page budget exhausted"]), []
+        max_pages = allowed_pages
     domain = extract_domain(target_url)
     domain_intel: DomainIntel | None = None
     pages: list[CrawledPage] = []

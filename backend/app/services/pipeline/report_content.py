@@ -140,6 +140,8 @@ def _source_list(
                 reference=f"S{len(groups) + 1}", title=clean(item.title) or host, url=item.url,
                 source_type=item.source_type, status=status, confidence=item.confidence,
                 retrieved_at=item.retrieved_at, evidence_ids=[eid],
+                excerpt=item.excerpt or "", source_role=getattr(item, "source_role", None) or "SUPPORTING_REFERENCE",
+                provider=getattr(item, "provider", None) or "unknown",
             )
         else:
             groups[key].evidence_ids.append(eid)
@@ -151,6 +153,8 @@ def _editorial_summary(
     candidates: list[ReportFinding],
     *,
     edit: bool,
+    db: Session | None = None,
+    job_id=None,
     validated_claims: list[dict[str, object]] | None = None,
     scorecard: Scorecard | None = None,
     triage: TriageDecision | None = None,
@@ -187,6 +191,7 @@ def _editorial_summary(
                     "references": references or [],
                 },
                 response_model=ReportEditorialSelection,
+                db=db, job_id=job_id,
             )
             if result.available and isinstance(result.parsed, ReportEditorialSelection):
                 picks = result.parsed.highlights
@@ -202,6 +207,7 @@ def build_company_report(
     *, company: Company, job: ResearchJob, scorecard: Scorecard | None, triage: TriageDecision | None,
     evidence_items: list[Evidence], conflicts: list[Conflict], risk_flags: list[RiskFlag], edit: bool = False,
     claims: list[Claim] | None = None, providers_used: list[str] | None = None,
+    db: Session | None = None,
 ) -> CompanyReport:
     partial = job.partial_results or {}
     website = WebsiteReport.model_validate(partial.get("a1_website") or {})
@@ -403,7 +409,7 @@ def build_company_report(
     highlights = _editorial_summary(
         candidates,
         edit=edit,
-        validated_claims=[
+        db=db, job_id=job.id,        validated_claims=[
             {"claim_type": c.claim_type, "claim_text": c.claim_text, "status": c.verification_status}
             for c in (claims or [])
         ],
@@ -431,18 +437,27 @@ def build_company_report(
         }
         for c in (claims or [])
     ]
+    limitations.extend(website.limitations + registry.limitations + (financial.limitations if financial else []) + (reg_news.limitations if reg_news else []))
     metadata_out = ReportMetadata(
         research_date=job.completed_at or job.created_at,
         duration_seconds=duration_sec,
         completion_status=job.status,
-        providers_used=list(dict.fromkeys(p for p in (providers_used or []) if p and p != "disabled")),
+        research_outcome="SUPPORTED" if sources and website.reachable and registry.match_found else "LIMITED",
+        provider_failures=[text for text in limitations if any(word in text.lower() for word in ("unavailable", "failed", "provider failure"))],
+        providers_used=list(dict.fromkeys(p for p in (providers_used or []) if p and p not in ("disabled", "ollama", "searxng"))),
     )
+    report_scores = ReportScores.model_validate(scorecard, from_attributes=True) if scorecard else None
+    if report_scores:
+        if not sources or report_scores.research_coverage < 20:
+            report_scores.risk = None
+        if not opportunity.recommendations:
+            report_scores.opportunity = None
     return CompanyReport(
         generated_at=job.completed_at or job.created_at,
         company=ReportCompany(id=str(company.id), name=company.name, domain=company.domain, country=company.country, industry=company.industry),
         job=ReportJob(id=str(job.id), status=job.status, completed_at=job.completed_at),
         executive_summary=highlights, sections=sections, verification=checks,
-        scores=ReportScores.model_validate(scorecard, from_attributes=True) if scorecard else None,
+        scores=report_scores,
         score_factors=factors, triage=_decision(triage), important_sources=important, sources=sources,
         financial_intelligence=financial.model_dump(mode="json") if financial is not None else None,
         regulatory_news_intelligence=reg_news.model_dump(mode="json") if reg_news is not None else None,

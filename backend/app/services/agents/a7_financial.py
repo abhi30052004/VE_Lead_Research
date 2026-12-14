@@ -33,87 +33,24 @@ _FUNDING_RE = re.compile(r"\b(?:raised|series\s+[a-d]|seed\s+round|funding|acqui
 
 
 def _fetch_sec_company_facts(db: Session, cik_raw: str, user_agent: str, timeout: int, job_id: uuid.UUID | None) -> dict[str, Any] | None:
+    from app.services.providers.sec import sec_json, financial_metrics
     cik_digits = re.sub(r"\D", "", cik_raw or "")
-    if not cik_digits:
+    if not cik_digits or len(cik_digits) > 10:
         return None
-    cik10 = cik_digits.zfill(10)
-    cache_key = f"companyfacts:{cik10}"
-    cached = provider_manager.get_cached(db, "sec_edgar", cache_key)
-    if cached is not None:
-        provider_manager.finalize_reservation(
-            db, None, provider="sec_edgar", operation="financial_filing", job_id=job_id, success=True, cached=True
-        )
-        return cached
-
-    url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik10}.json"
-    t0 = time.perf_counter()
+    url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik_digits.zfill(10)}.json"
     try:
-        def _do_get() -> dict[str, Any]:
-            with httpx.Client(timeout=timeout, trust_env=False) as client:
-                r = client.get(url, headers={"User-Agent": user_agent, "Accept": "application/json"})
-                r.raise_for_status()
-                if len(r.content) > 8_000_000:
-                    raise ValueError("SEC CompanyFacts payload exceeded cap")
-                return r.json()
-
-        raw = provider_manager.execute_with_policy("sec_edgar", _do_get)
-        lat = int((time.perf_counter() - t0) * 1000)
-        provider_manager.finalize_reservation(
-            db, None, provider="sec_edgar", operation="financial_filing", job_id=job_id, success=True, latency_ms=lat
-        )
-
-        us_gaap = ((raw.get("facts") or {}).get("us-gaap") or {})
-        rev_val: float | None = None
-        rev_curr: str | None = None
-        rev_period: str | None = None
-        for tag in ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet"):
-            units = (us_gaap.get(tag) or {}).get("units") or {}
-            for unit_key, entries in units.items():
-                annual = [
-                    e for e in (entries or [])
-                    if isinstance(e, dict) and e.get("form") in ("10-K", "20-F", "40-F") and isinstance(e.get("val"), (int, float))
-                ]
-                if not annual:
-                    annual = [e for e in (entries or []) if isinstance(e, dict) and isinstance(e.get("val"), (int, float))]
-                if annual:
-                    latest = max(annual, key=lambda e: str(e.get("end") or e.get("filed") or ""))
-                    rev_val = float(latest["val"])
-                    rev_curr = str(unit_key)
-                    end_dt = str(latest.get("end") or "")
-                    fy = latest.get("fy")
-                    fp = latest.get("fp")
-                    rev_period = f"FY{fy} {fp or ''} (ended {end_dt})".strip() if fy else (end_dt or None)
-                    break
-            if rev_val is not None:
-                break
-
-        emp_count: int | None = None
-        dei = ((raw.get("facts") or {}).get("dei") or {})
-        for emp_tag in ("EntityNumberOfEmployees",):
-            emp_entries = (((dei.get(emp_tag) or {}).get("units") or {}).get("pure") or [])
-            if emp_entries:
-                latest_emp = max(emp_entries, key=lambda e: str(e.get("end") or e.get("filed") or ""))
-                if isinstance(latest_emp.get("val"), (int, float)):
-                    emp_count = int(latest_emp["val"])
-
-        summary_payload = {
-            "cik10": cik10,
-            "source_url": f"https://www.sec.gov/edgar/browse/?CIK={cik_digits}",
-            "revenue": rev_val,
-            "currency": rev_curr,
-            "reporting_period": rev_period,
-            "employee_count": emp_count,
-            "entity_name": raw.get("entityName"),
-        }
-        provider_manager.put_cached(db, "sec_edgar", cache_key, url, summary_payload, settings.cache_ttl_registry_seconds if (settings := get_settings()) else 604800)
-        return summary_payload
+        raw = sec_json(db, url, job_id=job_id)
+        if int(raw.get("cik", -1)) != int(cik_digits):
+            raise ValueError("SEC CompanyFacts identity mismatch")
+        metrics = financial_metrics(raw)
+        revenue = metrics.get("revenue", {})
+        employees = raw.get("facts", {}).get("dei", {}).get("EntityNumberOfEmployees", {}).get("units", {}).get("pure", [])
+        latest = max((e for e in employees if isinstance(e.get("val"), (int, float))), key=lambda e: (e.get("end", ""), e.get("filed", "")), default={})
+        return {"source_url": url, "revenue": revenue.get("value"), "currency": revenue.get("currency"),
+                "reporting_period": revenue.get("end"), "employee_count": latest.get("val"),
+                "entity_name": raw.get("entityName"), "metrics": metrics}
     except Exception as exc:
-        lat = int((time.perf_counter() - t0) * 1000)
-        provider_manager.finalize_reservation(
-            db, None, provider="sec_edgar", operation="financial_filing", job_id=job_id, success=False, latency_ms=lat, error=str(exc)
-        )
-        logger.debug("SEC CompanyFacts lookup failed for %s: %s", cik10, exc)
-        return None
+        return {"provider_failure": type(exc).__name__, "source_url": url}
 
 
 def _fetch_ch_accounts_filings(db: Session, company_num: str, api_key: str, timeout: int, job_id: uuid.UUID | None) -> list[dict[str, str]]:
@@ -227,6 +164,22 @@ def run_a7_financial_investigator(
     revenue_display: str | None = None
     reported_employee_count: int | None = None
     is_public_reporting = False
+    metrics: dict[str, Any] = {}
+    provider_failure: str | None = None
+
+    # Name-only/global leads may have a GLEIF identity and still be SEC issuers.
+    if legal_report.registry_used != "sec_edgar" and country.strip().upper() in ("US", "USA", "UNITED STATES", "WORLDWIDE", "GLOBAL", "UNKNOWN", ""):
+        from app.services.providers.registry import SecEdgarAdapter
+        from app.services.providers.sec import authorized_user_agent
+        if authorized_user_agent(settings.sec_edgar_user_agent):
+            sec_identity = SecEdgarAdapter().lookup(db, company_name=legal_report.legal_name or company_name,
+                country_iso="US", timeout=settings.provider_timeout_seconds, job_id=job_id)
+            if sec_identity.match_found:
+                legal_report = legal_report.model_copy(update={"registry_used": "sec_edgar", "match_found": True,
+                    "registration_number": sec_identity.registration_number, "legal_name": sec_identity.legal_name})
+            elif sec_identity.lookup_outcome == "REGISTRY_UNAVAILABLE":
+                provider_failure = "SEC identity discovery unavailable"
+                limitations.extend(sec_identity.limitations)
 
     # 1. SEC EDGAR CompanyFacts XBRL (when legal_report matched a US SEC-reporting CIK)
     if legal_report.match_found and legal_report.registry_used == "sec_edgar" and legal_report.registration_number:
@@ -238,6 +191,12 @@ def run_a7_financial_investigator(
             settings.provider_timeout_seconds,
             job_id,
         )
+        if facts and facts.get("entity_name") and normalize_company_name(facts["entity_name"]) != normalize_company_name(legal_report.legal_name or company_name):
+            facts = {"provider_failure": "SEC legal identity mismatch"}
+        if facts and facts.get("provider_failure"):
+            provider_failure = facts["provider_failure"]
+            limitations.append(f"SEC provider failure: {provider_failure}; disclosure availability unknown.")
+        metrics = (facts or {}).get("metrics", {})
         if facts and facts.get("revenue") is not None:
             is_public_reporting = True
             reported_revenue = float(facts["revenue"])
@@ -363,6 +322,8 @@ def run_a7_financial_investigator(
         currency=currency,
         reported_revenue=reported_revenue,
         revenue_display=revenue_display,
+        metrics=metrics,
+        provider_failure=provider_failure,
         reported_employee_count=reported_employee_count,
         estimated_company_size_range=size_estimate,
         funding_and_acquisitions=funding_and_acqs[:6],
@@ -393,12 +354,15 @@ def run_a7_financial_investigator(
                 "available_evidence_ids": sorted(valid_ids),
             },
             response_model=FinancialReport,
+        db=db, job_id=job_id, valid_evidence_ids=set(valid_ids),
         )
         if llm_res.available and isinstance(llm_res.parsed, FinancialReport):
             parsed = llm_res.parsed
             cited = filter_valid_evidence_ids(parsed.evidence_ids, valid_ids)
             if cited:
                 # Preserve verified numeric fields & disclosure policy deterministically (prevent AI number fabrication)
+                parsed.metrics = det_report.metrics
+                parsed.provider_failure = det_report.provider_failure
                 parsed.disclosure_status = det_report.disclosure_status
                 parsed.reported_revenue = det_report.reported_revenue
                 parsed.currency = det_report.currency

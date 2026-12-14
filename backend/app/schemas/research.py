@@ -69,6 +69,14 @@ class LegalReport(BaseModel):
     legal_status: str | None = None
     registered_address: str | None = None
     incorporation_date: str | None = None
+    lei: str | None = None
+    legal_jurisdiction: str | None = None
+    registration_authority: str | None = None
+    registration_authority_entity_id: str | None = None
+    lei_record_status: str | None = None
+    lei_initial_registration_date: str | None = None
+    lei_last_update_date: str | None = None
+    lei_next_renewal_date: str | None = None
     officers: list[OfficerInfo] = Field(default_factory=list)
     candidate_matches: list[dict[str, Any]] = Field(default_factory=list)
     match_confidence: float = 0.0
@@ -163,6 +171,7 @@ class RiskReport(BaseModel):
 
 
 class OpportunityRecommendation(BaseModel):
+    procurement_barriers: list[str] = Field(default_factory=list)
     service_area: str
     suitability: Literal["HIGH", "MEDIUM", "LOW"]
     observed_signal: str = ""
@@ -384,6 +393,8 @@ class ResearchPlan(BaseModel):
 
 
 class FinancialReport(BaseModel):
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    provider_failure: str | None = None
     disclosure_status: Literal["AVAILABLE", "PARTIAL", "NOT_AVAILABLE"] = "NOT_AVAILABLE"
     reporting_period: str | None = None
     currency: str | None = None

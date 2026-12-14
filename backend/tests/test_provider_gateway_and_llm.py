@@ -183,7 +183,7 @@ def test_parallel_singleflight_deduplication_and_quota_exhaustion(monkeypatch):
     get_settings.cache_clear()
 
 
-def test_ollama_primary_groq_secondary_deterministic_final_and_strict_validation(monkeypatch):
+def test_groq_only_deterministic_final_and_strict_validation(monkeypatch):
     provider_manager.reset_runtime_guards()
     monkeypatch.setenv("LLM_PROVIDER", "auto")
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:11434")
@@ -195,14 +195,14 @@ def test_ollama_primary_groq_secondary_deterministic_final_and_strict_validation
     monkeypatch.setenv("LLM_MAX_RETRIES", "1")
     get_settings.cache_clear()
 
+    monkeypatch.setattr(provider_manager, "reserve_quota", lambda *a, **k: object())
+    monkeypatch.setattr(provider_manager, "finalize_reservation", lambda *a, **k: None)
     llm = LLMManager()
     assert llm._build_chain() == [
-        ("ollama", "llama3.2:3b"),
         ("groq", "openai/gpt-oss-120b"),
-        ("groq", "openai/gpt-oss-20b"),
     ]
 
-    # 1. Privacy filter + Ollama unavailable -> Groq rejects fabricated URL & unsupported evidence -> retry succeeds
+    # 1. Groq rejects unsupported citations, then retries the same model.
     seen_payloads: list[str] = []
     seen_system_prompts: list[str] = []
     calls: list[tuple[str, str]] = []
@@ -211,21 +211,14 @@ def test_ollama_primary_groq_secondary_deterministic_final_and_strict_validation
         calls.append((provider, model))
         seen_system_prompts.append(system_prompt)
         seen_payloads.append(user_prompt)
-        if provider == "ollama":
-            raise httpx.ConnectError("Ollama not running")
-        if model == "openai/gpt-oss-120b" and len(calls) == 2:
-            # Malformed JSON -> retry
-            return "{bad-json", 5
-        if model == "openai/gpt-oss-120b" and len(calls) == 3:
-            # Invalid enum or unsupported evidence ID -> exhausted retries on primary Groq
-            return json.dumps({"tier": "LOW", "url": "https://fabricated.evil", "evidence_ids": ["ev-1"]}), 12
-        if model == "openai/gpt-oss-20b" and len(calls) == 4:
-            # Unsupported evidence_ids
-            return json.dumps({"tier": "LOW", "url": "https://acme.com", "evidence_ids": ["fake-id"]}), 10
+        assert provider == "groq" and model == "openai/gpt-oss-120b"
+        if len(calls) == 1:
+            return json.dumps({"tier": "LOW", "url": "https://fabricated.evil", "evidence_ids": ["fake-id"]}), 12
         return json.dumps({"tier": "LOW", "url": "https://acme.com", "evidence_ids": ["ev-1"]}), 20
 
     monkeypatch.setattr(llm, "_call_provider", fake_call)
     res = llm.generate_structured(
+        db=object(), job_id=uuid.uuid4(),
         system_prompt="Verify",
         context_payload={
             "company_name": "Acme",
@@ -239,7 +232,7 @@ def test_ollama_primary_groq_secondary_deterministic_final_and_strict_validation
     )
     assert res.available is True
     assert res.provider == "groq"
-    assert res.model == "openai/gpt-oss-20b"
+    assert res.model == "openai/gpt-oss-120b"
     assert isinstance(res.parsed, _SampleLLMOut)
     assert res.parsed.evidence_ids == ["ev-1"]
     # Privacy check & Universal Runtime Prompt check
@@ -255,12 +248,13 @@ def test_ollama_primary_groq_secondary_deterministic_final_and_strict_validation
         assert "Confidential CRM deal note" not in p
         assert "+1-555-0100" not in p
 
-    # 2. Invalid enum + all providers failing -> deterministic Python fallback with explicit fallback reason
+    # 2. Invalid output returns explicit unavailability for deterministic analysis.
     def always_bad_enum(provider: str, model: str, system_prompt: str, user_prompt: str):
         return json.dumps({"tier": "INVALID_ENUM", "url": "https://acme.com", "evidence_ids": ["ev-1"]}), 5
 
     monkeypatch.setattr(llm, "_call_provider", always_bad_enum)
     res_fail = llm.generate_structured(
+        db=object(), job_id=uuid.uuid4(),
         system_prompt="Verify",
         context_payload={"company_name": "Acme"},
         response_model=_SampleLLMOut,
@@ -300,4 +294,22 @@ def test_atomic_neon_quota_reservation_and_reconciliation(db_session, monkeypatc
     assert provider_manager.reserve_quota(db_session, "tavily") is None
 
     monkeypatch.setenv("TAVILY_MONTHLY_LIMIT", "0")
+    get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("provider", ["ollama", "searxng"])
+def test_inactive_providers_never_probe_network(monkeypatch, provider):
+    monkeypatch.setenv("ENABLE_OLLAMA", "true")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:11434")
+    monkeypatch.setenv("OLLAMA_MODEL", "legacy-model")
+    monkeypatch.setenv("SEARXNG_BASE_URL", "https://legacy.example")
+    get_settings.cache_clear()
+    def forbidden(*args, **kwargs):
+        pytest.fail("Inactive provider attempted network access")
+    monkeypatch.setattr(httpx, "Client", forbidden)
+    assert not provider_manager.is_provider_configured(provider)
+    assert provider_manager._live_probe(provider, get_settings())[0] == "DISABLED"
+    if provider == "ollama":
+        with pytest.raises(ValueError, match="Ollama disabled"):
+            LLMManager()._call_provider("ollama", "legacy-model", "", "")
     get_settings.cache_clear()

@@ -97,6 +97,14 @@ class RegistryLookupResult:
     legal_status: str | None = None
     registered_address: str | None = None
     incorporation_date: str | None = None
+    lei: str | None = None
+    legal_jurisdiction: str | None = None
+    registration_authority: str | None = None
+    registration_authority_entity_id: str | None = None
+    lei_record_status: str | None = None
+    lei_initial_registration_date: str | None = None
+    lei_last_update_date: str | None = None
+    lei_next_renewal_date: str | None = None
     officers: list[RegistryOfficer] = field(default_factory=list)
     candidate_matches: list[dict[str, Any]] = field(default_factory=list)
     match_confidence: float = 0.0
@@ -326,129 +334,25 @@ class SecEdgarAdapter(RegistryAdapter):
         timeout: int,
         job_id: uuid.UUID | None = None,
     ) -> RegistryLookupResult:
-        settings = get_settings()
-        user_agent = settings.sec_edgar_user_agent
-        t0 = time.perf_counter()
+        from app.services.providers.sec import discover_sec_entity
         try:
-            with httpx.Client(timeout=timeout, trust_env=False) as client:
-                r = client.get(
-                    "https://efts.sec.gov/LATEST/search-index",
-                    params={"q": f'"{company_name}"', "forms": "10-K,10-Q,20-F,S-1"},
-                    headers={"User-Agent": user_agent},
-                )
-                if r.status_code != 200:
-                    lat = int((time.perf_counter() - t0) * 1000)
-                    provider_manager.finalize_reservation(
-                        db, None, provider="sec_edgar", operation="registry_lookup", job_id=job_id, success=False, latency_ms=lat, error=f"HTTP {r.status_code}"
-                    )
-                    return RegistryLookupResult(
-                        country="US",
-                        coverage_status="COVERED",
-                        registry_name="sec_edgar",
-                        lookup_outcome="REGISTRY_UNAVAILABLE",
-                        limitations=[f"SEC EDGAR returned HTTP {r.status_code}; service temporarily unavailable."],
-                    )
-                hits = r.json().get("hits", {}).get("hits", [])
-                matches: dict[str, tuple[str, dict[str, Any]]] = {}
-                for hit in hits:
-                    src = hit.get("_source", {})
-                    ciks = src.get("ciks") or []
-                    for idx, display_name in enumerate(src.get("display_names", [])):
-                        match = re.fullmatch(r"(.+?)\s*\(CIK\s+(\d+)\)", display_name, re.IGNORECASE)
-                        if not match:
-                            continue
-                        raw_entity = re.sub(r"\s*\([A-Z0-9.,\s]{1,24}\)\s*$", "", match[1]).strip()
-                        cik_val = match[2] or (str(ciks[idx]) if idx < len(ciks) else "")
-                        if _is_strong_name_match(company_name, raw_entity):
-                            matches[cik_val] = (raw_entity, src)
-
-                if len(matches) > 1:
-                    lat = int((time.perf_counter() - t0) * 1000)
-                    provider_manager.finalize_reservation(
-                        db, None, provider="sec_edgar", operation="registry_lookup", job_id=job_id, success=True, latency_ms=lat
-                    )
-                    return RegistryLookupResult(
-                        country="US",
-                        coverage_status="COVERED",
-                        registry_name="sec_edgar",
-                        match_found=False,
-                        lookup_outcome="AMBIGUOUS_MATCH",
-                        candidate_matches=[{"registration_number": f"CIK-{c}", "legal_name": ln} for c, (ln, _) in list(matches.items())[:5]],
-                        match_confidence=0.4,
-                        match_reasoning=f"Multiple SEC EDGAR CIKs ({len(matches)}) matched '{company_name}'; ambiguous matches not auto-merged.",
-                        limitations=["Multiple matching SEC EDGAR entities detected."],
-                    )
-
-                if not matches:
-                    lat = int((time.perf_counter() - t0) * 1000)
-                    provider_manager.finalize_reservation(
-                        db, None, provider="sec_edgar", operation="registry_lookup", job_id=job_id, success=True, latency_ms=lat
-                    )
-                    return RegistryLookupResult(
-                        country="US",
-                        coverage_status="COVERED",
-                        registry_name="sec_edgar",
-                        match_found=False,
-                        lookup_outcome="NOT_FOUND",
-                        match_reasoning="Entity did not appear in SEC EDGAR public filings. Non-appearance in SEC EDGAR does not mean a private US company is unregistered.",
-                        limitations=["SEC EDGAR covers US public/SEC-reporting entities; private US LLCs/corporations are usually absent and may still be validly registered at state level."],
-                    )
-
-                cik, (legal_name, src) = next(iter(matches.items()))
-                reg_address = None
-                inc_date = None
-                try:
-                    if cik and cik.isdigit():
-                        sub_r = client.get(
-                            f"https://data.sec.gov/submissions/CIK{cik.zfill(10)}.json",
-                            headers={"User-Agent": user_agent},
-                        )
-                        if sub_r.status_code == 200 and len(sub_r.content) <= 2_000_000:
-                            sub_data = sub_r.json()
-                            biz_addr = ((sub_data.get("addresses") or {}).get("business") or {})
-                            addr_parts = [biz_addr.get("street1"), biz_addr.get("city"), biz_addr.get("stateOrCountry"), biz_addr.get("zipCode")]
-                            reg_address = ", ".join(str(p).strip() for p in addr_parts if p) or None
-                            legal_name = sub_data.get("name") or legal_name
-                            filings_dates = ((sub_data.get("filings") or {}).get("recent") or {}).get("filingDate") or []
-                            if filings_dates:
-                                inc_date = str(filings_dates[-1])
-                except Exception:
-                    pass
-
-                lat = int((time.perf_counter() - t0) * 1000)
-                provider_manager.finalize_reservation(
-                    db, None, provider="sec_edgar", operation="registry_lookup", job_id=job_id, success=True, latency_ms=lat
-                )
-                return RegistryLookupResult(
-                    country="US",
-                    coverage_status="COVERED",
-                    registry_name="sec_edgar",
-                    match_found=True,
-                    lookup_outcome="MATCHED",
-                    company_active=True,
-                    registration_number=f"CIK-{cik}" if cik else None,
-                    legal_name=legal_name,
-                    legal_status="SEC Reporting Entity",
-                    registered_address=reg_address,
-                    incorporation_date=inc_date,
-                    match_confidence=0.84,
-                    match_reasoning=f"Matched SEC EDGAR public filing record for '{legal_name}'.",
-                    source_url=f"https://www.sec.gov/edgar/browse/?CIK={cik}" if cik else "https://www.sec.gov/edgar/searchedgar/companysearch",
-                    raw_record=src,
-                    limitations=["SEC EDGAR index search does not publish full officer rosters; check proxy statements (DEF 14A) if needed."],
-                )
+            result = discover_sec_entity(db, company_name, job_id=job_id)
+            if result["outcome"] != "MATCHED":
+                return RegistryLookupResult(country="US", coverage_status="COVERED", registry_name="sec_edgar",
+                    lookup_outcome=result["outcome"], candidate_matches=result.get("candidates", []),
+                    limitations=["SEC covers reporting issuers, not every legally registered US company."])
+            sub = result["submissions"]
+            address = sub.get("addresses", {}).get("business", {})
+            return RegistryLookupResult(country="US", coverage_status="COVERED", registry_name="sec_edgar",
+                match_found=True, lookup_outcome="MATCHED", registration_number="CIK-" + result["cik"],
+                legal_name=sub["name"], legal_status="SEC reporting issuer", company_active=None,
+                registered_address=", ".join(str(address[k]) for k in ("street1", "street2", "city", "stateOrCountry", "zipCode") if address.get(k)),
+                match_confidence=0.9, match_reasoning="Exact legal name and CIK validated against SEC submissions",
+                source_url=f"https://data.sec.gov/submissions/CIK{result['cik'].zfill(10)}.json", raw_record=sub,
+                limitations=["SEC reporting status does not establish state incorporation status or date."])
         except Exception as exc:
-            lat = int((time.perf_counter() - t0) * 1000)
-            provider_manager.finalize_reservation(
-                db, None, provider="sec_edgar", operation="registry_lookup", job_id=job_id, success=False, latency_ms=lat, error=str(exc)
-            )
-            return RegistryLookupResult(
-                country="US",
-                coverage_status="COVERED",
-                registry_name="sec_edgar",
-                lookup_outcome="REGISTRY_UNAVAILABLE",
-                limitations=[f"SEC EDGAR unavailable ({type(exc).__name__})."],
-            )
+            return RegistryLookupResult(country="US", coverage_status="COVERED", registry_name="sec_edgar",
+                lookup_outcome="REGISTRY_UNAVAILABLE", limitations=[f"SEC structured lookup unavailable: {type(exc).__name__}"])
 
 
 class AustraliaAbrAdapter(RegistryAdapter):
@@ -834,7 +738,7 @@ class GleifAdapter(RegistryAdapter):
                 status = ent.get("status")
                 active = _is_company_active(status)
                 warnings = [f"GLEIF entity status is '{status}'"] if active is False else []
-                inc_date = ent.get("creationDate") or (attrs.get("registration") or {}).get("initialRegistrationDate")
+                inc_date = ent.get("creationDate")
                 return RegistryLookupResult(
                     country=addr.get("country", ""),
                     coverage_status="COVERED",
@@ -842,7 +746,15 @@ class GleifAdapter(RegistryAdapter):
                     match_found=True,
                     lookup_outcome="MATCHED",
                     company_active=active,
-                    registration_number=lei,
+                    registration_number=(ent.get("registeredAs") or None),
+                    lei=lei,
+                    legal_jurisdiction=ent.get("jurisdiction"),
+                    registration_authority=(ent.get("registeredAt") or {}).get("id"),
+                    registration_authority_entity_id=ent.get("registeredAs"),
+                    lei_record_status=(attrs.get("registration") or {}).get("status"),
+                    lei_initial_registration_date=(attrs.get("registration") or {}).get("initialRegistrationDate"),
+                    lei_last_update_date=(attrs.get("registration") or {}).get("lastUpdateDate"),
+                    lei_next_renewal_date=(attrs.get("registration") or {}).get("nextRenewalDate"),
                     legal_name=legal_name,
                     legal_status=status,
                     registered_address=", ".join([p for p in addr_parts if p]),
@@ -913,7 +825,7 @@ def lookup_company_registry(
     coverage_status, adapters = get_jurisdiction_adapters(country)
     country_iso = _normalize_country_iso2(country)
     # Website titles are self-reported. They cannot replace the submitted identity for a registry match.
-    cache_key = f"exact-match:{country.upper()}:{company_name.lower()}"
+    cache_key = f"v2-exact-match:{country.upper()}:{company_name.lower()}"
 
     if any(a.adapter_name == "companies_house" for a in adapters) and not settings.companies_house_api_key.strip():
         coverage_status = "NOT_COVERED"

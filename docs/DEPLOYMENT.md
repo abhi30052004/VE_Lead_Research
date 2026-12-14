@@ -4,7 +4,7 @@
 
 - **Sole Persistent Store:** **Neon PostgreSQL** (`DATABASE_URL` pooled for API/worker, `DIRECT_DATABASE_URL` unpooled for Alembic migrations). No local PostgreSQL container or SQLite database is provisioned.
 - **Transient Message Broker & Cache:** **Redis 7** (or Valkey) is used solely for Celery task coordination, rate limiting, transient response caching, and SSE Pub/Sub (`--save "" --appendonly no`).
-- **Network Isolation:** `docker-compose.yml` separates `backend_net` (`redis`, `api`, `worker`, optional `ollama` / `searxng`) from `frontend_net` (`api`, `frontend`).
+- **Network Isolation:** `docker-compose.yml` separates `backend_net` (`redis`, `api`, `worker`) from `frontend_net` (`api`, `frontend`).
 
 ---
 
@@ -27,10 +27,7 @@
    ```bash
    docker compose up -d --build
    ```
-4. Start optional local LLM (Ollama) or meta-search (SearXNG) profiles:
-   ```bash
-   docker compose --profile ollama --profile searxng up -d
-   ```
+4. Configure Groq as the only LLM. Keep `ENABLE_OLLAMA=false`, `OLLAMA_BASE_URL=`, `OLLAMA_MODEL=` and `ENABLE_DUCKDUCKGO_FALLBACK=false`. Restart API and worker after configuration changes.
 
 ---
 
@@ -83,7 +80,7 @@ Every valid new lead from **Manual UI (`POST /api/v1/leads`)**, **CSV Upload (`P
 ## 7. Deployment Smoke-Test Status & Limitations
 
 - **Verified in this environment:**
-  - `docker-compose.yml` validated (no PostgreSQL container; Redis, API, Worker, Frontend, optional Ollama/SearXNG profiles, healthchecks, restart policies, network isolation).
+  - `docker-compose.yml` validated (no PostgreSQL container; Redis, API, Worker, Frontend, healthchecks, restart policies, network isolation).
   - FastAPI app startup, `/api/v1/health/*` routes (including `/db-usage`), Alembic migration chain (`f7f911314296` -> `a2c4e8f19b03` -> `b4d7e2a18c09` -> `c5e8f1a29d10`), backend `pytest` suite, and frontend `npm test` + `npm run build` all verified.
 - **Limitations in current workspace:**
   - Live `docker compose up` container build/runtime and live Neon `alembic upgrade head` require Docker daemon + live Neon credentials in `backend/.env` (not executed in sandboxed test environment).

@@ -35,6 +35,8 @@ class ReportMetadata(BaseModel):
     research_date: datetime
     duration_seconds: float | None = None
     completion_status: str = "COMPLETED"
+    research_outcome: str = "LIMITED"
+    provider_failures: list[str] = Field(default_factory=list)
     providers_used: list[str] = Field(default_factory=list)
     fact_check_passed: bool = False
     fact_check_issues: list[str] = Field(default_factory=list)
@@ -44,8 +46,8 @@ class ReportMetadata(BaseModel):
 class ReportScores(BaseModel):
     identity_confidence: float
     credibility: float
-    risk: float
-    opportunity: float
+    risk: float | None
+    opportunity: float | None
     research_coverage: float
 
 
@@ -65,6 +67,9 @@ class ReportSection(BaseModel):
 
 
 class ReportSource(BaseModel):
+    excerpt: str = ""
+    source_role: str = "SUPPORTING_REFERENCE"
+    provider: str = "unknown"
     reference: str
     title: str
     url: str

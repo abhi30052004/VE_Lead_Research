@@ -108,7 +108,8 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
           <h3 className="text-base font-semibold text-slate-900">Risk assessment and recommendation</h3>
           {report.research_metadata && (
             <span className="text-xs text-slate-500">
-              Status: {report.research_metadata.completion_status}
+              Execution: {report.research_metadata.completion_status}
+              {` ? Research outcome: ${report.research_metadata.research_outcome || "Not assessed"}`}
               {report.research_metadata.duration_seconds !== null ? ` · ${report.research_metadata.duration_seconds}s` : ""}
               {report.research_metadata.providers_used.length > 0 ? ` · Providers: ${report.research_metadata.providers_used.join(", ")}` : ""}
               {` · Fact-check: ${!["COMPLETED", "PARTIAL"].includes(report.research_metadata.completion_status) ? "Not finalized" : report.research_metadata.fact_check_passed ? "Passed" : "Partial"}`}
@@ -126,7 +127,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
             {(Object.keys(scoreLabels) as (keyof typeof scoreLabels)[]).map((key) => (
               <div key={key} className="rounded-lg bg-slate-50 p-3">
                 <dt className="text-xs text-slate-600">{scoreLabels[key]}</dt>
-                <dd className="text-xl font-semibold tabular-nums text-slate-900">{report.scores?.[key]} <span className="text-xs font-normal text-slate-500">/ 100</span></dd>
+                <dd className="text-xl font-semibold tabular-nums text-slate-900">{report.scores?.[key] == null ? "Unassessed" : <>{report.scores[key]} <span className="text-xs font-normal text-slate-500">/ 100</span></>}</dd>
               </div>
             ))}
           </dl>
@@ -145,6 +146,10 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
           {report.financial_intelligence && (
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-sm">
               <h3 className="mb-1.5 font-semibold text-slate-900">Financial Intelligence</h3>
+              {report.financial_intelligence.provider_failure && <p className="text-sm text-amber-800">Provider unavailable: {report.financial_intelligence.provider_failure}. Disclosure availability is unknown.</p>}
+              {Object.entries(report.financial_intelligence.metrics || {}).map(([name, metric]) => (
+                <p key={name} className="text-sm text-slate-700">{name.replace(/_/g, " ")}: {metric.currency} {metric.value.toLocaleString()} ? Period ended {metric.end || "unknown"} ? Filed {metric.filed || "unknown"}</p>
+              ))}
               <p className="text-slate-700">
                 Disclosure: <span className="font-medium">{report.financial_intelligence.disclosure_status || "NOT_AVAILABLE"}</span>
                 {report.financial_intelligence.business_maturity ? ` · Maturity: ${report.financial_intelligence.business_maturity}` : ""}
@@ -185,6 +190,12 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
           <summary className="cursor-pointer font-medium text-slate-900">Score drivers</summary>
           <div className="mt-2"><Findings findings={report.score_factors} sources={sources} /></div>
         </details>
+      )}
+      {!!report.research_metadata?.provider_failures?.length && (
+        <section aria-label="Provider failures">
+          <h3 className="font-semibold text-slate-900">Provider failures</h3>
+          <ul className="list-disc pl-5 text-sm text-slate-700">{report.research_metadata.provider_failures.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+        </section>
       )}
       {report.limitations.length > 0 && (
         <section>

@@ -23,8 +23,6 @@ TModel = TypeVar("TModel", bound=BaseModel)
 VERIFIED_GROQ_CATALOGUE = {
     "openai/gpt-oss-120b",
     "openai/gpt-oss-20b",
-    "qwen/qwen3.8-27b",
-    "allam-2-7b",
 }
 
 UNIVERSAL_AGENT_SYSTEM_PROMPT = (
@@ -101,7 +99,7 @@ def _collect_cited_fields(obj: Any, *, evidence_out: list[str], urls_out: list[s
 class LLMManager:
     """
     Single shared LLM interface for all agents:
-    Primary: local Ollama -> Secondary: explicitly enabled Groq free-tier -> Final: deterministic Python.
+    Groq only, with explicit unavailability for deterministic Python analysis.
     """
 
     def __init__(self, http_client: httpx.Client | None = None) -> None:
@@ -137,40 +135,12 @@ class LLMManager:
         settings = get_settings()
         if settings.llm_provider == "disabled":
             return []
-        chain: list[tuple[str, str]] = []
-
-        ollama_ok = (
-            bool(settings.ollama_base_url.strip() and settings.ollama_model.strip())
-            and provider_manager.is_provider_allowed("ollama")[0]
-        )
-        groq_ok = (
-            settings.groq_free_tier_enabled
-            and bool(settings.groq_api_key.strip())
-            and provider_manager.is_provider_allowed("groq")[0]
-        )
-
-        if settings.llm_provider == "groq":
-            if groq_ok:
-                chain.append(("groq", settings.groq_primary_model))
-                if settings.groq_secondary_model and settings.groq_secondary_model != settings.groq_primary_model:
-                    chain.append(("groq", settings.groq_secondary_model))
-            if ollama_ok:
-                chain.append(("ollama", settings.ollama_model))
-            return chain
-
-        # VE 2.0 default ("auto" or "ollama"): local Ollama primary -> Groq free-tier secondary
-        if ollama_ok:
-            chain.append(("ollama", settings.ollama_model))
-        if settings.llm_provider != "ollama" and groq_ok:
-            chain.append(("groq", settings.groq_primary_model))
-            if settings.groq_secondary_model and settings.groq_secondary_model != settings.groq_primary_model:
-                chain.append(("groq", settings.groq_secondary_model))
-        elif settings.llm_provider == "ollama" and groq_ok:
-            # Allow explicit Groq secondary fallback even when mode is 'ollama'
-            chain.append(("groq", settings.groq_primary_model))
-            if settings.groq_secondary_model and settings.groq_secondary_model != settings.groq_primary_model:
-                chain.append(("groq", settings.groq_secondary_model))
-        return chain
+        # Legacy modes remain parseable, but cannot activate another LLM.
+        if settings.llm_provider not in ("auto", "groq"):
+            return []
+        if provider_manager.is_provider_configured("groq"):
+            return [("groq", settings.groq_primary_model)]
+        return []
 
     def verify_groq_catalogue(self) -> dict[str, Any]:
         """Verify configured Groq model IDs against Groq's /openai/v1/models endpoint."""
@@ -273,6 +243,12 @@ class LLMManager:
             output_schema=schema_hint,
         )
 
+        if db is None or job_id is None:
+            reason = "Missing db/job_id execution context; quota-controlled generation skipped"
+            return LLMCallResult(False, "disabled", "none", error=reason, fallback_reason=reason)
+        if len(base_prompt) > settings.llm_max_input_chars:
+            reason = "Input token budget exceeded; deterministic analysis retained"
+            return LLMCallResult(False, "disabled", "none", error=reason, fallback_reason=reason)
         last_error = "No provider attempted"
         for provider, model in chain:
             open_now, open_reason = provider_manager.is_circuit_open(provider)
@@ -400,7 +376,7 @@ class LLMManager:
                 json={
                     "model": model,
                     "temperature": 0.1,
-                    "max_completion_tokens": 4096,
+                    "max_completion_tokens": settings.llm_max_output_tokens,
                     "response_format": {"type": "json_object"},
                     "messages": [
                         {"role": "system", "content": system_prompt},
@@ -415,6 +391,8 @@ class LLMManager:
             return content, tokens
 
         if provider == "ollama":
+            if not provider_manager.is_provider_configured("ollama"):
+                raise ValueError("Ollama disabled; no request sent")
             base = settings.ollama_base_url.rstrip("/")
             resp = self._request(
                 "POST",

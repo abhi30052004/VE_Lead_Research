@@ -40,6 +40,7 @@ def run_a2_legal_investigator(
             summary=res.match_reasoning,
             url=res.source_url,
             source_type=f"registry_{res.registry_name}",
+            source_entity=res.legal_name, target_entity=company_name, provider=res.registry_name,
             excerpt=(
                 f"Legal name: {res.legal_name or 'N/A'} | Record ID: {res.registration_number or 'N/A'} | "
                 f"Status: {res.legal_status or 'N/A'} | Address: {res.registered_address or 'N/A'}"
@@ -122,6 +123,13 @@ def run_a2_legal_investigator(
         legal_status=res.legal_status,
         registered_address=res.registered_address,
         incorporation_date=res.incorporation_date,
+        lei=res.lei, legal_jurisdiction=res.legal_jurisdiction,
+        registration_authority=res.registration_authority,
+        registration_authority_entity_id=res.registration_authority_entity_id,
+        lei_record_status=res.lei_record_status,
+        lei_initial_registration_date=res.lei_initial_registration_date,
+        lei_last_update_date=res.lei_last_update_date,
+        lei_next_renewal_date=res.lei_next_renewal_date,
         officers=officers_out,
         candidate_matches=res.candidate_matches,
         match_confidence=res.match_confidence,

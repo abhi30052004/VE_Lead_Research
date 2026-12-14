@@ -183,13 +183,16 @@ def test_unavailable_sources_produce_partial_report_without_automatic_proceed(db
     assert report.summary_json["report"]["sources"] == []
 
 
-def test_llm_failover_chain_and_invalid_json_retry(monkeypatch):
+def test_llm_provider_failure_has_no_automatic_fallback(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "groq")
     monkeypatch.setenv("GROQ_API_KEY", "gsk_testkey1234567890")
     monkeypatch.setenv("GROQ_PRIMARY_MODEL", "openai/gpt-oss-120b")
     monkeypatch.setenv("GROQ_SECONDARY_MODEL", "openai/gpt-oss-20b")
     get_settings.cache_clear()
 
+    from app.services.providers.manager import provider_manager
+    monkeypatch.setattr(provider_manager, "reserve_quota", lambda *a, **k: object())
+    monkeypatch.setattr(provider_manager, "finalize_reservation", lambda *a, **k: None)
     mgr = LLMManager()
     calls: list[tuple[str, str]] = []
 
@@ -203,15 +206,15 @@ def test_llm_failover_chain_and_invalid_json_retry(monkeypatch):
 
     monkeypatch.setattr(mgr, "_call_provider", fake_call)
     res = mgr.generate_structured(
+        db=object(), job_id=uuid.uuid4(),
         system_prompt="Extract",
         context_payload={"company_name": "Acme", "contact_email": "secret@acme.com"},
         response_model=BusinessActivityReport,
     )
-    assert res.available is True
-    assert res.provider == "groq"
-    assert res.model == "openai/gpt-oss-20b"
-    assert res.parsed is not None and res.parsed.industry == "Software"
-    assert len(calls) == 3
+    assert res.available is False
+    assert res.provider == "disabled"
+    assert "unavailable" in res.fallback_reason
+    assert calls == [("groq", "openai/gpt-oss-120b")]
 
     monkeypatch.setenv("LLM_PROVIDER", "disabled")
     monkeypatch.setenv("GROQ_API_KEY", "")

@@ -19,24 +19,24 @@ GOLDEN_CASES = [
     ("Camden Logistics Ltd", "camdenlogistics.co.uk", "sales@camdenlogistics.co.uk", "GB", "COVERED", True, True, 800, False, False, 0, "LOW"),
     ("Cascade Robotics", "cascaderobotics.io", "eng@cascaderobotics.io", "US", "COVERED", True, True, 600, False, False, 0, "LOW"),
 
-    # 5 Newly registered domains (<180 days) -> MEDIUM or HIGH
+    # 5 Newly registered domains (<180 days) -> REVIEW; youth is not confirmed misconduct
     ("FreshLaunch Labs", "freshlaunch.ai", "founder@freshlaunch.ai", "US", "COVERED", False, True, 25, False, False, 0, "MEDIUM"),
-    ("RapidScale Studio", "rapidscale.dev", "hi@gmail.com", "US", "COVERED", False, True, 12, False, False, 0, "HIGH"),
+    ("RapidScale Studio", "rapidscale.dev", "hi@gmail.com", "US", "COVERED", False, True, 12, False, False, 0, "MEDIUM"),
     ("NewVenture UK", "newventure.co.uk", "ceo@newventure.co.uk", "GB", "COVERED", False, True, 45, False, False, 0, "MEDIUM"),
-    ("SparkNew Media", "sparknew.io", "contact@yahoo.com", "GB", "COVERED", False, True, 30, False, False, 0, "HIGH"),
+    ("SparkNew Media", "sparknew.io", "contact@yahoo.com", "GB", "COVERED", False, True, 30, False, False, 0, "MEDIUM"),
     ("ZeroDay Commerce", "zerodayshop.com", "admin@zerodayshop.com", "US", "COVERED", False, True, 7, False, False, 0, "MEDIUM"),
 
-    # 4 Parked websites -> HIGH / ESCALATE
-    ("ParkedAlpha LLC", "parkedalpha.com", "sales@gmail.com", "US", "COVERED", False, True, 200, True, False, 0, "HIGH"),
-    ("SedoHoldings Co", "sedoholdings.net", "info@sedoholdings.net", "GB", "COVERED", False, True, 400, True, True, 0, "HIGH"),
-    ("DomainFlip Inc", "domainflip.org", "hi@outlook.com", "US", "COVERED", False, True, 90, True, False, 0, "HIGH"),
-    ("ForSaleTech Ltd", "forsaletech.co.uk", "admin@forsaletech.co.uk", "GB", "COVERED", False, True, 50, True, True, 0, "HIGH"),
+    # 4 Parked websites without validated adverse findings -> REVIEW
+    ("ParkedAlpha LLC", "parkedalpha.com", "sales@gmail.com", "US", "COVERED", False, True, 200, True, False, 0, "MEDIUM"),
+    ("SedoHoldings Co", "sedoholdings.net", "info@sedoholdings.net", "GB", "COVERED", False, True, 400, True, True, 0, "MEDIUM"),
+    ("DomainFlip Inc", "domainflip.org", "hi@outlook.com", "US", "COVERED", False, True, 90, True, False, 0, "MEDIUM"),
+    ("ForSaleTech Ltd", "forsaletech.co.uk", "admin@forsaletech.co.uk", "GB", "COVERED", False, True, 50, True, True, 0, "MEDIUM"),
 
     # 4 Conflicting company details -> MEDIUM or HIGH
     ("Mismatch Name Corp", "mismatch.com", "ops@mismatch.com", "US", "COVERED", True, True, 800, False, False, 1, "MEDIUM"),
     ("CrossDomain Ltd", "crossdomain.co.uk", "ceo@unrelated-mail.com", "GB", "COVERED", True, True, 700, False, False, 0, "MEDIUM"),
     ("WrongCountry Inc", "wrongcountry.io", "info@wrongcountry.io", "US", "COVERED", True, True, 600, False, False, 1, "MEDIUM"),
-    ("DualConflict Group", "dualconflict.com", "lead@anotherdomain.org", "US", "COVERED", True, True, 40, False, True, 1, "HIGH"),
+    ("DualConflict Group", "dualconflict.com", "lead@anotherdomain.org", "US", "COVERED", True, True, 40, False, True, 1, "MEDIUM"),
 
     # 4 Unsupported registry countries (IN, SG, AE, BR) -> NOT_COVERED, NOT auto-High!
     ("Noida Tech Solutions", "noidatech.in", "contact@noidatech.in", "IN", "NOT_COVERED", False, True, 1400, False, False, 0, "LOW"),
@@ -46,7 +46,7 @@ GOLDEN_CASES = [
 
     # 3 Placeholder / template websites -> MEDIUM or HIGH
     ("LoremAgency Inc", "loremagency.com", "hi@loremagency.com", "US", "COVERED", False, True, 300, False, True, 0, "MEDIUM"),
-    ("UnderConst Co", "underconst.co.uk", "team@gmail.com", "GB", "COVERED", False, True, 100, False, True, 0, "HIGH"),
+    ("UnderConst Co", "underconst.co.uk", "team@gmail.com", "GB", "COVERED", False, True, 100, False, True, 0, "MEDIUM"),
     ("TemplateClone Ltd", "templateclone.io", "info@templateclone.io", "US", "COVERED", False, True, 400, False, True, 0, "MEDIUM"),
 
     # 2 Unreachable / limited public info -> MEDIUM (insufficient data) or HIGH

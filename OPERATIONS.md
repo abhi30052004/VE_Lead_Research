@@ -14,7 +14,7 @@
 | Job stuck in `QUEUED` | Check `outbox_events` table for `PENDING`/`FAILED`, verify Redis connectivity, and confirm Celery worker is running. |
 | Retry fails or repeats stale state | Verify `ResearchJob.execution_id` incremented on `/retry` (`thread_id = job_id:execution_id`). |
 | Paid API not being called | Check `TAVILY_MONTHLY_LIMIT` / `FIRECRAWL_MONTHLY_LIMIT`. `0` explicitly disables the provider. |
-| LLM disabled / fallback active | Inspect `/api/v1/providers` (`llm` and `policy` blocks). Primary local Ollama falls back to Groq free tier (if enabled) -> deterministic Python mode; `last_fallback_reason` explains why. |
+| LLM disabled / fallback active | Inspect `/api/v1/providers` (`llm` and `policy` blocks). Groq is the only active LLM; unavailable Groq returns limited deterministic Python analysis; `last_fallback_reason` explains why. |
 | Webhook returns `401` or `409` | For `401`, verify the `X-VE-Signature` HMAC over the timestamp, a dot and the raw request body, and check timestamp tolerance. For `409`, check for a replayed delivery or duplicate explicit idempotency key. |
 | SSRF rejection on website crawl | Target URL resolved to private/loopback/metadata IP or used a non-HTTP(S) scheme. |
 

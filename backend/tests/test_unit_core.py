@@ -158,7 +158,7 @@ def test_deterministic_scoring_and_triage_rules():
     td = evaluate_triage(sc, l, [])
     assert td.tier == "LOW"
     assert td.action == "PROCEED"
-    for risk, expected in ((34.99, "PROCEED"), (35, "REVIEW"), (64.99, "REVIEW"), (65, "ESCALATE")):
+    for risk, expected in ((34.99, "PROCEED"), (35, "REVIEW"), (64.99, "REVIEW"), (65, "REVIEW")):
         assert evaluate_triage(replace(sc, risk=risk), l, []).action == expected
 
     # Verify high opportunity NEVER lowers risk when domain is parked & new
@@ -183,8 +183,8 @@ def test_deterministic_scoring_and_triage_rules():
     )
     assert sc_risky.risk >= 65
     td_risky = evaluate_triage(sc_risky, LegalReport(country="IN", coverage_status="NOT_COVERED"), [])
-    assert td_risky.tier == "HIGH"
-    assert td_risky.action == "ESCALATE"
+    assert td_risky.tier == "MEDIUM"  # Numerical score alone cannot establish HIGH risk
+    assert td_risky.action == "REVIEW"
 
 
 def test_quota_zero_means_disabled(db_session, monkeypatch):
@@ -200,14 +200,8 @@ def test_quota_zero_means_disabled(db_session, monkeypatch):
     assert res1 is not None
     assert provider_manager.reserve_quota(db_session, "tavily") is None  # cap reached
     provider_manager.finalize_reservation(db_session, res1, provider="tavily", operation="search", job_id=None, success=False)
-    # Released on failure -> quota available again!
-    res2 = provider_manager.reserve_quota(db_session, "tavily")
-    assert res2 is not None
-    provider_manager.finalize_reservation(db_session, res2, provider="tavily", operation="search", job_id=None, success=True)
+    # Ambiguous billed requests retain a conservative quota debit.
     assert provider_manager.reserve_quota(db_session, "tavily") is None
-
-    monkeypatch.setenv("TAVILY_MONTHLY_LIMIT", "0")
-    get_settings.cache_clear()
 
 
 def test_ssrf_security_privacy_and_legal_wording():
@@ -248,6 +242,8 @@ def test_ssrf_security_privacy_and_legal_wording():
 
 
 def test_deployment_settings_cors_and_managed_redis(monkeypatch):
+    monkeypatch.delenv("CELERY_BROKER_URL", raising=False)
+    monkeypatch.delenv("CELERY_RESULT_BACKEND", raising=False)
     from app.core.config import Settings
 
     s = Settings(
@@ -371,7 +367,8 @@ def test_sec_edgar_ticker_regex_and_country_iso_normalization():
     assert _normalize_country_iso2("United Kingdom") == "GB"
 
 
-def test_www_removeprefix_and_production_security_defaults():
+def test_www_removeprefix_and_production_security_defaults(monkeypatch):
+    monkeypatch.delenv("DEMO_MODE", raising=False)
     from pydantic import ValidationError
     from app.core.config import Settings
 

@@ -27,6 +27,8 @@ from app.services.pipeline.normalization import normalize_company_name
 from app.services.providers.manager import provider_manager
 from app.services.providers.registry import _normalize_country_iso2
 from app.services.providers.search import SearchUnavailable, search_web_public
+from app.services.providers.crawl import fetch_page
+from app.services.providers.source_roles import permitted_search_hit
 
 logger = get_logger(__name__)
 
@@ -169,7 +171,7 @@ def _query_gdelt_doc(db: Session, company_name: str, timeout: int, job_id: uuid.
                     return []
                 return (r.json().get("articles") or [])[:8]
 
-        articles = provider_manager.execute_with_policy("gdelt", _do_req)
+        articles = provider_manager.execute_with_policy("gdelt", _do_req, max_retries=0)
         lat = int((time.perf_counter() - t0) * 1000)
         provider_manager.finalize_reservation(db, res, provider="gdelt", operation="news", job_id=job_id, success=True, latency_ms=lat)
         provider_manager.put_cached(
@@ -253,6 +255,8 @@ def run_a8_regulatory_investigator(
         seen_urls.add(url)
         auth = _source_authority(domain_src)
         cat = _classify_item(title, "", auth)
+        if cat in ("FINAL_DECISION", "INVESTIGATION"):
+            cat = "ALLEGATION"
         ev = create_evidence(
             db,
             company_id=company_id,
@@ -295,6 +299,8 @@ def run_a8_regulatory_investigator(
         try:
             hits = search_web_public(db, reg_query, job_id=job_id, max_results=6)
             for hit in hits:
+                if not permitted_search_hit(hit.url, hit.provider):
+                    continue
                 if hit.url in seen_urls:
                     continue
                 if not _matches_company_strictly(
@@ -309,7 +315,20 @@ def run_a8_regulatory_investigator(
                 seen_urls.add(hit.url)
                 host = (urlparse(hit.url).hostname or "").lower().removeprefix("www.")
                 auth = _source_authority(host)
+                official_verified = False
+                if auth == "OFFICIAL_REGULATOR":
+                    try:
+                        page = fetch_page(db, hit.url, job_id=job_id)
+                        if page and page.status_code == 200 and page.page_status != "BLOCKED" and _matches_company_strictly(
+                            company_name=company_name, country=country, official_domain=website_report.domain,
+                            title=page.title, text=page.text, url=page.final_url):
+                            hit.snippet = page.text[:1200]
+                            official_verified = _source_authority(urlparse(page.final_url).hostname or "") == "OFFICIAL_REGULATOR"
+                    except Exception:
+                        pass
                 cat = _classify_item(hit.title, hit.snippet, auth)
+                if cat == "FINAL_DECISION" and not official_verified:
+                    cat = "ALLEGATION"
                 pub_dt = _parse_datetime(hit.published_at)
                 is_stale = bool(pub_dt and (now - pub_dt).days > settings.news_stale_days)
                 safe_excerpt = enforce_legal_safe_language(hit.snippet[:400])
@@ -323,7 +342,7 @@ def run_a8_regulatory_investigator(
                     url=hit.url,
                     source_type="regulatory_official" if auth in ("OFFICIAL_REGULATOR", "GOVERNMENT_PUBLICATION") else f"news_search_{hit.provider}",
                     excerpt=safe_excerpt,
-                    verification_status="VERIFIED" if auth == "OFFICIAL_REGULATOR" and cat == "FINAL_DECISION" else "PARTIALLY_VERIFIED",
+                    verification_status="VERIFIED" if official_verified and cat == "FINAL_DECISION" else "PARTIALLY_VERIFIED",
                     confidence=0.88 if auth == "OFFICIAL_REGULATOR" else 0.6,
                     related_score_factor="regulatory_and_news",
                     is_primary_source=(auth in ("OFFICIAL_REGULATOR", "GOVERNMENT_PUBLICATION")),
@@ -409,6 +428,7 @@ def run_a8_regulatory_investigator(
                 "available_evidence_ids": sorted(valid_ids),
             },
             response_model=RegulatoryNewsReport,
+        db=db, job_id=job_id, valid_evidence_ids=set(valid_ids),
         )
         if llm_res.available and isinstance(llm_res.parsed, RegulatoryNewsReport):
             parsed = llm_res.parsed

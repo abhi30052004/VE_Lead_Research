@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -23,6 +24,8 @@ from app.services.agents.base import create_evidence
 from app.services.pipeline.cross_verifier import ConflictDraft
 from app.services.pipeline.curator import CollectedEvidenceBundle
 from app.services.providers.search import search_web_public
+from app.services.providers.manager import provider_manager
+from app.services.agents.a4_business import run_a4_business_investigator
 
 MAX_RE_RESEARCH_ROUNDS = 2
 
@@ -30,6 +33,7 @@ MAX_RE_RESEARCH_ROUNDS = 2
 @dataclass
 class QualityGateResult:
     sufficient: bool
+    requirements: dict[str, str] = field(default_factory=dict)
     reasons: list[str] = field(default_factory=list)
     missing_categories: list[str] = field(default_factory=list)
     missing_critical_claims: list[str] = field(default_factory=list)
@@ -79,15 +83,18 @@ def evaluate_research_quality_gate(
     # 2. Required research categories
     if not website_report.reachable:
         missing_categories.append("website")
-        stages_to_retry.append("a1_website")
+        if website_report.http_status not in (401, 403, 429) and website_report.access_status not in ("BLOCKED", "RESTRICTED"):
+            stages_to_retry.append("a1_website")
     if legal_report.coverage_status == "COVERED" and legal_report.lookup_outcome == "REGISTRY_UNAVAILABLE":
         missing_categories.append("legal")
-        stages_to_retry.append("a2_legal")
+        if not any(code in " ".join(legal_report.limitations) for code in ("403", "401", "PermissionError")):
+            stages_to_retry.append("a2_legal")
     if not reputation_report.search_available or (not reputation_report.profiles and not reputation_report.mentions):
         missing_categories.append("reputation")
         stages_to_retry.append("a3_reputation")
     if business_report.industry == "Unknown" and not business_report.services_and_products:
         missing_categories.append("business")
+        stages_to_retry.append("a4_business")
 
     # 3. Missing critical claims
     if claim_summary is not None:
@@ -115,7 +122,7 @@ def evaluate_research_quality_gate(
     if missing_critical_claims:
         reasons.append(f"Unverified critical claims: {', '.join(sorted(set(missing_critical_claims)))}.")
 
-    sufficient = not missing_categories and not missing_critical_claims and not (
+    sufficient = not reasons and not missing_categories and not missing_critical_claims and not (
         bundle is not None and bundle.independent_group_count == 0
     )
 
@@ -128,8 +135,17 @@ def evaluate_research_quality_gate(
         and bool(stages_to_retry or queries)
     )
 
+    requirements = {
+        "website_domain": "SUPPORTED" if website_report.reachable and website_report.dns_resolved else "INCOMPLETE",
+        "legal_registration": "SUPPORTED" if legal_report.match_found else "INCOMPLETE",
+        "online_reputation": "SUPPORTED" if reputation_report.profiles or reputation_report.mentions else "INCOMPLETE",
+        "business_activity": "SUPPORTED" if business_report.services_and_products else "INCOMPLETE",
+        "warning_signs": "ASSESSABLE" if website_report.evidence_ids or legal_report.evidence_ids else "UNASSESSED",
+        "ve_opportunities": "ASSESSABLE" if business_report.evidence_ids and business_report.services_and_products else "UNASSESSED",
+    }
     return QualityGateResult(
         sufficient=sufficient,
+        requirements=requirements,
         reasons=reasons,
         missing_categories=missing_categories,
         missing_critical_claims=sorted(set(missing_critical_claims)),
@@ -154,12 +170,17 @@ def run_targeted_re_research(
     tried_queries: set[str],
     depth: str,
     re_research_round: int,
+    remaining_seconds: float = 30,
+    pages: list | None = None,
 ) -> dict[str, Any]:
     """
     Execute bounded targeted re-research for only the failed/missing stages,
     reusing existing valid evidence and reformulating unsuccessful queries.
     """
     settings = get_settings()
+    if re_research_round >= MAX_RE_RESEARCH_ROUNDS or remaining_seconds <= 0:
+        return {"re_research_round": re_research_round, "targeted_queries_tried": []}
+    deadline = time.monotonic() + remaining_seconds
     updates: dict[str, Any] = {
         "re_research_round": re_research_round + 1,
         "targeted_queries_tried": [],
@@ -167,7 +188,7 @@ def run_targeted_re_research(
     max_pages = min(4, settings.max_pages_per_job)
 
     # Retry A1 only if website was unreachable and we have a candidate URL or search fallback
-    if "a1_website" in quality_gate.stages_to_retry and not website_report.reachable:
+    if time.monotonic() < deadline and "a1_website" in quality_gate.stages_to_retry and not website_report.reachable:
         w_rep, pages = run_a1_website_investigator(
             db,
             company_id=company_id,
@@ -183,7 +204,7 @@ def run_targeted_re_research(
         website_report = w_rep
 
     # Retry A2 only if registry was unavailable
-    if "a2_legal" in quality_gate.stages_to_retry:
+    if time.monotonic() < deadline and "a2_legal" in quality_gate.stages_to_retry:
         l_rep = run_a2_legal_investigator(
             db,
             company_id=company_id,
@@ -195,7 +216,7 @@ def run_targeted_re_research(
         updates["legal_report"] = l_rep.model_dump()
 
     # Retry A3 / alternative search queries
-    if "a3_reputation" in quality_gate.stages_to_retry:
+    if time.monotonic() < deadline and "a3_reputation" in quality_gate.stages_to_retry and any(provider_manager.is_provider_configured(p) for p in ("tavily", "duckduckgo")):
         r_rep, hits = run_a3_reputation_investigator(
             db,
             company_id=company_id,
@@ -208,9 +229,18 @@ def run_targeted_re_research(
         if hits:
             updates["reputation_hits"] = hits
 
+    if time.monotonic() < deadline and "a4_business" in quality_gate.stages_to_retry:
+        report, _, _, _ = run_a4_business_investigator(db, company_id=company_id, job_id=job_id,
+            company_name=company_name, country=country, stated_industry=None, website_report=website_report,
+            pages=updates.get("pages", pages or []), curated_sources=[],
+            valid_evidence_ids=set(website_report.evidence_ids), legal_report=legal_report, reputation_report=reputation_report)
+        updates["business_report"] = report.model_dump()
+
     # Reformulated follow-up queries (skipping already-tried queries)
     new_queries: list[str] = []
     for q in quality_gate.reformulated_queries:
+        if time.monotonic() >= deadline:
+            break
         if q in tried_queries or q in new_queries:
             continue
         new_queries.append(q)

@@ -365,28 +365,14 @@ def compute_deterministic_scores(
         )
 
     # --- 3. Risk (0-100) — Independent of Opportunity; missing/unavailable data NEVER inflates risk ---
-    risk_score = 10.0  # baseline residual uncertainty
+    risk_score = 0.0  # Missing information is coverage, not adverse evidence.
     is_access_restricted = (
         website_report.http_status in (401, 403, 429)
         or website_report.access_status in ("RESTRICTED", "BLOCKED", "RATE_LIMITED", "TIMEOUT")
         or website_report.failure_classification in ("ACCESS_RESTRICTED", "TECHNICAL_ERROR", "TRANSIENT_FAILURE")
     )
     if not website_report.reachable:
-        if is_access_restricted:
-            missing_info.append("Public website access was restricted by site/provider (technical uncertainty, not risk penalty).")
-        else:
-            risk_score += 25.0
-            factors.append(
-                ScoreFactorDraft(
-                    score_name="risk",
-                    factor="Website unreachable",
-                    weight=0.25,
-                    contribution=25.0,
-                    reasoning="Supplied/discovered website could not be reached.",
-                    evidence_ids=website_report.evidence_ids[:1],
-                    confidence=0.85,
-                )
-            )
+        missing_info.append("Website availability could not be established; no adverse risk penalty.")
 
     if website_report.is_parked:
         risk_score += 35.0
@@ -443,25 +429,6 @@ def compute_deterministic_scores(
             )
         )
 
-    if (
-        legal_report.coverage_status == "COVERED"
-        and legal_report.lookup_outcome != "REGISTRY_UNAVAILABLE"
-        and not legal_report.match_found
-        and (email_check["is_free_mail"] or (website_report.domain_age_days is not None and website_report.domain_age_days < settings.domain_new_age_days))
-    ):
-        risk_score += 5.0
-        factors.append(
-            ScoreFactorDraft(
-                score_name="risk",
-                factor="Uncorroborated covered-registry lookup with secondary indicator",
-                weight=0.05,
-                contribution=5.0,
-                reasoning="Covered registry returned no match alongside free-mail or new-domain indicator.",
-                evidence_ids=legal_report.evidence_ids[:1],
-                confidence=0.65,
-            )
-        )
-
     if email_check["is_free_mail"]:
         risk_score += 15.0
         factors.append(
@@ -489,19 +456,8 @@ def compute_deterministic_scores(
             )
         )
 
-    if "missing_public_contact_details" in website_report.authenticity_flags and website_report.reachable:
-        risk_score += 10.0
-        factors.append(
-            ScoreFactorDraft(
-                score_name="risk",
-                factor="Missing public contact details",
-                weight=0.10,
-                contribution=10.0,
-                reasoning="No public email or phone number detected on crawled pages.",
-                evidence_ids=website_report.evidence_ids[:1],
-                confidence=0.7,
-            )
-        )
+    if "missing_public_contact_details" in website_report.authenticity_flags:
+        missing_info.append("Public contact details not found on the pages examined.")
 
     seen_conflict_fields: set[str] = set()
     for c in conflicts:

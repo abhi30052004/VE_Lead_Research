@@ -239,6 +239,9 @@ export interface ReportFinding {
 }
 
 export interface ReportSource {
+  excerpt?: string;
+  source_role?: string;
+  provider?: string;
   reference: string;
   title: string;
   url: string;
@@ -257,12 +260,14 @@ export interface CompanyReportData {
   executive_summary: ReportFinding[];
   sections: { key: string; title: string; findings: ReportFinding[] }[];
   verification: ReportFinding[];
-  scores: Pick<ScorecardData, "identity_confidence" | "credibility" | "risk" | "opportunity" | "research_coverage"> | null;
+  scores: { identity_confidence: number; credibility: number; risk: number | null; opportunity: number | null; research_coverage: number } | null;
   score_factors: ReportFinding[];
   triage: Omit<TriageData, "updated_at" | "decided_by"> | null;
   important_sources: string[];
   sources: ReportSource[];
   financial_intelligence?: {
+    metrics?: Record<string, {value: number; currency: string; end?: string; filed?: string}>;
+    provider_failure?: string | null;
     disclosure_status?: string;
     revenue_display?: string | null;
     reporting_period?: string | null;
@@ -281,6 +286,8 @@ export interface CompanyReportData {
     research_date: string;
     duration_seconds: number | null;
     completion_status: string;
+    research_outcome?: string;
+    provider_failures?: string[];
     providers_used: string[];
     fact_check_passed: boolean;
     fact_check_issues: string[];

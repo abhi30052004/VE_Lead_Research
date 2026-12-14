@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import uuid
 from datetime import datetime, timezone
+from urllib.parse import urlparse
+from app.services.providers.source_roles import classify_source
 
 from sqlalchemy.orm import Session
 
@@ -27,8 +29,14 @@ def create_evidence(
     related_score_factor: str | None = None,
     is_primary_source: bool = False,
     published_at: datetime | None = None,
+    source_entity: str | None = None,
+    target_entity: str | None = None,
+    provider: str | None = None,
+    entity_matches: bool = True,
 ) -> Evidence:
     """Persist an immutable, job-versioned Evidence record."""
+    if not entity_matches:
+        raise ValueError("Evidence belongs to an unrelated legal entity")
     safe_summary = enforce_legal_safe_language(sanitize_untrusted_text(summary, max_len=1500))
     safe_excerpt = sanitize_untrusted_text(excerpt, max_len=1200)
     content_hash = hashlib.sha256(f"{url}|{title}|{safe_excerpt}".encode("utf-8")).hexdigest()
@@ -41,6 +49,12 @@ def create_evidence(
         summary=safe_summary,
         url=url[:1024],
         source_type=source_type[:64],
+        source_role=classify_source(url, source_type),
+        target_entity=(target_entity or str(company_id))[:255],
+        source_entity=(source_entity or "UNKNOWN")[:255],
+        provider=(provider or next((name for name in ("tavily", "wikidata", "wikipedia", "gleif", "companies_house", "sec_edgar", "gdelt", "duckduckgo", "rdap") if name in source_type), "public_http"))[:64],
+        routing_version=2,
+        eligible_for_research=True,
         published_at=published_at,
         retrieved_at=datetime.now(timezone.utc),
         excerpt=safe_excerpt,

@@ -71,6 +71,8 @@ class ProviderSpec:
 
 
 PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
+    "wikidata": ProviderSpec("wikidata", "registry", "free_public", True, "https://www.wikidata.org/w/api.php", 8, "Supporting company discovery; not legal verification"),
+    "wikipedia": ProviderSpec("wikipedia", "registry", "free_public", True, "https://en.wikipedia.org/w/api.php", 4, "Supporting business descriptions and references"),
     "ollama": ProviderSpec(
         provider="ollama",
         capability="llm",
@@ -87,7 +89,7 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
         free_verified=True,
         docs_url="https://console.groq.com/docs/rate-limits",
         default_per_job_limit=12,
-        description="Groq free-tier secondary LLM fallback.",
+        description="Groq single configured model; no LLM fallback.",
     ),
     "tavily": ProviderSpec(
         provider="tavily",
@@ -359,15 +361,18 @@ class ProviderManager:
         """Return whether required credentials or endpoint configuration are present."""
         settings = get_settings()
         if provider == "ollama":
-            return bool(settings.ollama_base_url.strip() and settings.ollama_model.strip())
+            return False  # Retained implementation is inactive under Groq-only policy
         if provider == "groq":
-            return bool(settings.groq_free_tier_enabled and settings.groq_api_key.strip())
+            return bool(settings.groq_free_tier_enabled and settings.groq_free_allowance_confirmed and settings.groq_api_key.strip())
+        if provider == "sec_edgar":
+            from app.services.providers.sec import authorized_user_agent
+            return authorized_user_agent(settings.sec_edgar_user_agent)
         if provider == "tavily":
             return bool(settings.tavily_api_key.strip())
         if provider == "firecrawl":
             return bool(settings.firecrawl_api_key.strip())
         if provider == "searxng":
-            return bool(settings.searxng_base_url.strip())
+            return False  # Removed from runtime provider chain
         if provider == "duckduckgo":
             return bool(settings.enable_duckduckgo_fallback)
         if provider == "crawl4ai":
@@ -581,7 +586,7 @@ class ProviderManager:
                 ProviderUsageLog.provider == provider,
                 ProviderUsageLog.month_key == mk,
                 ProviderUsageLog.cached.is_(False),
-                ProviderUsageLog.success.is_(True),
+                # Units include conservatively charged ambiguous requests.
             )
         )
         reserved = db.scalar(
@@ -600,7 +605,7 @@ class ProviderManager:
                 ProviderUsageLog.provider == provider,
                 ProviderUsageLog.created_at >= day_start,
                 ProviderUsageLog.cached.is_(False),
-                ProviderUsageLog.success.is_(True),
+                # Units include conservatively charged ambiguous requests.
             )
         )
         reserved = db.scalar(
@@ -620,7 +625,7 @@ class ProviderManager:
                 ProviderUsageLog.provider == provider,
                 ProviderUsageLog.job_id == job_id,
                 ProviderUsageLog.cached.is_(False),
-                ProviderUsageLog.success.is_(True),
+                # Units include conservatively charged ambiguous requests.
             )
         )
         reserved = db.scalar(
@@ -743,7 +748,7 @@ class ProviderManager:
         mk = reservation.month_key if reservation is not None else current_month_key()
         actual_units = 0
         if reservation is not None:
-            if success and not cached:
+            if not cached and (success or provider in ("tavily", "groq")):
                 actual_units = max(1, units_used if units_used is not None else reservation.reserved_units)
                 reservation.status = "CONSUMED"
                 reservation.consumed_units = actual_units
@@ -758,7 +763,7 @@ class ProviderManager:
             operation=operation,
             job_id=job_id,
             month_key=mk,
-            units=actual_units if (success and not cached) else 0,
+            units=actual_units if not cached else 0,
             success=success,
             latency_ms=latency_ms,
             cached=cached,
@@ -894,7 +899,7 @@ class ProviderManager:
             elif not has_creds:
                 status = "DISABLED"
                 if prov == "groq":
-                    detail = "Groq free-tier disabled or GROQ_API_KEY missing"
+                    detail = "Groq disabled, free allowance unconfirmed, or GROQ_API_KEY missing"
                 elif prov in ("crawl4ai", "playwright", "wayback", "commoncrawl", "duckduckgo"):
                     detail = f"Optional provider '{prov}' disabled by configuration flag"
                 else:
@@ -971,6 +976,8 @@ class ProviderManager:
         return self.get_all_providers_status(db, force_probe=True)
 
     def _live_probe(self, provider: str, settings: Any) -> tuple[str, str]:
+        if provider in ("ollama", "searxng"):
+            return "DISABLED", "Provider inactive under Groq-only/public-source policy"
         try:
             with httpx.Client(timeout=5.0, trust_env=False) as client:
                 if provider == "ollama" and settings.ollama_base_url.strip():

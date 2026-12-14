@@ -16,7 +16,7 @@ def test_docker_compose_has_no_postgres_and_enforces_isolation_and_healthchecks(
     compose_text = (root / "docker-compose.yml").read_text(encoding="utf-8")
     assert "postgres:" not in compose_text.lower()
     assert "postgresql" not in compose_text.lower()
-    for required in ("redis:", "api:", "worker:", "frontend:", "ollama:", "searxng:", "healthcheck:", "restart: unless-stopped", "backend_net:", "frontend_net:", "-c 2"):
+    for required in ("redis:", "api:", "worker:", "frontend:", "healthcheck:", "restart: unless-stopped", "backend_net:", "frontend_net:", "-c 2"):
         assert required in compose_text
 
 

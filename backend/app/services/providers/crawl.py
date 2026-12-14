@@ -39,7 +39,7 @@ _SOCIAL_PATTERNS = {
     "x": re.compile(r"https?://(?:www\.)?(?:twitter\.com|x\.com)/(?!intent/|share\b|home\b|search\b)[A-Za-z0-9_]+", re.IGNORECASE),
 }
 
-_IMPORTANT_PAGE_KEYWORDS = ("about", "service", "product", "solution", "contact", "team", "career", "portfolio", "client", "work")
+_IMPORTANT_PAGE_KEYWORDS = ("about", "service", "product", "solution", "contact", "team", "career", "portfolio", "client", "work", "leadership", "case-stud", "investor", "procurement", "supplier")
 _SECTION_TAGS = {
     "about": ("about", "company", "who-we-are", "story"),
     "services": ("service", "solution", "product", "capabilit", "offering"),
@@ -562,17 +562,15 @@ def extract_page_signals(url: str, final_url: str, status_code: int, html: str, 
     json_ld_org = _extract_json_ld_org(soup)
     published_at = _extract_published_at(soup, json_ld_org)
 
-    try:
-        extracted = trafilatura.extract(html or "", include_comments=False, include_tables=True) or ""
-    except Exception:
-        extracted = ""
-    if not extracted:
-        # Remove raw script/style nodes before BeautifulSoup text fallback
-        for tag in soup.select("script, style, noscript"):
-            tag.decompose()
-        extracted = soup.get_text(" ", strip=True)
-        # Re-parse clean DOM for scripts/noscript inspection
-        soup = BeautifulSoup(html or "", "html.parser")
+    text_soup = BeautifulSoup(html or "", "html.parser")
+    for tag in text_soup.select("script, style, noscript"):
+        tag.decompose()
+    extracted = text_soup.get_text(" ", strip=True)
+    if len(extracted.strip()) < 150:
+        try:
+            extracted = trafilatura.extract(html or "", include_comments=False, include_tables=True) or extracted
+        except Exception:
+            pass
     clean_text = sanitize_untrusted_text(extracted, max_len=12000)
 
     noscript_text = " ".join(el.get_text(" ", strip=True) for el in soup.select("noscript"))
@@ -695,7 +693,7 @@ def crawl_company_site(
 
     parsed_root = urlparse(root_page.final_url or root_url)
     base = f"{parsed_root.scheme}://{parsed_root.netloc}"
-    candidate_paths = ["/about", "/about-us", "/services", "/contact", "/contact-us", "/team", "/careers", "/portfolio"]
+    candidate_paths = ["/about", "/about-us", "/services", "/contact", "/contact-us", "/team", "/careers", "/portfolio", "/products", "/leadership", "/case-studies", "/investors", "/procurement"]
 
     targets: list[str] = []
     for path in (*root_page.relevant_links, *candidate_paths):

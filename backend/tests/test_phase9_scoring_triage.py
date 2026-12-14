@@ -70,7 +70,7 @@ def test_missing_information_reduces_coverage_without_inflating_risk() -> None:
         conflicts=[],
         total_evidence_count=0,
     )
-    assert sc.risk == 10.0  # Baseline only; unavailable providers/403 do NOT inflate risk
+    assert sc.risk == 0.0  # Missing coverage is not adverse company evidence
     assert sc.research_coverage == 0.0
     assert sc.missing_information
     triage = evaluate_triage(sc, l_unavail, [])

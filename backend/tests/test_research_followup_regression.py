@@ -26,6 +26,7 @@ def test_followup_uses_real_agent_signatures_and_return_shapes(monkeypatch):
     for name, replacement in [("run_a1_website_investigator", a1), ("run_a2_legal_investigator", a2), ("run_a3_reputation_investigator", a3), ("search_web_public", search), ("create_evidence", evidence)]:
         monkeypatch.setattr(gate, name, replacement)
     job_id = uuid.uuid4()
+    monkeypatch.setattr(gate.provider_manager, "is_provider_configured", lambda p: True)
     updates = gate.run_targeted_re_research(
         db, company_id=uuid.uuid4(), job_id=job_id, company_name="Microsoft", country="US",
         supplied_website=None, website_report=WebsiteReport(reachable=False),

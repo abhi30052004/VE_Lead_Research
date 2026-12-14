@@ -80,23 +80,6 @@ services:
     networks:
       - frontend_net
 
-  ollama:
-    image: ollama/ollama:latest
-    profiles: ["ollama"]
-    restart: unless-stopped
-    ports:
-      - "11434:11434"
-    networks:
-      - backend_net
-
-  searxng:
-    image: searxng/searxng:latest
-    profiles: ["searxng"]
-    restart: unless-stopped
-    ports:
-      - "8080:8080"
-    networks:
-      - backend_net
 
 networks:
   backend_net:

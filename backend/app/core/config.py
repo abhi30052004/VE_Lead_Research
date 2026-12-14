@@ -65,18 +65,22 @@ class Settings(BaseSettings):
     rate_limit_webhook_per_min: int = 60
     rate_limit_mcp_per_min: int = 60
 
-    # --- LLM Manager (Ollama Primary -> Groq Free Tier Secondary -> Deterministic Final) ---
-    llm_provider: Literal["auto", "ollama", "groq", "disabled"] = "auto"
+    # --- Groq only; deterministic analysis when unavailable ---
+    llm_provider: Literal["auto", "ollama", "groq", "disabled"] = "groq"
     groq_api_key: str = ""
     groq_free_tier_enabled: bool = True
+    groq_free_allowance_confirmed: bool = False
     groq_primary_model: str = "openai/gpt-oss-120b"
-    groq_secondary_model: str = "openai/gpt-oss-20b"
+    groq_secondary_model: str = ""  # Legacy setting; never used for fallback
     groq_daily_limit: int = Field(default=200, ge=-1)
     groq_monthly_limit: int = Field(default=3000, ge=-1)
     groq_rpm_limit: int = Field(default=20, ge=1)
-    ollama_base_url: str = "http://localhost:11434"
-    ollama_model: str = "llama3.2:3b"
+    enable_ollama: bool = False
+    ollama_base_url: str = ""
+    ollama_model: str = ""
     ollama_rpm_limit: int = Field(default=60, ge=1)
+    llm_max_input_chars: int = Field(default=24000, ge=1000, le=100000)
+    llm_max_output_tokens: int = Field(default=2048, ge=128, le=8192)
     llm_timeout_seconds: int = 30
     llm_max_retries: int = Field(default=1, ge=0, le=3)
 
@@ -93,7 +97,7 @@ class Settings(BaseSettings):
     tavily_monthly_limit: int = 0
     tavily_daily_limit: int = Field(default=50, ge=-1)
     searxng_base_url: str = ""
-    enable_duckduckgo_fallback: bool = True
+    enable_duckduckgo_fallback: bool = False
 
     firecrawl_api_key: str = ""
     firecrawl_monthly_limit: int = 0
@@ -101,6 +105,7 @@ class Settings(BaseSettings):
 
     enable_crawl4ai: bool = False
     enable_playwright: bool = False
+    enable_google_public_dns: bool = False
     enable_historical_checks: bool = False
     crawler_max_response_bytes: int = Field(default=2_000_000, ge=65536, le=10_000_000)
     crawler_max_redirects: int = Field(default=4, ge=0, le=8)
@@ -108,7 +113,7 @@ class Settings(BaseSettings):
     rdap_bootstrap_url: str = "https://data.iana.org/rdap/dns.json"
 
     companies_house_api_key: str = ""
-    sec_edgar_user_agent: str = "VirtualEmployeeLeadResearch research@example.com"
+    sec_edgar_user_agent: str = ""
     abr_guid: str = ""
     data_gov_in_api_key: str = ""
     enable_ca_orgbook: bool = True

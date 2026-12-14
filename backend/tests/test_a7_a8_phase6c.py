@@ -85,6 +85,9 @@ def test_a7_sec_edgar_companyfacts_extraction_and_llm_numeric_lock(monkeypatch: 
     monkeypatch.setattr(provider_manager, "finalize_reservation", lambda *_a, **_kw: None)
     monkeypatch.setattr("app.services.agents.a7_financial.search_web_public", lambda *_a, **_kw: [])
 
+    monkeypatch.setenv("SEC_EDGAR_USER_AGENT", "Test Research contact@unit-test.invalid")
+    get_settings.cache_clear()
+    monkeypatch.setattr(provider_manager, "reserve_quota", lambda *a, **k: object())
     orig_client = httpx.Client
 
     def _sec_facts_transport(request: httpx.Request) -> httpx.Response:
@@ -93,12 +96,13 @@ def test_a7_sec_edgar_companyfacts_extraction_and_llm_numeric_lock(monkeypatch: 
                 200,
                 json={
                     "entityName": "Northbridge Public Corp",
+                    "cik": 1234567,
                     "facts": {
                         "us-gaap": {
                             "Revenues": {
                                 "units": {
                                     "USD": [
-                                        {"val": 125000000, "fy": 2024, "fp": "FY", "form": "10-K", "end": "2024-12-31"}
+                                        {"val": 125000000, "start": "2024-01-01", "fy": 2024, "fp": "FY", "form": "10-K", "end": "2024-12-31"}
                                     ]
                                 }
                             }
@@ -160,7 +164,7 @@ def test_a7_sec_edgar_companyfacts_extraction_and_llm_numeric_lock(monkeypatch: 
     assert rep.reported_revenue == 125000000.0
     assert rep.currency == "USD"
     assert rep.reported_employee_count == 420
-    assert "FY2024" in (rep.reporting_period or "")
+    assert rep.reporting_period == "2024-12-31"
     assert rep.business_maturity == "Public / SEC-Reporting"
     assert rep.evidence_ids
 
@@ -214,7 +218,7 @@ def test_a8_gdelt_stale_news_same_name_filter_and_regulatory_classification(monk
                 title="Silverline Cloud customer lawsuit complaint in London",
                 url="https://blog.example/silverline-complaint",
                 snippet="Blog post describes an unverified customer complaint against Silverline Cloud (silverline.example).",
-                provider="searxng",
+                provider="tavily",
                 published_at="2026-11-01",
             ),
             # Resolved matter -> RESOLVED_MATTER
@@ -222,7 +226,7 @@ def test_a8_gdelt_stale_news_same_name_filter_and_regulatory_classification(monk
                 title="Silverline Cloud settled prior commercial dispute",
                 url="https://news.example/silverline-settled",
                 snippet="Silverline Cloud (silverline.example) resolved and settled the 2024 dispute.",
-                provider="searxng",
+                provider="tavily",
                 published_at="2026-10-15",
             ),
             # Official FCA warning notice -> FINAL_DECISION with OFFICIAL_REGULATOR authority
@@ -236,6 +240,8 @@ def test_a8_gdelt_stale_news_same_name_filter_and_regulatory_classification(monk
         ]
 
     monkeypatch.setattr("app.services.agents.a8_regulatory.search_web_public", _mock_reg_search)
+    monkeypatch.setattr("app.services.agents.a8_regulatory.fetch_page", lambda *a, **k: SimpleNamespace(
+        status_code=200, page_status="ACCESSIBLE", title="FCA warning Silverline Cloud", text="FCA warning list: Silverline Cloud is an unauthorised firm in the UK.", final_url="https://www.fca.org.uk/news/warnings/silverline-cloud"))
     rep, prov, _m, _t = run_a8_regulatory_investigator(
         stub,
         company_id=uuid.uuid4(),

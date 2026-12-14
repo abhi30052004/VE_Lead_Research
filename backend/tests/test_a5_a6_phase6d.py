@@ -388,8 +388,8 @@ def test_high_opportunity_cannot_reduce_risk_or_override_identity_uncertainty() 
     assert sc_high_opp.opportunity > sc_no_opp.opportunity
     assert sc_high_opp.risk == sc_no_opp.risk
     triage_high_risk = evaluate_triage(sc_high_opp, l_risk, [])
-    assert triage_high_risk.tier == "HIGH"
-    assert triage_high_risk.action == "ESCALATE"
+    assert triage_high_risk.tier == "MEDIUM"  # No validated adverse flags supplied
+    assert triage_high_risk.action == "REVIEW"
 
     # 2. Identity uncertainty (low identity confidence / low coverage) with high opportunity
     w_uncertain = WebsiteReport(domain="uncertain.example", reachable=False, http_status=403, evidence_ids=[ev_id])

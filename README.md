@@ -55,9 +55,9 @@ Or bootstrap a local admin PAT directly by setting `BOOTSTRAP_ADMIN_TOKEN=<your-
 
 | Capability | Primary | Free Fallback |
 |---|---|---|
-| Search | Tavily (when key set & `TAVILY_MONTHLY_LIMIT != 0`) | SearXNG (`SEARXNG_BASE_URL`) -> DuckDuckGo HTML |
+| Search | Tavily (when key set & `TAVILY_MONTHLY_LIMIT != 0`) | DuckDuckGo HTML (explicit opt-in; disabled by default) |
 | Crawling | Firecrawl (when key set & `FIRECRAWL_MONTHLY_LIMIT != 0`) | `httpx` + `trafilatura` + `robots.txt` + SSRF guard |
-| LLM | Groq (`openai/gpt-oss-120b` -> `openai/gpt-oss-20b`) | Local Ollama -> `disabled` deterministic mode |
+| LLM | Groq (configured `GROQ_PRIMARY_MODEL` only) | Limited deterministic analysis; no LLM fallback |
 | Legal Registry | Companies House (GB), SEC EDGAR (US), GLEIF (Global) | Explicit `NOT_COVERED` status + public search |
 | Domain | RDAP + DNS + TLS inspection | Cached `SourceFetch` records |
 

@@ -434,7 +434,7 @@ def collect_and_curate_job_evidence(
     - Flag stale publication dates
     """
     sorted_rows = sorted(
-        evidence_rows,
+        [ev for ev in evidence_rows if getattr(ev, "eligible_for_research", True) is not False],
         key=lambda ev: (
             bool(getattr(ev, "is_primary_source", False)),
             rank_source_authority(
