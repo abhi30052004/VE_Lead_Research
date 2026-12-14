@@ -59,7 +59,7 @@ def test_phase8_graph_topology_fan_out_fan_in_and_conditional_edges() -> None:
 
     edges = {(e.source, e.target) for e in graph_repr.edges}
     assert ("__start__", "privacy_filter") in edges
-    assert ("__start__", "entity_resolution") in edges
+    assert ("privacy_filter", "entity_resolution") in edges  # privacy before external discovery (AutoRepair Fix 5)
     assert ("a1_website", "a2_legal") in edges
     assert ("a1_website", "a3_reputation") in edges
     assert ("a2_legal", "collector") in edges

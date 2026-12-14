@@ -142,6 +142,7 @@ def run_a7_financial_investigator(
     reputation_report: ReputationReport,
     business_report: BusinessActivityReport,
     budget: SharedResearchBudget | None = None,
+    canonical_entity: dict[str, Any] | None = None,
 ) -> tuple[FinancialReport, str, str, int]:
     """
     A7 Financial Intelligence Agent:
@@ -166,6 +167,15 @@ def run_a7_financial_investigator(
     is_public_reporting = False
     metrics: dict[str, Any] = {}
     provider_failure: str | None = None
+
+    # A RESOLVED canonical entity carrying an SEC CIK skips name-based issuer discovery. The CIK is still
+    # checked against the SEC CompanyFacts entity name below before any figure is used.
+    canonical_cik = (canonical_entity or {}).get("sec_cik")
+    if canonical_cik and legal_report.registry_used != "sec_edgar":
+        legal_report = legal_report.model_copy(update={
+            "registry_used": "sec_edgar", "match_found": True, "registration_number": str(canonical_cik),
+            "legal_name": (canonical_entity or {}).get("legal_name") or (canonical_entity or {}).get("display_name") or company_name,
+        })
 
     # Name-only/global leads may have a GLEIF identity and still be SEC issuers.
     if legal_report.registry_used != "sec_edgar" and country.strip().upper() in ("US", "USA", "UNITED STATES", "WORLDWIDE", "GLOBAL", "UNKNOWN", ""):

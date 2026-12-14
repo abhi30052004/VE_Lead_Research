@@ -96,7 +96,10 @@ class ResearchState(TypedDict, total=False):
     lead_industry: str | None
     prior_runs_count: int
     privacy_scrubbed: bool
+    original_input: dict[str, Any]
     entity_resolution: dict[str, Any]
+    # Validated identity used by investigators; populated only when entity resolution is RESOLVED.
+    research_identity: dict[str, Any]
     research_plan: dict[str, Any]
     budget_snapshot: dict[str, Any]
     website_report: dict[str, Any]
@@ -123,6 +126,48 @@ class ResearchState(TypedDict, total=False):
     agent_errors: Annotated[list[str], _merge_unique_list]
     completed_stages: Annotated[list[str], _merge_unique_list]
     targeted_queries_tried: Annotated[list[str], _merge_unique_list]
+
+
+def _identity(state: ResearchState) -> dict[str, Any]:
+    return state.get("research_identity") or {}
+
+
+def _search_name(state: ResearchState) -> str:
+    """Validated common name when identity is RESOLVED, otherwise the (privacy-filtered) submitted name."""
+    return _identity(state).get("display_name") or state["company_name"]
+
+
+def _legal_name(state: ResearchState) -> str:
+    ident = _identity(state)
+    return ident.get("legal_name") or ident.get("display_name") or state["company_name"]
+
+
+def _research_country(state: ResearchState) -> str:
+    return _identity(state).get("jurisdiction") or state["country"]
+
+
+def build_research_identity(er: EntityResolutionResult) -> dict[str, Any]:
+    """Downstream identity contract. Only a RESOLVED canonical entity may override user input, and only
+    ownership-validated domains may become authoritative website inputs."""
+    canon = er.canonical_entity
+    if er.status != "RESOLVED" or canon is None:
+        return {}
+    return {
+        "display_name": canon.display_name,
+        "legal_name": canon.legal_name,
+        "trading_names": list(canon.trading_names),
+        "jurisdiction": canon.jurisdiction,
+        "official_domain": canon.official_domain if canon.official_domain_validated else None,
+        "official_website": canon.official_website if canon.official_domain_validated else None,
+        "identifiers": dict(canon.identifiers),
+        "lei": canon.lei,
+        "sec_cik": canon.sec_cik,
+        "wikidata_qid": canon.wikidata_qid,
+        "registration_authority": canon.registration_authority,
+        "registration_identifier": canon.registration_identifier,
+        "registered_address": canon.registered_address,
+        "evidence_ids": list(canon.supporting_evidence_ids),
+    }
 
 
 def _remaining_budget_seconds(state: ResearchState) -> float:
@@ -326,9 +371,16 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 "contact_email": state.get("lead_email"),
             }
         )
+        original = state.get("original_input") or {
+            "company_name": state.get("company_name"),
+            "country": state.get("country"),
+            "supplied_website": state.get("supplied_website"),
+            "lead_industry": state.get("lead_industry"),
+        }
         return {
             "privacy_scrubbed": True,
             "completed_stages": ["privacy_filter"],
+            "original_input": original,
             "company_name": scrubbed.get("company_name") or state["company_name"],
         }
 
@@ -350,6 +402,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     business_email=state.get("lead_email", ""),
                     country=state["country"],
                     industry=state.get("lead_industry"),
+                    # Defence in depth: no external discovery unless the privacy filter has run.
+                    allow_external_discovery=bool(state.get("privacy_scrubbed")),
                 )
                 lat = int((time.perf_counter() - t0) * 1000)
                 er_dump = er.model_dump(mode="json")
@@ -371,14 +425,11 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                         partial_key="entity_resolution",
                         partial_value=er_dump,
                     )
-                out: ResearchState = {"entity_resolution": er_dump}
-                if (
-                    er.status == "RESOLVED"
-                    and er.resolved_entity
-                    and er.resolved_entity.website_url
-                    and not state.get("supplied_website")
-                ):
-                    out["supplied_website"] = er.resolved_entity.website_url
+                identity = build_research_identity(er)
+                out: ResearchState = {"entity_resolution": er_dump, "research_identity": identity}
+                if identity.get("official_website"):
+                    # Validated official website replaces unvalidated input; the original stays in original_input.
+                    out["supplied_website"] = identity["official_website"]
                 return out
             except Exception as exc:
                 db.rollback()
@@ -426,8 +477,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     db,
                     company_id=comp_uuid,
                     job_id=job_uuid,
-                    company_name=state["company_name"],
-                    country=state["country"],
+                    company_name=_search_name(state),
+                    country=_research_country(state),
                     industry=state.get("lead_industry"),
                     depth=state.get("depth", "standard"),
                     entity_resolution=er,
@@ -483,8 +534,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     db,
                     company_id=comp_uuid,
                     job_id=job_uuid,
-                    company_name=state["company_name"],
-                    country=state["country"],
+                    company_name=_search_name(state),
+                    country=_research_country(state),
                     supplied_website=state.get("supplied_website"),
                     max_pages=_max_pages_for_depth(state.get("depth", "standard")),
                     entity_resolution=er_model,
@@ -525,8 +576,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     db,
                     company_id=comp_uuid,
                     job_id=job_uuid,
-                    company_name=state["company_name"],
-                    country=state["country"],
+                    company_name=_search_name(state),
+                    country=_research_country(state),
                     website_report=w_rep,
                 )
                 lat = int((time.perf_counter() - t0) * 1000)
@@ -559,8 +610,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     db,
                     company_id=comp_uuid,
                     job_id=job_uuid,
-                    company_name=state["company_name"],
-                    country=state["country"],
+                    company_name=_legal_name(state),
+                    country=_research_country(state),
                     website_report=w_rep,
                 )
                 lat = int((time.perf_counter() - t0) * 1000)
@@ -572,7 +623,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 db.rollback()
                 lat = int((time.perf_counter() - t0) * 1000)
                 _record_agent_run(db, job_id=job_uuid, agent="A2_LEGAL", attempt=attempt_no, status="FAILED", error=str(exc), latency_ms=lat)
-                fallback = LegalReport(country=state["country"], coverage_status="NOT_COVERED", limitations=[f"A2 failed: {exc}"])
+                fallback = LegalReport(country=_research_country(state), coverage_status="NOT_COVERED", limitations=[f"A2 failed: {exc}"])
                 if job:
                     _update_job_progress(db, job, stage="A2_LEGAL_FAILED", progress_pct=50, partial_key="a2_legal", partial_value=fallback.model_dump())
                 return {"legal_report": fallback.model_dump(), "had_failures": True}
@@ -595,7 +646,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 ).all()
             )
             bundle = collect_and_curate_job_evidence(
-                company_name=state["company_name"],
+                company_name=_search_name(state),
                 official_domain=w_rep.domain,
                 evidence_rows=all_job_ev,
             )
@@ -622,7 +673,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             official_domain=w_rep.domain,
             pages=state.get("pages") or [],
             search_hits_by_category={"reputation": state.get("reputation_hits") or []},
-            company_name=state.get("company_name"),
+            company_name=_search_name(state),
         )
         if state.get("depth") != "quick":
             curated = enrich_curated_sources(curated, max_enrich=2)
@@ -650,7 +701,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             return {"business_report": fallback.model_dump(), "had_failures": True}
         job_uuid = uuid.UUID(state["job_id"])
         w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
-        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": state["country"], "coverage_status": "NOT_COVERED"})
+        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": _research_country(state), "coverage_status": "NOT_COVERED"})
         r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
         with SessionLocal() as db:
             if _is_cancelled(db, job_uuid):
@@ -665,8 +716,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     db,
                     company_id=uuid.UUID(state["company_id"]),
                     job_id=job_uuid,
-                    company_name=state["company_name"],
-                    country=state["country"],
+                    company_name=_search_name(state),
+                    country=_research_country(state),
                     stated_industry=state.get("lead_industry"),
                     website_report=w_rep,
                     pages=state.get("pages") or [],
@@ -706,7 +757,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         job_uuid = uuid.UUID(state["job_id"])
         comp_uuid = uuid.UUID(state["company_id"])
         w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
-        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": state["country"], "coverage_status": "NOT_COVERED"})
+        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": _research_country(state), "coverage_status": "NOT_COVERED"})
         r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
         b_rep = BusinessActivityReport.model_validate(state.get("business_report") or {})
         budget = SharedResearchBudget(depth=state.get("depth", "standard"))
@@ -726,13 +777,14 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     db,
                     company_id=comp_uuid,
                     job_id=job_uuid,
-                    company_name=state["company_name"],
-                    country=state["country"],
+                    company_name=_legal_name(state),
+                    country=_research_country(state),
                     website_report=w_rep,
                     legal_report=l_rep,
                     reputation_report=r_rep,
                     business_report=b_rep,
                     budget=budget,
+                    canonical_entity=_identity(state) or None,
                 )
                 f_lat = int((time.perf_counter() - t_a7) * 1000)
                 _record_agent_run(
@@ -769,8 +821,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     db,
                     company_id=comp_uuid,
                     job_id=job_uuid,
-                    company_name=state["company_name"],
-                    country=state["country"],
+                    company_name=_search_name(state),
+                    country=_research_country(state),
                     website_report=w_rep,
                     legal_report=l_rep,
                     budget=budget,
@@ -823,16 +875,16 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         job_uuid = uuid.UUID(state["job_id"])
         comp_uuid = uuid.UUID(state["company_id"])
         w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
-        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": state["country"], "coverage_status": "NOT_COVERED"})
+        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": _research_country(state), "coverage_status": "NOT_COVERED"})
         r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
         b_rep = BusinessActivityReport.model_validate(state.get("business_report") or {})
 
         t_cv = time.perf_counter()
         conflicts = run_cross_verification(
-            lead_company_name=state["company_name"],
+            lead_company_name=_search_name(state),
             lead_website=state.get("supplied_website"),
             lead_email=state.get("lead_email", ""),
-            lead_country=state["country"],
+            lead_country=_research_country(state),
             lead_industry=state.get("lead_industry"),
             website_report=w_rep,
             legal_report=l_rep,
@@ -874,7 +926,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         job_uuid = uuid.UUID(state["job_id"])
         comp_uuid = uuid.UUID(state["company_id"])
         w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
-        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": state["country"], "coverage_status": "NOT_COVERED"})
+        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": _research_country(state), "coverage_status": "NOT_COVERED"})
         r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
         b_rep = BusinessActivityReport.model_validate(state.get("business_report") or {})
         f_rep = FinancialReport.model_validate(state["financial_report"]) if state.get("financial_report") else None
@@ -894,13 +946,13 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 ).all()
             )
             ev_bundle = collect_and_curate_job_evidence(
-                company_name=state["company_name"],
+                company_name=_search_name(state),
                 official_domain=w_rep.domain,
                 evidence_rows=all_job_ev,
             )
             claim_summary = verify_and_extract_claims(
-                company_name=state["company_name"],
-                country=state["country"],
+                company_name=_search_name(state),
+                country=_research_country(state),
                 website_report=w_rep,
                 legal_report=l_rep,
                 reputation_report=r_rep,
@@ -938,7 +990,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             return {}
         job_uuid = uuid.UUID(state["job_id"])
         w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
-        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": state["country"], "coverage_status": "NOT_COVERED"})
+        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": _research_country(state), "coverage_status": "NOT_COVERED"})
         r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
         b_rep = BusinessActivityReport.model_validate(state.get("business_report") or {})
         er_res = EntityResolutionResult.model_validate(state["entity_resolution"]) if state.get("entity_resolution") else None
@@ -1011,7 +1063,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         job_uuid = uuid.UUID(state["job_id"])
         comp_uuid = uuid.UUID(state["company_id"])
         w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
-        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": state["country"], "coverage_status": "NOT_COVERED"})
+        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": _research_country(state), "coverage_status": "NOT_COVERED"})
         r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
         qg_dict = state.get("quality_gate") or {}
         from app.services.orchestrator.quality_gate import QualityGateResult
@@ -1032,8 +1084,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 db,
                 company_id=comp_uuid,
                 job_id=job_uuid,
-                company_name=state["company_name"],
-                country=state["country"],
+                company_name=_search_name(state),
+                country=_research_country(state),
                 supplied_website=state.get("supplied_website"),
                 website_report=w_rep,
                 legal_report=l_rep,
@@ -1057,7 +1109,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         job_uuid = uuid.UUID(state["job_id"])
         comp_uuid = uuid.UUID(state["company_id"])
         w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
-        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": state["country"], "coverage_status": "NOT_COVERED"})
+        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": _research_country(state), "coverage_status": "NOT_COVERED"})
         r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
         b_rep = BusinessActivityReport.model_validate(state.get("business_report") or {})
         f_rep = FinancialReport.model_validate(state["financial_report"]) if state.get("financial_report") else None
@@ -1080,8 +1132,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 a6_fut = a6_pool.submit(
                     run_a6_with_session,
                     job_id=job_uuid,
-                    company_name=state["company_name"],
-                    country=state["country"],
+                    company_name=_search_name(state),
+                    country=_research_country(state),
                     website_report=w_rep,
                     reputation_report=r_rep,
                     business_report=b_rep,
@@ -1206,7 +1258,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             return {}
         job_uuid = uuid.UUID(state["job_id"])
         w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
-        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": state["country"], "coverage_status": "NOT_COVERED"})
+        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": _research_country(state), "coverage_status": "NOT_COVERED"})
         r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
         f_rep = FinancialReport.model_validate(state.get("financial_report") or {})
         rn_rep = RegulatoryNewsReport.model_validate(state.get("regulatory_news_report") or {})
@@ -1239,7 +1291,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         job_uuid = uuid.UUID(state["job_id"])
         comp_uuid = uuid.UUID(state["company_id"])
         w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
-        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": state["country"], "coverage_status": "NOT_COVERED"})
+        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": _research_country(state), "coverage_status": "NOT_COVERED"})
         r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
         b_rep = BusinessActivityReport.model_validate(state.get("business_report") or {})
         rk_rep = RiskReport.model_validate(state.get("risk_report") or {})
@@ -1271,13 +1323,13 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     ).all()
                 )
                 ev_bundle = collect_and_curate_job_evidence(
-                    company_name=state["company_name"],
+                    company_name=_search_name(state),
                     official_domain=w_rep.domain,
                     evidence_rows=all_job_ev,
                 )
                 claim_summary = verify_and_extract_claims(
-                    company_name=state["company_name"],
-                    country=state["country"],
+                    company_name=_search_name(state),
+                    country=_research_country(state),
                     website_report=w_rep,
                     legal_report=l_rep,
                     reputation_report=r_rep,
@@ -1530,9 +1582,10 @@ def _build_langgraph(*, attempt_no: int) -> Any:
     builder.add_node("final_fact_check", node_final_fact_check)
     builder.add_node("finalize", node_finalize)
 
+    # Privacy filter runs strictly before entity resolution, the first stage that calls external providers.
     builder.add_edge(START, "privacy_filter")
-    builder.add_edge(START, "entity_resolution")
-    builder.add_edge(["privacy_filter", "entity_resolution"], "research_planner")
+    builder.add_edge("privacy_filter", "entity_resolution")
+    builder.add_edge("entity_resolution", "research_planner")
     builder.add_edge("research_planner", "a1_website")
     builder.add_edge("a1_website", "a3_reputation")
     builder.add_edge("a1_website", "a2_legal")

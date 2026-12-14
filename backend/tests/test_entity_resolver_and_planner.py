@@ -440,7 +440,10 @@ def test_langgraph_includes_entity_resolution_and_planner_before_agents() -> Non
     compiled = _build_langgraph(attempt_no=1)
     graph_repr = compiled.get_graph()
     edges = {(edge.source, edge.target) for edge in graph_repr.edges}
-    assert ("__start__", "entity_resolution") in edges
+    # Privacy filter must complete before entity resolution, the first external-provider stage.
+    assert ("__start__", "privacy_filter") in edges
+    assert ("privacy_filter", "entity_resolution") in edges
+    assert ("__start__", "entity_resolution") not in edges
     assert ("entity_resolution", "research_planner") in edges
     assert ("research_planner", "a1_website") in edges
 

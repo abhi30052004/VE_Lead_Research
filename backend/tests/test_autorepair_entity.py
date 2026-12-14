@@ -282,3 +282,114 @@ def test_rejected_website_validations_are_persisted(monkeypatch):
                               website="https://brightleaf.example", country="US", allow_external_discovery=True)
     rows = [r for r in stub.added if getattr(r, "source", "") == "website_validation"]
     assert rows and rows[0].resolution_status == "REJECTED" and rows[0].details["reason"]
+
+
+# ---------------------------------------------------------------- Fix 5: graph state propagation
+
+from app.schemas.research import (  # noqa: E402
+    BusinessActivityReport,
+    CanonicalEntity,
+    EntityResolutionResult,
+    LegalReport,
+    ReputationReport,
+    WebsiteReport,
+)
+from app.services.orchestrator import graph as graph_mod  # noqa: E402
+
+
+def _er(status, **canon):
+    return EntityResolutionResult(status=status, canonical_entity=CanonicalEntity(resolution_status=status, **canon))
+
+
+def test_research_identity_only_from_resolved_entities():
+    resolved = _er("RESOLVED", display_name="Microsoft", legal_name="MICROSOFT CORP", jurisdiction="US",
+                   official_domain="microsoft.com", official_website="https://www.microsoft.com/en-us",
+                   official_domain_validated=True, sec_cik="789019", identifiers={"SEC_CIK": "789019"})
+    ident = graph_mod.build_research_identity(resolved)
+    assert ident["legal_name"] == "MICROSOFT CORP" and ident["jurisdiction"] == "US"
+    assert ident["official_website"] == "https://www.microsoft.com/en-us" and ident["identifiers"] == {"SEC_CIK": "789019"}
+    assert graph_mod.build_research_identity(_er("UNRESOLVED", display_name="X", legal_name="X Ltd")) == {}
+    assert graph_mod.build_research_identity(_er("AMBIGUOUS", display_name="X")) == {}
+
+
+def test_unvalidated_domain_never_becomes_authoritative_input():
+    ident = graph_mod.build_research_identity(_er("RESOLVED", display_name="Acme", official_domain="acme.example",
+                                                  official_website="https://acme.example", official_domain_validated=False))
+    assert ident["official_domain"] is None and ident["official_website"] is None
+
+
+def test_investigator_inputs_use_validated_identity_and_preserve_user_input():
+    state = {"company_name": "microsoft", "country": "WORLDWIDE"}
+    assert graph_mod._search_name(state) == "microsoft" and graph_mod._research_country(state) == "WORLDWIDE"
+    state["research_identity"] = {"display_name": "Microsoft", "legal_name": "MICROSOFT CORP", "jurisdiction": "US"}
+    assert graph_mod._search_name(state) == "Microsoft"
+    assert graph_mod._legal_name(state) == "MICROSOFT CORP"
+    assert graph_mod._research_country(state) == "US"
+    assert state["company_name"] == "microsoft"  # original input untouched
+
+
+def test_privacy_filter_records_original_input():
+    node = graph_mod._build_langgraph(attempt_no=1).get_graph().nodes["privacy_filter"].data
+    out = node.invoke({"company_name": "Acme", "country": "GB", "supplied_website": "https://acme.example",
+                       "lead_email": "ceo@acme.example"})
+    assert out["privacy_scrubbed"] is True
+    assert out["original_input"]["company_name"] == "Acme" and "lead_email" not in out["original_input"]
+
+
+def test_entity_resolution_skips_external_discovery_without_privacy_filter(monkeypatch):
+    calls = {}
+
+    def fake_resolve(_db, **kw):
+        calls.update(kw)
+        return EntityResolutionResult(status="UNRESOLVED")
+
+    class _DB:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def scalar(self, *_a, **_k):
+            return None
+
+        def expire_all(self):
+            pass
+
+        def add(self, *_a):
+            pass
+
+        def commit(self):
+            pass
+
+    monkeypatch.setattr(graph_mod, "resolve_company_entity", fake_resolve)
+    monkeypatch.setattr(graph_mod, "SessionLocal", lambda: _DB())
+    node = graph_mod._build_langgraph(attempt_no=1).get_graph().nodes["entity_resolution"].data
+    node.invoke({"job_id": str(uuid.uuid4()), "company_id": str(uuid.uuid4()), "company_name": "Acme", "country": "GB"})
+    assert calls["allow_external_discovery"] is False
+
+
+def test_a7_uses_canonical_cik_instead_of_name_discovery(monkeypatch):
+    from app.services.agents import a7_financial
+    from app.services.orchestrator.budget_manager import SharedResearchBudget
+    from app.services.providers.manager import provider_manager
+
+    seen = {}
+
+    def fake_facts(_db, cik, *_a):
+        seen["cik"] = cik
+        return {"provider_failure": "stubbed"}
+
+    monkeypatch.setattr(a7_financial, "_fetch_sec_company_facts", fake_facts)
+    monkeypatch.setattr(a7_financial, "search_web_public", lambda *_a, **_k: (_ for _ in ()).throw(SearchUnavailable("off")))
+    monkeypatch.setattr(provider_manager, "get_cached", lambda *_a, **_k: None)
+    monkeypatch.setattr(provider_manager, "put_cached", lambda *_a, **_k: None)
+    monkeypatch.setattr(provider_manager, "finalize_reservation", lambda *_a, **_k: None)
+    rep, *_ = a7_financial.run_a7_financial_investigator(
+        _Stub(), company_id=uuid.uuid4(), job_id=uuid.uuid4(), company_name="MICROSOFT CORP", country="US",
+        website_report=WebsiteReport(domain="microsoft.com"), legal_report=LegalReport(country="US", coverage_status="COVERED"),
+        reputation_report=ReputationReport(), business_report=BusinessActivityReport(), budget=SharedResearchBudget(depth="quick"),
+        canonical_entity={"sec_cik": "789019", "legal_name": "MICROSOFT CORP"},
+    )
+    assert seen["cik"] == "789019"
+    assert any("provider failure" in lim.lower() for lim in rep.limitations)
