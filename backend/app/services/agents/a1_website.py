@@ -77,6 +77,36 @@ def _is_official_candidate(url: str) -> bool:
     return bool(host) and not any(host == d or host.endswith(f".{d}") for d in _NON_OFFICIAL_HOSTS)
 
 
+# Independent pointers to a company's own site (not search guesses).
+_POINTER_SOURCES = {"wikidata", "lead_input", "email_domain"}
+
+
+def _unfetched_pointer_site(entity_resolution: EntityResolutionResult | None) -> str | None:
+    """Highest-ranked knowledge-base/lead website that entity resolution could not fetch (e.g. bot-blocked 403).
+
+    A candidate that was fetched and then failed ownership checks is never reused here.
+    """
+    if not entity_resolution:
+        return None
+    for v in entity_resolution.website_validations:  # already in rank order
+        if v.fetched or not (set(v.sources) & _POINTER_SOURCES):
+            continue
+        url = normalize_website_url(v.url)
+        if url:
+            return url
+    return None
+
+
+def _homepage_url(url: str) -> str:
+    """Map a search hit on a non-www subdomain (info., careers., blog.) to its registered domain's homepage."""
+    psl = normalize_domain_psl(url)
+    reg = (psl.get("registered_domain") or "").lower()
+    host = (psl.get("host") or "").lower()
+    if reg and host and host not in (reg, f"www.{reg}"):
+        return f"https://{reg}"
+    return url
+
+
 def _compare_website_with_identity(
     *,
     company_name: str,
@@ -149,6 +179,17 @@ def run_a1_website_investigator(
             target_url = resolved_site
 
     if not target_url:
+        pointer_site = _unfetched_pointer_site(entity_resolution)
+        if pointer_site:
+            # Prefer the knowledge base's own website over a fresh search guess; it stays unvalidated.
+            discovered_url = pointer_site
+            target_url = pointer_site
+            limitations.append(
+                f"Using knowledge-base website {pointer_site}; it could not be fetched during entity resolution "
+                "(blocked or unreachable), so ownership is not validated."
+            )
+
+    if not target_url:
         country_hint = "" if country.strip().upper() in ("WORLDWIDE", "GLOBAL", "") else f" {country.strip()}"
         try:
             hits = search_web_public(db, f'"{company_name}"{country_hint} official website', job_id=job_id, max_results=5)
@@ -157,8 +198,8 @@ def run_a1_website_investigator(
             limitations.append("Public search unavailable; official website remains unknown.")
         for hit in hits:
             if _is_official_candidate(hit.url):
-                discovered_url = hit.url
-                target_url = hit.url
+                discovered_url = _homepage_url(hit.url)
+                target_url = discovered_url
                 ev = create_evidence(
                     db,
                     company_id=company_id,
@@ -237,7 +278,7 @@ def run_a1_website_investigator(
                 f"DNS resolved={domain_intel.dns_resolved}, TLS valid={domain_intel.tls_valid}, "
                 f"RDAP age_days={domain_intel.domain_age_days}."
             ),
-            url=f"https://rdap.org/domain/{domain}",
+            url=f"https://rdap.org/domain/{normalize_domain_psl(domain).get('registered_domain') or domain}",
             source_type="rdap_dns_tls",
             excerpt=f"Registrar: {domain_intel.registrar or 'unknown'}; Created: {domain_intel.rdap_created_at or 'unknown'}",
             verification_status="VERIFIED" if domain_intel.dns_resolved else "UNVERIFIED",

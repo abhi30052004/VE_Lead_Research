@@ -152,8 +152,15 @@ def run_final_fact_check(
 
     # 2. Check deterministic score & triage preservation
     if expected_scores and report.scores:
+        def _norm(x: object) -> float | None:
+            # Scores may be None when evidence is insufficient; compare None-safely.
+            return round(float(x), 1) if isinstance(x, (int, float)) else None
+
         for k, v in expected_scores.items():
-            if round(getattr(report.scores, k, -1), 1) != round(v, 1):
+            shown = _norm(getattr(report.scores, k, None))
+            # The report deliberately withholds a score (None) when it is not assessable, e.g. opportunity
+            # without recommendations. Withholding is allowed; only a different number is a mismatch.
+            if shown is not None and shown != _norm(v):
                 issues.append(f"Score mismatch detected on '{k}'; restored deterministic score.")
                 setattr(report.scores, k, v)
     if expected_triage and report.triage:

@@ -222,3 +222,41 @@ def test_report_builder_claims_metadata_markdown_and_pdf_rendering() -> None:
     assert pdf.startswith(b"%PDF-")
     assert b"/Subtype /Link" in pdf
     assert b"/URI" in pdf
+
+
+def test_score_check_tolerates_none_scores() -> None:
+    """Regression: a None score (insufficient data) must not crash the final fact check."""
+    comp_id = uuid4()
+    ev = Evidence(
+        id=uuid4(), company_id=comp_id, agent="A2_LEGAL", title="Registry", url="https://acme.example/about",
+        source_type="registry_sec_edgar", excerpt="Acme Corp Active corporation revenue 5000000.", confidence=0.9,
+        retrieved_at=datetime.now(timezone.utc), verification_status="VERIFIED",
+    )
+    rep = _sample_report(company_id=str(comp_id), ev_id=str(ev.id))
+    rep.scores.opportunity = None  # type: ignore[assignment]
+    outcome = run_final_fact_check(
+        rep, evidence_items=[ev], company_id=str(comp_id),
+        expected_scores={"identity_confidence": 85.0, "opportunity": None, "risk": 20.0},
+    )
+    assert rep.scores.opportunity is None
+    assert rep.scores.risk == 20.0
+    assert any("'risk'" in i for i in outcome.issues)
+    assert not any("'opportunity'" in i for i in outcome.issues)
+
+
+def test_withheld_report_score_is_not_a_mismatch() -> None:
+    """The report hides opportunity when there are no recommendations; that must not fail the fact-check."""
+    comp_id = uuid4()
+    ev = Evidence(
+        id=uuid4(), company_id=comp_id, agent="A2_LEGAL", title="Registry", url="https://acme.example/about",
+        source_type="registry_sec_edgar", excerpt="Acme Corp Active corporation revenue 5000000.", confidence=0.9,
+        retrieved_at=datetime.now(timezone.utc), verification_status="VERIFIED",
+    )
+    rep = _sample_report(company_id=str(comp_id), ev_id=str(ev.id))
+    rep.scores.opportunity = None  # type: ignore[assignment]
+    outcome = run_final_fact_check(
+        rep, evidence_items=[ev], company_id=str(comp_id),
+        expected_scores={"identity_confidence": 85.0, "credibility": 80.0, "risk": 15.0, "opportunity": 20.0, "research_coverage": 85.0},
+    )
+    assert rep.scores.opportunity is None
+    assert not any("Score mismatch" in i for i in outcome.issues)

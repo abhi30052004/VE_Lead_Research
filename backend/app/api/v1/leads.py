@@ -98,7 +98,9 @@ def create_lead(
     db.commit()
     db.expire_all()
     row = db.execute(_leads_with_research().where(Lead.id == outcome.lead.id)).one()
-    return ok_response(_serialize_lead(*row, include_contact=True), request_id=req_id)
+    payload = _serialize_lead(*row, include_contact=True)
+    payload["deduplicated"] = outcome.deduplicated
+    return ok_response(payload, request_id=req_id)
 
 
 @router.get("")

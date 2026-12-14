@@ -483,7 +483,7 @@ def load_company_report(db: Session, job: ResearchJob, company: Company) -> Comp
     cutoff = job.started_at or job.created_at
     current = job.status != "QUEUED"
     scorecard = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id)) if finalized else None
-    claims = list(db.scalars(select(Claim).where(Claim.job_id == job.id))) if current else []
+    claims = list(db.scalars(select(Claim).where(Claim.job_id == job.id, Claim.created_at >= cutoff))) if current else []
     provs = list(db.scalars(select(AgentRun.provider).where(AgentRun.job_id == job.id, AgentRun.provider.is_not(None)))) if current else []
     return build_company_report(
         company=company, job=job, scorecard=scorecard, triage=decision,

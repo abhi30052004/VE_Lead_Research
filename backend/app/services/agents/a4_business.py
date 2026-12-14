@@ -24,6 +24,43 @@ _CAPABILITY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "Logistics & Supply Chain": ("logistics", "freight", "supply chain", "shipping", "warehouse"),
 }
 
+# Keywords for the industries a lead can state (the intake form's options). The classifier above uses its
+# own coarser labels, so a stated industry is checked against these terms, never by exact label equality.
+_STATED_INDUSTRY_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "software / saas": ("software", "saas", "platform", "cloud", "application"),
+    "ai & machine learning": ("ai", "artificial intelligence", "machine learning", "deep learning", "llm", "generative ai"),
+    "data engineering & analytics": ("data engineering", "analytics", "business intelligence", "data platform", "etl", "data science"),
+    "it services & consulting": ("it services", "consulting", "technology services", "outsourcing", "digital transformation",
+                                 "systems integration", "managed services", "it consulting"),
+    "cybersecurity": ("cybersecurity", "cyber security", "security", "threat", "zero trust"),
+    "fintech & financial services": ("fintech", "payments", "banking", "financial services", "insurance", "lending"),
+    "healthcare & life sciences": ("healthcare", "medical", "clinical", "pharma", "life sciences", "patient", "biotech"),
+    "e-commerce & retail": ("ecommerce", "e-commerce", "retail", "online store", "marketplace"),
+    "manufacturing & logistics": ("manufacturing", "factory", "industrial", "logistics", "supply chain", "freight", "warehouse"),
+    "telecommunications": ("telecom", "telecommunications", "mobile network", "broadband", "5g"),
+    "media & marketing": ("media", "marketing", "advertising", "publishing", "agency"),
+    "education & edtech": ("education", "edtech", "school", "university", "courses", "e-learning"),
+    "real estate & proptech": ("real estate", "property", "proptech", "rental", "construction"),
+    "energy & utilities": ("energy", "utilities", "power", "renewable", "solar", "oil", "gas"),
+    "professional services": ("consulting", "advisory", "legal", "accounting", "professional services"),
+    "government & public sector": ("government", "public sector", "ministry", "municipal", "federal"),
+    "non-profit": ("non-profit", "nonprofit", "charity", "foundation", "ngo"),
+}
+_UNCHECKABLE_STATED_INDUSTRIES = {"other", "unknown", ""}
+
+
+def _stated_industry_keywords(stated_industry: str) -> tuple[str, ...]:
+    st_low = stated_industry.strip().lower()
+    for label, kws in _CAPABILITY_KEYWORDS.items():
+        if label.lower() == st_low:
+            return (st_low, *kws)
+    if st_low in _STATED_INDUSTRY_KEYWORDS:
+        return (st_low, *_STATED_INDUSTRY_KEYWORDS[st_low])
+    # Free-text industry: its distinctive words (e.g. "Marine Engineering" -> marine, engineering)
+    words = [w for w in re.findall(r"[a-z0-9]+", st_low) if len(w) >= 4 and w not in {"services", "solutions", "other"}]
+    return (st_low, *words)
+
+
 _PROCESS_KEYWORDS: dict[str, tuple[str, ...]] = {
     "Software Engineering & QA": ("software engineering", "web development", "mobile app", "qa", "testing", "devops"),
     "Cloud & Infrastructure Ops": ("aws", "azure", "gcp", "kubernetes", "docker", "cloud infrastructure", "ci/cd"),
@@ -95,11 +132,15 @@ def _extract_deterministic_business_intel(
     corroborated_facts: list[str] = []
     missing_info: list[str] = []
 
+    # Primary industry = label with the most distinct keyword hits (ties keep table order), not the first match,
+    # so one incidental word ("AI", "platform") in a snippet does not flip the classification between runs.
+    best_hits = 0
     for label, kws in _CAPABILITY_KEYWORDS.items():
-        if any(re.search(rf"\b{re.escape(k)}\b", full_lower) for k in kws):
-            if detected_industry == "Unknown":
-                detected_industry = label
+        hits = sum(1 for k in kws if re.search(rf"\b{re.escape(k)}\b", full_lower))
+        if hits:
             services.append(label)
+            if hits > best_hits:
+                best_hits, detected_industry = hits, label
 
     for tech in _EXPLICIT_TECH_TERMS:
         if re.search(rf"(?<![\w.]){re.escape(tech)}(?![\w.])", full_lower):
@@ -166,12 +207,9 @@ def _extract_deterministic_business_intel(
 
     matches_stated: bool | None = None
     notes: list[str] = []
-    if stated_industry and full_lower.strip():
-        st_low = stated_industry.strip().lower()
-        st_kws = _CAPABILITY_KEYWORDS.get(stated_industry, (st_low,))
-        if re.search(rf"\b{re.escape(st_low)}\b", full_lower) or any(
-            re.search(rf"\b{re.escape(k)}\b", full_lower) for k in st_kws
-        ):
+    if stated_industry and stated_industry.strip().lower() not in _UNCHECKABLE_STATED_INDUSTRIES and full_lower.strip():
+        st_kws = _stated_industry_keywords(stated_industry)
+        if any(re.search(rf"\b{re.escape(k)}\b", full_lower) for k in st_kws):
             matches_stated = True
             notes.append(f"Observed evidence aligns with stated industry '{stated_industry}'.")
         elif services:

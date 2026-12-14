@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Plus, Search, Trash2, Upload } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Plus, Search, Trash2, Upload } from "lucide-react";
 import { api, CsvImportResult, LeadCreateInput, LeadItem } from "../lib/api";
 import { PageLoader } from "../components/PageLoader";
 import { TriageBadge } from "../components/TriageBadge";
@@ -211,17 +211,33 @@ export const LeadsPage: React.FC = () => {
       </div>
 
       {createdLead && (
-        <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+        <div
+          role="status"
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm ${
+            createdLead.deduplicated ? "border-amber-200 bg-amber-50 text-amber-900" : "border-emerald-200 bg-emerald-50 text-emerald-900"
+          }`}
+        >
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
-            <span>
-              Lead <b>{createdLead.company_name}</b> accepted — research job status: <b>{createdLead.latest_job_status || createdLead.status}</b>.
-            </span>
+            {createdLead.deduplicated ? (
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+            )}
+            {createdLead.deduplicated ? (
+              <span>
+                <b>{createdLead.company_name}</b> ({createdLead.country}) already exists — no new research was started. Latest job status:{" "}
+                <b>{createdLead.latest_job_status || createdLead.status}</b>. Open it to view or retry.
+              </span>
+            ) : (
+              <span>
+                Lead <b>{createdLead.company_name}</b> accepted — research job status: <b>{createdLead.latest_job_status || createdLead.status}</b>.
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-3 text-xs font-semibold">
             {createdLead.latest_job_id && (
               <Link to={`/progress/${createdLead.latest_job_id}`} className="text-indigo-700 hover:underline">
-                View Progress
+                {createdLead.deduplicated ? "Open existing job" : "View Progress"}
               </Link>
             )}
             <Link

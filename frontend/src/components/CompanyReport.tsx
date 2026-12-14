@@ -109,7 +109,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
           {report.research_metadata && (
             <span className="text-xs text-slate-500">
               Execution: {report.research_metadata.completion_status}
-              {` ? Research outcome: ${report.research_metadata.research_outcome || "Not assessed"}`}
+              {` · Research outcome:${report.research_metadata.research_outcome || "Not assessed"}`}
               {report.research_metadata.duration_seconds !== null ? ` · ${report.research_metadata.duration_seconds}s` : ""}
               {report.research_metadata.providers_used.length > 0 ? ` · Providers: ${report.research_metadata.providers_used.join(", ")}` : ""}
               {` · Fact-check: ${!["COMPLETED", "PARTIAL"].includes(report.research_metadata.completion_status) ? "Not finalized" : report.research_metadata.fact_check_passed ? "Passed" : "Partial"}`}

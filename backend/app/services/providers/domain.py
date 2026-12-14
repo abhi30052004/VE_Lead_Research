@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.security import resolve_public_addresses, validate_url_ssrf
+from app.services.pipeline.normalization import normalize_domain_psl
 from app.services.providers.manager import provider_manager
 
 logger = get_logger(__name__)
@@ -153,13 +154,15 @@ def inspect_domain_network(
             except Exception:
                 intel.tls_valid = False
 
-    # 3. Authoritative RDAP lookup via IANA dns.json bootstrap, falling back to rdap.org
+    # 3. Authoritative RDAP lookup via IANA dns.json bootstrap, falling back to rdap.org.
+    # Registries only hold registered domains: query tcs.com, never info.tcs.com.
+    rdap_domain = normalize_domain_psl(clean_domain).get("registered_domain") or clean_domain
     try:
-        auth_base = match_rdap_server_from_bootstrap(clean_domain, rdap_bootstrap)
+        auth_base = match_rdap_server_from_bootstrap(rdap_domain, rdap_bootstrap)
         candidate_rdap_urls: list[tuple[str, str]] = []
         if auth_base:
-            candidate_rdap_urls.append((auth_base, f"{auth_base}domain/{clean_domain}"))
-        candidate_rdap_urls.append(("https://rdap.org/", f"https://rdap.org/domain/{clean_domain}"))
+            candidate_rdap_urls.append((auth_base, f"{auth_base}domain/{rdap_domain}"))
+        candidate_rdap_urls.append(("https://rdap.org/", f"https://rdap.org/domain/{rdap_domain}"))
 
         def _validate_rdap_redirect(resp: httpx.Response) -> None:
             if resp.is_redirect and "location" in resp.headers:

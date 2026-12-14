@@ -97,6 +97,8 @@ export interface LeadItem {
   triage_rule: string | null;
   created_at: string;
   updated_at: string;
+  /** Present on create: true when an existing lead was matched and no new job was started. */
+  deduplicated?: boolean;
 }
 
 export interface LeadCreateInput {

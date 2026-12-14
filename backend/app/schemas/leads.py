@@ -87,6 +87,8 @@ class LeadResponse(BaseModel):
     triage_rule: str | None = None
     created_at: datetime
     updated_at: datetime
+    # True when intake matched an existing lead and returned its job instead of starting a new one.
+    deduplicated: bool = False
 
 
 class CsvImportErrorItem(BaseModel):

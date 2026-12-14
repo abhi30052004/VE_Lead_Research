@@ -89,6 +89,18 @@ def test_lead_creation_csv_import_reports_review_and_exports(client, auth_tokens
     data = r.json()["data"]
     job_id = data["latest_job_id"]
     assert job_id is not None
+    assert data["deduplicated"] is False
+
+    # Same lead resubmitted without an explicit key -> existing job returned and flagged
+    r_same = client.post(
+        "/api/v1/leads",
+        headers=headers,
+        json={"company_name": "ApiTest Co", "website": "https://apitest.co", "business_email": "ops@apitest.co", "country": "US"},
+    )
+    assert r_same.status_code == 202
+    same = r_same.json()["data"]
+    assert same["deduplicated"] is True
+    assert same["latest_job_id"] == job_id
 
     # Duplicate idempotency_key -> 409 Conflict
     r_dup = client.post(

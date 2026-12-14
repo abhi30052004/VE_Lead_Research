@@ -557,7 +557,13 @@ def get_job_claims(
     _user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    stmt = select(Claim).where(Claim.job_id == job_id).order_by(Claim.created_at.asc(), Claim.id.asc())
+    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
+    # Current execution only; earlier retries' claims stay in the DB for audit.
+    cutoff = job.started_at or job.created_at
+    stmt = (select(Claim).where(Claim.job_id == job_id, Claim.created_at >= cutoff)
+            .order_by(Claim.created_at.asc(), Claim.id.asc()))
     if claim_type:
         stmt = stmt.where(Claim.claim_type == claim_type)
     if verification_status:

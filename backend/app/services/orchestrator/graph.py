@@ -339,7 +339,9 @@ def execute_research_workflow(
                 "started_monotonic": time.monotonic(),
                 "company_name": lead.company_name if lead else company.name,
                 "country": lead.country if lead else company.country,
-                "supplied_website": (lead.website if lead and lead.website else (f"https://{company.domain}" if company.domain else None)),
+                # Only the lead's own website counts as supplied. company.domain may hold an earlier run's
+                # unvalidated discovery; feeding it back as lead input would make a wrong guess self-reinforcing.
+                "supplied_website": (lead.website or None) if lead else (f"https://{company.domain}" if company.domain else None),
                 "lead_email": lead.contact_email if lead else "",
                 "lead_industry": (lead.industry if lead else company.industry),
                 "prior_runs_count": prior_count,
@@ -543,7 +545,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 # Update company domain if A1 discovered it
                 if rep.domain:
                     comp = db.scalar(select(Company).where(Company.id == comp_uuid))
-                    if comp and not comp.domain:
+                    # Refresh a previously discovered domain each run; never overwrite a lead-supplied one.
+                    if comp and (not comp.domain or not state.get("supplied_website")):
                         comp.domain = rep.domain
                 lat = int((time.perf_counter() - t0) * 1000)
                 _record_agent_run(db, job_id=job_uuid, agent="A1_WEBSITE", attempt=attempt_no, status="COMPLETED", result=rep.model_dump(), latency_ms=lat)
@@ -1462,7 +1465,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             from app.db.models import Claim, RiskFlag
 
             rf_rows = list(db.scalars(select(RiskFlag).where(RiskFlag.job_id == job_uuid, RiskFlag.created_at >= job.started_at)).all())
-            claim_rows = list(db.scalars(select(Claim).where(Claim.job_id == job_uuid)).all())
+            # Current execution only: a retried job keeps earlier runs' claims, which must not leak into this report.
+            claim_rows = list(db.scalars(select(Claim).where(Claim.job_id == job_uuid, Claim.created_at >= job.started_at)).all())
             provs_used = list(db.scalars(select(AgentRun.provider).where(AgentRun.job_id == job_uuid, AgentRun.provider.is_not(None))).all())
             fc_outcome = fact_check_and_repair_report(
                 lambda do_edit: build_company_report(
@@ -1492,6 +1496,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             )
             report = fc_outcome.report
             if not fc_outcome.passed and job.status == "COMPLETED":
+                logger.warning("Final fact-check failed for job %s: %s", job_uuid, "; ".join(fc_outcome.issues)[:2000])
                 job.status = "PARTIAL"
                 job.current_stage = "PARTIAL"
                 job.error_message = job.error_message or "Final fact-check flagged unsupported items; published partial report."
