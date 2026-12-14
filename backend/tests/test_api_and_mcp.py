@@ -410,6 +410,24 @@ def test_seeded_db_admin_login_works_when_demo_mode_disabled(client, db_session,
     login_guard.reset()
 
 
+def test_cors_allows_vercel_frontend_origin(client):
+    origin = "https://frontend-seven-taupe-49.vercel.app"
+    r = client.get("/api/v1/auth/config", headers={"Origin": origin})
+    assert r.status_code == 200
+    assert r.headers.get("access-control-allow-origin") == origin
+
+    r_preflight = client.options(
+        "/api/v1/auth/login",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert r_preflight.status_code == 200
+    assert r_preflight.headers.get("access-control-allow-origin") == origin
+
+
 def test_tavily_and_firecrawl_provider_status_states(client, auth_tokens, db_session, monkeypatch):
     import httpx
     from app.db.models import ProviderHealth, ProviderUsageLog

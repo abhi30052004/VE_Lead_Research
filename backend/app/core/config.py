@@ -45,8 +45,8 @@ class Settings(BaseSettings):
     celery_task_always_eager: bool = False
 
     # --- Authentication & Security ---
-    cors_allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
-    cors_origin_regex: str = ""
+    cors_allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173,https://frontend-seven-taupe-49.vercel.app"
+    cors_origin_regex: str = r"^https://[a-z0-9-]+\.vercel\.app$"
     webhook_hmac_secret: str = "dev-webhook-hmac-secret-change-in-prod"
     webhook_timestamp_tolerance_seconds: int = 300
     access_token_default_ttl_hours: int = 720

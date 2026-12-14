@@ -425,3 +425,32 @@ def test_www_removeprefix_and_production_security_defaults():
     assert "***REDACTED***" in masked_pg
     masked_redis = mask_secrets("Redis error rediss://default:redisSecret99@redis.example.com:6379/0")
     assert "redisSecret99" not in masked_redis
+
+
+def test_default_cors_allows_vercel_origins():
+    from fastapi.testclient import TestClient
+    from app.core.config import get_settings
+    from app.main import create_app
+
+    get_settings.cache_clear()
+    app = create_app()
+    client = TestClient(app)
+
+    for origin in (
+        "https://frontend-seven-taupe-49.vercel.app",
+        "https://ve-lead-preview-abc123.vercel.app",
+    ):
+        r = client.get("/api/v1/auth/config", headers={"Origin": origin})
+        assert r.status_code == 200
+        assert r.headers.get("access-control-allow-origin") == origin
+
+        r_opt = client.options(
+            "/api/v1/auth/login",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        assert r_opt.status_code == 200
+        assert r_opt.headers.get("access-control-allow-origin") == origin
