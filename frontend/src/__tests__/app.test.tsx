@@ -260,12 +260,16 @@ describe("VE Lead Research Frontend", () => {
     }
   });
 
-  it("offers token sign-in when the deployment disables demo login", async () => {
+  it("supports DB login, autofill admin credentials, and token sign-in when demo mode is off", async () => {
     vi.spyOn(api, "getAuthConfig").mockResolvedValue({ demo_mode: false, demo_username: null });
     renderWithProviders(<LoginScreen onAuthenticated={vi.fn()} />);
-    expect(await screen.findByText(/Demo sign-in is disabled for this deployment/i)).toBeInTheDocument();
+    const autofillBtn = await screen.findByRole("button", { name: "Autofill Admin Credentials" });
+    expect(screen.getByRole("button", { name: "Login" })).toBeVisible();
+    fireEvent.click(autofillBtn);
+    expect(screen.getByLabelText("Username or Email")).toHaveValue("admin");
+    expect(screen.getByLabelText("Password")).toHaveValue("admin123");
+    fireEvent.click(screen.getByRole("button", { name: /Sign in with Personal Access Token/i }));
     expect(screen.getByLabelText("Personal Access Token")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Login" })).not.toBeInTheDocument();
   });
 
   it("supports demo username/password login, dashboard access, and logout without auto-submit", async () => {

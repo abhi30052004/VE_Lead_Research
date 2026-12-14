@@ -13,20 +13,38 @@ logger = get_logger(__name__)
 
 def ensure_bootstrap_admin(db: Session) -> str | None:
     """
-    If BOOTSTRAP_ADMIN_TOKEN is configured in environment and not yet stored,
-    ensure an admin user and hashed PAT exist in the database.
+    Ensure the seeded admin user exists in the database with an Argon2id password_hash,
+    and if BOOTSTRAP_ADMIN_TOKEN is configured in environment and not yet stored,
+    ensure its hashed PAT exists in the database.
     """
     settings = get_settings()
+    admin_username = (settings.demo_admin_username or "admin").strip() or "admin"
     admin = db.scalar(select(User).where(User.email == "admin@virtualemployee.local"))
     if admin is None:
+        default_hash = settings.demo_admin_password_hash.strip() or hash_password("admin123")
         admin = User(
+            username=admin_username,
             email="admin@virtualemployee.local",
             full_name="VE System Admin",
+            password_hash=default_hash,
             role="admin",
             is_active=True,
         )
         db.add(admin)
         db.flush()
+    else:
+        changed = False
+        if not admin.username:
+            admin.username = admin_username
+            changed = True
+        if not admin.password_hash:
+            admin.password_hash = settings.demo_admin_password_hash.strip() or hash_password("admin123")
+            changed = True
+        if admin.role != "admin":
+            admin.role = "admin"
+            changed = True
+        if changed:
+            db.flush()
 
     raw = settings.bootstrap_admin_token.strip()
     if raw:

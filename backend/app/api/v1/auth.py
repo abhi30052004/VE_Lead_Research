@@ -40,18 +40,19 @@ def get_auth_config(request: Request):
 
 
 @router.post("/login")
-def login_demo_admin(
+def login_user(
     body: LoginRequest,
     request: Request,
     _rl: None = Depends(enforce_rate_limit("auth_login", get_settings().rate_limit_login_per_min)),
     db: Session = Depends(get_db),
 ):
-    """Authenticate configured demo admin account with Argon2id verification and issue a PAT session token."""
+    """Authenticate a database user (or configured demo admin) with Argon2id verification and issue a PAT session token."""
     settings = get_settings()
     req_id = get_request_id(request)
+    identifier = body.username.strip()
     forwarded_for = request.headers.get("x-forwarded-for", "")
     client_ip = forwarded_for.split(",")[0].strip() if forwarded_for else (request.client.host if request.client else "unknown")
-    guard_key = f"{client_ip}:{body.username.lower()}"
+    guard_key = f"{client_ip}:{identifier.lower()}"
 
     if login_guard.is_locked(guard_key):
         raise HTTPException(
@@ -59,23 +60,46 @@ def login_demo_admin(
             detail="Too many failed login attempts. Please try again later.",
         )
 
-    if not settings.demo_login_enabled:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Demo username/password login is disabled. Use a Personal Access Token.",
-        )
+    user = db.scalar(select(User).where(User.username == identifier))
+    if user is None:
+        user = db.scalar(select(User).where(User.email == identifier))
 
-    user_ok = hmac.compare_digest(body.username, settings.demo_admin_username)
-    pass_ok = verify_password(body.password, settings.demo_admin_password_hash)
-    if not (user_ok and pass_ok):
+    authenticated = False
+    if user is not None and user.is_active and user.password_hash:
+        authenticated = verify_password(body.password, user.password_hash)
+
+    if not authenticated and settings.demo_login_enabled:
+        user_ok = hmac.compare_digest(identifier, settings.demo_admin_username)
+        pass_ok = verify_password(body.password, settings.demo_admin_password_hash)
+        if user_ok and pass_ok:
+            authenticated = True
+            if user is None:
+                demo_email = f"{settings.demo_admin_username}@virtualemployee.local"
+                user = db.scalar(select(User).where(User.email == demo_email))
+                if user is None:
+                    user = User(
+                        username=settings.demo_admin_username,
+                        email=demo_email,
+                        full_name="Demo Administrator",
+                        password_hash=settings.demo_admin_password_hash,
+                        role="admin",
+                        is_active=True,
+                    )
+                    db.add(user)
+                    db.flush()
+                elif user.role != "admin":
+                    user.role = "admin"
+                    db.flush()
+
+    if not authenticated or user is None or not user.is_active:
         login_guard.record_failure(guard_key)
         db.add(
             AuditLog(
-                user_id=None,
-                actor=body.username[:120],
-                action="DEMO_LOGIN_FAILED",
+                user_id=user.id if user is not None else None,
+                actor=identifier[:120],
+                action="LOGIN_FAILED",
                 target_type="auth",
-                target_id=body.username[:120],
+                target_id=identifier[:120],
                 detail={"client_ip": client_ip},
                 request_id=req_id,
             )
@@ -87,28 +111,14 @@ def login_demo_admin(
         )
 
     login_guard.clear(guard_key)
-    demo_email = f"{settings.demo_admin_username}@virtualemployee.local"
-    user = db.scalar(select(User).where(User.email == demo_email))
-    if user is None:
-        user = User(
-            email=demo_email,
-            full_name="Demo Administrator",
-            role="admin",
-            is_active=True,
-        )
-        db.add(user)
-        db.flush()
-    elif user.role != "admin":
-        user.role = "admin"
-        db.flush()
 
     raw_token, token_hash = generate_token()
     expires_at = datetime.now(timezone.utc) + timedelta(hours=settings.access_token_default_ttl_hours)
     token_row = AccessToken(
         user_id=user.id,
-        name=f"demo-session-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}",
+        name=f"session-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}",
         token_hash=token_hash,
-        scopes=["read", "write", "admin", "mcp:read", "mcp:write"],
+        scopes=["read", "write", "admin", "mcp:read", "mcp:write"] if user.role == "admin" else ["read", "write"],
         expires_at=expires_at,
     )
     db.add(token_row)
@@ -117,7 +127,7 @@ def login_demo_admin(
         AuditLog(
             user_id=user.id,
             actor=user.email,
-            action="DEMO_LOGIN_SUCCESS",
+            action="LOGIN_SUCCESS",
             target_type="access_token",
             target_id=str(token_row.id),
             detail={"client_ip": client_ip},

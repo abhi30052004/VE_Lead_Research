@@ -118,14 +118,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
           </div>
         )}
 
-        {demoDisabled && (
-          <p className="text-sm text-slate-600">Demo sign-in is disabled for this deployment. Use a Personal Access Token to sign in.</p>
-        )}
-
-        <form onSubmit={handleLoginSubmit} noValidate hidden={demoDisabled} className="space-y-4">
+        <form onSubmit={handleLoginSubmit} noValidate className="space-y-4">
           <div>
             <label htmlFor="login-username" className="mb-1 block text-xs font-semibold text-slate-700">
-              Username
+              Username or Email
             </label>
             <input
               id="login-username"
@@ -165,13 +161,27 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
             </div>
           </div>
 
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
-          >
-            {submitting ? "Signing in..." : "Login"}
-          </button>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <button
+              type="submit"
+              disabled={submitting}
+              className="flex-1 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {submitting ? "Signing in..." : "Login"}
+            </button>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => {
+                setUsername(demoUsername || "admin");
+                setPassword(demoPassword || "admin123");
+                setErrorMsg("");
+              }}
+              className="rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
+            >
+              Autofill Admin Credentials
+            </button>
+          </div>
         </form>
 
         {authConfig?.demo_mode && demoUsername && (
@@ -207,16 +217,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
               >
                 {demoPassword ? `Log in as ${demoUsername}` : "Fill demo username"}
               </button>
-              {demoPassword && (
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={handleUseDemoCredentials}
-                  className="rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
-                >
-                  Fill credentials
-                </button>
-              )}
             </div>
           </div>
         )}

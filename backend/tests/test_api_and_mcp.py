@@ -376,6 +376,40 @@ def test_demo_username_password_login_logout_and_brute_force(client, auth_tokens
     get_settings.cache_clear()
 
 
+def test_seeded_db_admin_login_works_when_demo_mode_disabled(client, db_session, monkeypatch):
+    from app.core.bootstrap import ensure_bootstrap_admin
+    from app.core.config import get_settings
+    from app.core.rate_limit import login_guard
+    from app.db.models import User
+
+    login_guard.reset()
+    monkeypatch.setenv("DEMO_MODE", "false")
+    monkeypatch.setenv("DEMO_ADMIN_PASSWORD_HASH", "")
+    get_settings.cache_clear()
+
+    ensure_bootstrap_admin(db_session)
+    db_session.commit()
+
+    admin = db_session.query(User).filter(User.email == "admin@virtualemployee.local").one()
+    assert admin.username == "admin"
+    assert admin.password_hash
+
+    r_bad = client.post("/api/v1/auth/login", json={"username": "admin", "password": "wrong-password"})
+    assert r_bad.status_code == 401
+
+    r_user = client.post("/api/v1/auth/login", json={"username": "admin", "password": "admin123"})
+    assert r_user.status_code == 200
+    assert r_user.json()["data"]["user"]["email"] == "admin@virtualemployee.local"
+    assert r_user.json()["data"]["user"]["role"] == "admin"
+    assert r_user.json()["data"]["token"].startswith("ve_pat_")
+
+    r_email = client.post("/api/v1/auth/login", json={"username": "admin@virtualemployee.local", "password": "admin123"})
+    assert r_email.status_code == 200
+    assert r_email.json()["data"]["token"].startswith("ve_pat_")
+
+    login_guard.reset()
+
+
 def test_tavily_and_firecrawl_provider_status_states(client, auth_tokens, db_session, monkeypatch):
     import httpx
     from app.db.models import ProviderHealth, ProviderUsageLog
