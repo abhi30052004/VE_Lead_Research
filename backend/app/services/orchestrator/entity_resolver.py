@@ -10,6 +10,7 @@ from app.core.logging import get_logger
 from app.core.security import SSRFError, validate_url_ssrf
 from app.db.models import EntityCandidateRecord
 from app.schemas.research import EntityCandidate, EntityResolutionResult
+from app.services.agents.a1_website import _is_official_candidate
 from app.services.agents.base import create_evidence
 from app.services.pipeline.normalization import (
     analyze_email_domain,
@@ -266,7 +267,7 @@ def resolve_company_entity(
                     continue
                 hpsl = normalize_domain_psl(hit.url)
                 reg = hpsl.get("registered_domain")
-                if not reg:
+                if not reg or not _is_official_candidate(hit.url):
                     continue
                 ev = create_evidence(
                     db,

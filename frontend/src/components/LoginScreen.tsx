@@ -87,8 +87,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-12">
-      <div className="w-full max-w-md space-y-6 rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+    <main className="login-background flex min-h-screen items-center justify-center px-4 py-8 sm:py-12">
+      <div className="w-full max-w-md space-y-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-xl shadow-indigo-950/5 sm:p-8">
         <div className="flex flex-col items-center text-center">
           <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs">
             <ShieldCheck className="h-6 w-6" />
@@ -114,7 +114,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
 
         {isAuthConfigError && (
           <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
-            Unable to load backend auth configuration ({(authConfigError as Error)?.message || "connection failed"}). Verify <code>VITE_API_BASE</code> and backend CORS settings, or wait for the backend to wake up.
+            The sign-in service is unavailable. Please try again shortly. {(authConfigError as Error)?.message}
           </div>
         )}
 
@@ -252,6 +252,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
           )}
         </div>
       </div>
-    </div>
+    </main>
   );
 };

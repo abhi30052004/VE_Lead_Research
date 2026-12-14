@@ -36,7 +36,7 @@ class ReportMetadata(BaseModel):
     duration_seconds: float | None = None
     completion_status: str = "COMPLETED"
     providers_used: list[str] = Field(default_factory=list)
-    fact_check_passed: bool = True
+    fact_check_passed: bool = False
     fact_check_issues: list[str] = Field(default_factory=list)
     fact_check_retries: int = 0
 

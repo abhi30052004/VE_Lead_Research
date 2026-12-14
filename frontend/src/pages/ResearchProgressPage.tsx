@@ -1,8 +1,8 @@
-import React, { useEffect } from "react";
+import React from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Clock, RotateCcw, Square, XCircle } from "lucide-react";
-import { API_BASE, api, ResearchJobDetail, TERMINAL_JOB_STATUSES } from "../lib/api";
+import { api, ResearchJobDetail, TERMINAL_JOB_STATUSES } from "../lib/api";
 import { PageLoader } from "../components/PageLoader";
 import { CompanyReport } from "../components/CompanyReport";
 
@@ -40,7 +40,7 @@ function getStageState(
   if (run) {
     if (run.status === "COMPLETED") return "completed";
     if (run.status === "FAILED") return "failed";
-    return "running";
+    return TERMINAL_JOB_STATUSES.has(job.status) ? (job.status === "FAILED" ? "failed" : "pending") : "running";
   }
   if (stageKey === "QUEUED") return "completed";
   if (stageKey === "DISPATCHED") {
@@ -77,29 +77,8 @@ export const ResearchProgressPage: React.FC = () => {
   });
 
   const isWaitingInQueue = Boolean(job && (job.status === "QUEUED" || job.status === "DISPATCHED" || job.status === "RETRYING"));
-  const isLiveJob = Boolean(job && !TERMINAL_JOB_STATUSES.has(job.status));
-
-  useEffect(() => {
-    if (!activeJobId || !isLiveJob || typeof EventSource === "undefined") return;
-    const es = new EventSource(`${API_BASE}/research/${activeJobId}/events`);
-    const refresh = () => {
-      void qc.invalidateQueries({ queryKey: ["research-job", activeJobId] });
-    };
-    es.addEventListener("progress", refresh);
-    es.addEventListener("completed", () => {
-      refresh();
-      void qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
-      es.close();
-    });
-    es.addEventListener("cancelled", () => {
-      refresh();
-      es.close();
-    });
-    es.onerror = () => {
-      es.close();
-    };
-    return () => es.close();
-  }, [activeJobId, isLiveJob, qc]);
+  // api.getResearchJob polls with the Authorization header. Native EventSource
+  // cannot attach our PAT header and produced 401s on the protected SSE route.
   const health = useQuery({
     queryKey: ["health-ready"],
     queryFn: api.getHealthReady,
@@ -141,6 +120,11 @@ export const ResearchProgressPage: React.FC = () => {
   if (!job) return null;
 
   const isTerminal = TERMINAL_JOB_STATUSES.has(job.status);
+  const staleQueueFailure = job.status === "FAILED" && job.current_stage === "WAITING_FOR_WORKER";
+  const displayStage = staleQueueFailure ? "FAILED" : job.current_stage;
+  const displayError = staleQueueFailure
+    ? job.error_message?.replace(/^Queue dispatch delayed \(/, "Research execution failed (").replace(/ Retained safely for automatic retry\.$/, "")
+    : job.error_message;
   const actionError = retryMutation.error || cancelMutation.error;
   const recentJobs = stats?.recent_research || [];
   const queueDegraded = Boolean(health.data && !health.data.research_ready);
@@ -225,21 +209,24 @@ export const ResearchProgressPage: React.FC = () => {
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
           <span className="font-semibold text-slate-800">
-            Status: {job.status} ({job.current_stage})
+            Status: {job.status}{displayStage !== job.status ? ` (${displayStage})` : ""}
           </span>
           <span className="font-mono font-bold text-indigo-700">{job.progress_pct}%</span>
         </div>
-        <div className="h-3 w-full overflow-hidden rounded-full bg-slate-100">
-          <div className="h-full rounded-full bg-indigo-600 transition-all" style={{ width: `${job.progress_pct}%` }} />
+        <div role="progressbar" aria-label="Research progress" aria-valuenow={job.progress_pct} aria-valuemin={0} aria-valuemax={100} className="h-3 w-full overflow-hidden rounded-full bg-slate-100">
+          <div className={`h-full rounded-full transition-all ${job.status === "FAILED" ? "bg-rose-600" : "bg-indigo-600"}`} style={{ width: `${job.progress_pct}%` }} />
         </div>
         <div className="flex flex-wrap gap-4 text-[11px] text-slate-500">
           <span>Created: {new Date(job.created_at).toLocaleString()}</span>
           {job.dispatched_at && <span>Dispatched: {new Date(job.dispatched_at).toLocaleString()}</span>}
           {job.started_at && <span>Started: {new Date(job.started_at).toLocaleString()}</span>}
-          {job.completed_at && <span>Completed: {new Date(job.completed_at).toLocaleString()}</span>}
+          {job.completed_at && <span>{job.status === "FAILED" || job.status === "CANCELLED" ? "Ended" : "Completed"}: {new Date(job.completed_at).toLocaleString()}</span>}
         </div>
-        {job.error_message && (
-          <div className="rounded-lg bg-rose-50 p-3 text-xs text-rose-700">{job.error_message}</div>
+        {displayError && (
+          <div role="alert" className="break-words rounded-lg bg-rose-50 p-3 text-xs text-rose-700">
+            {displayError}
+            {job.status === "FAILED" && <p className="mt-2 font-medium">Research stopped before completion. Retry this job after the underlying issue is resolved.</p>}
+          </div>
         )}
       </div>
 

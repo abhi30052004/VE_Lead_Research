@@ -108,10 +108,10 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
           <h3 className="text-base font-semibold text-slate-900">Risk assessment and recommendation</h3>
           {report.research_metadata && (
             <span className="text-xs text-slate-500">
-              Completed: {report.research_metadata.completion_status}
+              Status: {report.research_metadata.completion_status}
               {report.research_metadata.duration_seconds !== null ? ` · ${report.research_metadata.duration_seconds}s` : ""}
               {report.research_metadata.providers_used.length > 0 ? ` · Providers: ${report.research_metadata.providers_used.join(", ")}` : ""}
-              {` · Fact-check: ${report.research_metadata.fact_check_passed ? "Passed" : "Partial"}`}
+              {` · Fact-check: ${!["COMPLETED", "PARTIAL"].includes(report.research_metadata.completion_status) ? "Not finalized" : report.research_metadata.fact_check_passed ? "Passed" : "Partial"}`}
             </span>
           )}
         </div>

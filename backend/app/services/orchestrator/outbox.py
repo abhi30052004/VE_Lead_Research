@@ -101,6 +101,12 @@ def enqueue_research_job(job_id: str, *, execution_id: str | None = None) -> Non
 
 
 def _record_dispatch_failure(ev: OutboxEvent, job: ResearchJob | None, exc: Exception) -> None:
+    # A worker may already have accepted (and even finished) the task. Execution
+    # failures must not be reclassified as broker failures or queued for delivery.
+    if job is not None and job.status in ("RUNNING", "RETRYING", "COMPLETED", "PARTIAL", "CANCELLED", "FAILED"):
+        ev.delivery_status = "DELIVERED"
+        ev.last_error = None
+        return
     err_text = str(exc)[:500]
     ev.last_error = err_text
     delay = min(60.0, 5.0 * (2 ** max(0, ev.attempts - 1))) + random.uniform(0.0, 3.0)
@@ -191,6 +197,11 @@ def dispatch_outbox_events(db: Session, *, limit: int = 20, respect_backoff: boo
                     _merge_lifecycle(job, dispatched_at=now.isoformat())
                     db.commit()
                     enqueue_research_job(job_id, execution_id=target_exec_id)
+                    # Eager execution uses a separate session. Return its actual
+                    # status to the API instead of the cached pre-run QUEUED state.
+                    db.refresh(job)
+                    if job.status in ("COMPLETED", "PARTIAL", "CANCELLED", "FAILED"):
+                        ev.delivery_status = "DELIVERED"
                 else:
                     ok, detail = check_redis_endpoint(settings.celery_broker_url, timeout=0.8)
                     if not ok:
@@ -212,6 +223,8 @@ def dispatch_outbox_events(db: Session, *, limit: int = 20, respect_backoff: boo
                     except Exception as pub_exc:
                         ev_recheck = db.scalar(select(OutboxEvent).where(OutboxEvent.id == ev_id))
                         job_recheck = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+                        if job_recheck is not None:
+                            db.refresh(job_recheck, with_for_update=True)
                         if ev_recheck is not None:
                             _record_dispatch_failure(ev_recheck, job_recheck, pub_exc)
                             db.commit()
@@ -247,6 +260,10 @@ def dispatch_outbox_events(db: Session, *, limit: int = 20, respect_backoff: boo
                 dispatched += 1
         except Exception as exc:
             queued_job = db.scalar(select(ResearchJob).where(ResearchJob.id == ev.job_id)) if ev.event_type == "RESEARCH_JOB_CREATED" and ev.job_id is not None else None
+            if queued_job is not None:
+                # expire_on_commit=False otherwise retains the pre-execution QUEUED
+                # snapshot after eager execution updates this job in another session.
+                db.refresh(queued_job, with_for_update=True)
             _record_dispatch_failure(ev, queued_job, exc)
             logger.warning("Outbox event %s failed (attempt %d): %s", ev.id, ev.attempts, exc)
     db.flush()

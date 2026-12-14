@@ -5,6 +5,7 @@ import { CheckCircle2, Plus, Search, Trash2, Upload } from "lucide-react";
 import { api, CsvImportResult, LeadCreateInput, LeadItem } from "../lib/api";
 import { PageLoader } from "../components/PageLoader";
 import { TriageBadge } from "../components/TriageBadge";
+import { Dialog } from "../components/Dialog";
 
 const ACTIVE_JOB_STATUSES = new Set(["QUEUED", "DISPATCHED", "RUNNING", "RETRYING"]);
 
@@ -191,14 +192,16 @@ export const LeadsPage: React.FC = () => {
           <p className="text-sm text-slate-500">Every new lead automatically triggers end-to-end verification & triage.</p>
         </div>
         <div className="flex items-center gap-2.5">
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+          <label className="relative inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-within:ring-2 focus-within:ring-indigo-500">
             <Upload className="h-4 w-4" />
             <span>{importMutation.isPending ? "Importing..." : "Import CSV"}</span>
-            <input type="file" accept=".csv" onChange={handleCsvChange} className="hidden" data-testid="csv-upload-input" />
+            <input aria-label="Import CSV" type="file" accept=".csv" disabled={importMutation.isPending} onChange={handleCsvChange} className="absolute inset-0 w-full cursor-pointer opacity-0" data-testid="csv-upload-input" />
           </label>
           <button
             type="button"
             onClick={() => setShowAddForm((v) => !v)}
+            aria-expanded={showAddForm}
+            aria-controls="lead-intake-form"
             className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
           >
             <Plus className="h-4 w-4" />
@@ -275,7 +278,7 @@ export const LeadsPage: React.FC = () => {
       )}
 
       {showAddForm && (
-        <form onSubmit={handleSubmit} className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+        <form id="lead-intake-form" onSubmit={handleSubmit} className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
           <h2 className="text-base font-semibold text-slate-900">New Lead Intake</h2>
           {createMutation.isError && (
             <div className="rounded-lg bg-rose-50 p-3 text-xs text-rose-700">
@@ -284,8 +287,10 @@ export const LeadsPage: React.FC = () => {
           )}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Company Name *</label>
+              <label htmlFor="lead-company-name" className="mb-1 block text-xs font-medium text-slate-700">Company Name *</label>
               <input
+                id="lead-company-name"
+                autoFocus
                 required
                 value={form.company_name}
                 onChange={(e) => setForm({ ...form, company_name: e.target.value })}
@@ -295,7 +300,7 @@ export const LeadsPage: React.FC = () => {
             </div>
             <div>
               <label htmlFor="lead-business-email" className="mb-1 block text-xs font-medium text-slate-700">
-                Business Email <span className="font-normal text-slate-400">(optional)</span>
+                Business Email <span className="font-normal text-slate-500">(optional)</span>
               </label>
               <input
                 id="lead-business-email"
@@ -325,8 +330,9 @@ export const LeadsPage: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Website (optional — auto-discovered if blank)</label>
+              <label htmlFor="lead-website" className="mb-1 block text-xs font-medium text-slate-700">Website (optional — auto-discovered if blank)</label>
               <input
+                id="lead-website"
                 value={form.website || ""}
                 onChange={(e) => setForm({ ...form, website: e.target.value })}
                 placeholder="https://acmesystems.com"
@@ -351,8 +357,9 @@ export const LeadsPage: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Research Depth</label>
+              <label htmlFor="lead-depth" className="mb-1 block text-xs font-medium text-slate-700">Research Depth</label>
               <select
+                id="lead-depth"
                 value={form.depth}
                 onChange={(e) => setForm({ ...form, depth: e.target.value as LeadCreateInput["depth"] })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
@@ -364,8 +371,9 @@ export const LeadsPage: React.FC = () => {
             </div>
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">Notes (kept internal, never sent to external LLMs)</label>
+            <label htmlFor="lead-notes" className="mb-1 block text-xs font-medium text-slate-700">Notes (kept internal, never sent to external LLMs)</label>
             <textarea
+              id="lead-notes"
               rows={2}
               value={form.notes || ""}
               onChange={(e) => setForm({ ...form, notes: e.target.value })}
@@ -392,9 +400,10 @@ export const LeadsPage: React.FC = () => {
       )}
 
       <div className="flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-64">
+        <div className="relative min-w-0 basis-full sm:flex-1 sm:basis-64">
           <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
           <input
+            aria-label="Search leads"
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="Search company, website, or industry..."
@@ -434,10 +443,15 @@ export const LeadsPage: React.FC = () => {
         ) : isError ? (
           <div className="p-6 text-sm text-rose-700">Error loading leads: {(error as Error).message}</div>
         ) : leads.length === 0 ? (
-          <div className="p-8 text-center text-sm text-slate-500">No leads matched your filters.</div>
+          <div className="p-10 text-center">
+            <Search className="mx-auto mb-3 h-7 w-7 text-indigo-500" />
+            <h2 className="text-base font-semibold text-slate-900">{q || tierFilter || statusFilter ? "No leads matched your filters." : "Start with your first lead"}</h2>
+            <p className="mt-2 text-sm text-slate-500">{q || tierFilter || statusFilter ? "Try a different search or clear your filters." : "Add a company or import a CSV to start researching."}</p>
+            {Boolean(q || tierFilter || statusFilter) && <button type="button" onClick={() => { setQ(""); setTierFilter(""); setStatusFilter(""); }} className="mt-4 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-indigo-700">Clear filters</button>}
+          </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
+            <table aria-label="Leads" className="w-full min-w-[720px] text-left text-sm">
               <thead className="bg-slate-50 text-xs uppercase text-slate-500">
                 <tr>
                   <th className="px-5 py-3">Company</th>
@@ -498,13 +512,8 @@ export const LeadsPage: React.FC = () => {
       </div>
 
       {deleteTarget && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="delete-lead-dialog-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
-        >
-          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl space-y-4">
+        <Dialog titleId="delete-lead-dialog-title" onClose={() => { if (!deleteMutation.isPending) setDeleteTarget(null); }}>
+          <div className="space-y-4">
             <h2 id="delete-lead-dialog-title" className="text-base font-semibold text-slate-900">
               Remove Lead
             </h2>
@@ -538,7 +547,7 @@ export const LeadsPage: React.FC = () => {
               </button>
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
     </div>
   );

@@ -283,19 +283,22 @@ def run_a5_risk_investigator(
 
     if website_report.identity_alignment == "MISMATCH":
         web_evs = valid_evs(website_report.evidence_ids[:2])
+        has_supplied_or_resolved = bool(website_report.supplied_url) or (
+            entity_resolution is not None and entity_resolution.status == "RESOLVED"
+        )
         add_flag(
             "identity:website_alignment_mismatch",
             RiskFlagOut(
                 category="identity_conflict",
-                severity="HIGH",
+                severity="HIGH" if has_supplied_or_resolved else "MEDIUM",
                 status="PRESENT",
                 title="Website identity mismatch",
                 description=website_report.identity_comparison_notes or "Crawled website identity does not align with submitted company details.",
                 evidence_ids=web_evs,
-                confidence=0.85,
+                confidence=0.85 if has_supplied_or_resolved else 0.65,
                 signal_type="CONFLICT",
                 evidence_strength="MODERATE" if web_evs else "WEAK",
-                escalate_for_review=bool(web_evs),
+                escalate_for_review=bool(web_evs and has_supplied_or_resolved),
             ),
         )
 

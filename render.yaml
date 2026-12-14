@@ -50,7 +50,9 @@ services:
       - key: MAX_PAID_API_COST_USD
         value: "0"
       - key: LLM_PROVIDER
-        value: auto
+        value: groq
+      - key: OLLAMA_BASE_URL
+        value: ""
       - key: GROQ_FREE_TIER_ENABLED
         value: "true"
       - key: GROQ_API_KEY
@@ -118,7 +120,9 @@ services:
       - key: MAX_PAID_API_COST_USD
         value: "0"
       - key: LLM_PROVIDER
-        value: auto
+        value: groq
+      - key: OLLAMA_BASE_URL
+        value: ""
       - key: GROQ_FREE_TIER_ENABLED
         value: "true"
       - key: GROQ_API_KEY

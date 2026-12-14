@@ -55,6 +55,20 @@ _NON_OFFICIAL_HOSTS = {
     "bloomberg.com",
     "glassdoor.com",
     "yelp.com",
+    "gleif.org",
+    "sec.gov",
+    "companieshouse.gov.uk",
+    "gov.uk",
+    "abr.business.gov.au",
+    "orgbook.gov.bc.ca",
+    "opencorporates.com",
+    "dnb.com",
+    "zoominfo.com",
+    "apollo.io",
+    "pitchbook.com",
+    "tracxn.com",
+    "zaubacorp.com",
+    "tofler.in",
 }
 
 

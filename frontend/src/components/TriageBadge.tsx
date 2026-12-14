@@ -29,7 +29,7 @@ export const TriageBadge: React.FC<Props> = ({ tier, action, insufficientData, r
       className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${styles}`}
     >
       <span>{tier}</span>
-      {action && <span className="opacity-75">· {action}</span>}
+      {action && <span>· {action}</span>}
       {insufficientData && (
         <span className="rounded bg-white/80 px-1 text-[10px] font-medium text-amber-800">Insufficient data</span>
       )}

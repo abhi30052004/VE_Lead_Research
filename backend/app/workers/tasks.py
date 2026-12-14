@@ -33,7 +33,7 @@ def run_research_job_task(self, job_id: str, execution_id: str | None = None) ->
     except Exception as exc:
         logger.exception("Research task error for %s: %s", job_id, exc)
         eager = getattr(self.request, "called_directly", False) or get_settings().celery_task_always_eager
-        non_recoverable = isinstance(exc, ValueError)
+        non_recoverable = isinstance(exc, (ValueError, TypeError))
         try:
             job_uuid = uuid.UUID(job_id)
         except ValueError:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -21,7 +20,6 @@ from app.services.agents.a1_website import run_a1_website_investigator
 from app.services.agents.a2_legal import run_a2_legal_investigator
 from app.services.agents.a3_reputation import run_a3_reputation_investigator
 from app.services.agents.base import create_evidence
-from app.services.orchestrator.budget_manager import SharedResearchBudget
 from app.services.pipeline.cross_verifier import ConflictDraft
 from app.services.pipeline.curator import CollectedEvidenceBundle
 from app.services.providers.search import search_web_public
@@ -162,7 +160,6 @@ def run_targeted_re_research(
     reusing existing valid evidence and reformulating unsuccessful queries.
     """
     settings = get_settings()
-    budget = SharedResearchBudget(depth=depth)
     updates: dict[str, Any] = {
         "re_research_round": re_research_round + 1,
         "targeted_queries_tried": [],
@@ -171,14 +168,14 @@ def run_targeted_re_research(
 
     # Retry A1 only if website was unreachable and we have a candidate URL or search fallback
     if "a1_website" in quality_gate.stages_to_retry and not website_report.reachable:
-        w_rep, pages, _ = run_a1_website_investigator(
+        w_rep, pages = run_a1_website_investigator(
             db,
             company_id=company_id,
             job_id=job_id,
             company_name=company_name,
+            country=country,
             supplied_website=supplied_website or website_report.discovered_url,
             max_pages=max_pages,
-            budget=budget,
         )
         updates["website_report"] = w_rep.model_dump()
         if pages:
@@ -187,26 +184,25 @@ def run_targeted_re_research(
 
     # Retry A2 only if registry was unavailable
     if "a2_legal" in quality_gate.stages_to_retry:
-        l_rep, _ = run_a2_legal_investigator(
+        l_rep = run_a2_legal_investigator(
             db,
             company_id=company_id,
             job_id=job_id,
             company_name=company_name,
             country=country,
-            budget=budget,
+            website_report=website_report,
         )
         updates["legal_report"] = l_rep.model_dump()
 
     # Retry A3 / alternative search queries
-    if "a3_reputation" in quality_gate.stages_to_retry and not reputation_report.search_available:
-        r_rep, hits, _ = run_a3_reputation_investigator(
+    if "a3_reputation" in quality_gate.stages_to_retry:
+        r_rep, hits = run_a3_reputation_investigator(
             db,
             company_id=company_id,
             job_id=job_id,
             company_name=company_name,
-            official_domain=website_report.domain,
-            website_social_links=website_report.social_links,
-            budget=budget,
+            country=country,
+            website_report=website_report,
         )
         updates["reputation_report"] = r_rep.model_dump()
         if hits:
@@ -215,11 +211,11 @@ def run_targeted_re_research(
     # Reformulated follow-up queries (skipping already-tried queries)
     new_queries: list[str] = []
     for q in quality_gate.reformulated_queries:
-        if q in tried_queries:
+        if q in tried_queries or q in new_queries:
             continue
         new_queries.append(q)
         try:
-            hits = search_web_public(q, max_results=3, db=db)
+            hits = search_web_public(db, q, max_results=3, job_id=job_id)
             for h in hits[:2]:
                 create_evidence(
                     db,
