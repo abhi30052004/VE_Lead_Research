@@ -35,6 +35,7 @@ def get_auth_config(request: Request):
     data = AuthConfigResponse(
         demo_mode=enabled,
         demo_username=settings.demo_admin_username if enabled else None,
+        app_env=settings.app_env,
     ).model_dump(mode="json")
     return ok_response(data, request_id=get_request_id(request))
 

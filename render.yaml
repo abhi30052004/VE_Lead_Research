@@ -72,11 +72,11 @@ services:
       - key: TAVILY_API_KEY
         sync: false
       - key: TAVILY_MONTHLY_LIMIT
-        value: "0"
+        value: "1000"
       - key: FIRECRAWL_API_KEY
         sync: false
       - key: FIRECRAWL_MONTHLY_LIMIT
-        value: "0"
+        value: "500"
       - key: COMPANIES_HOUSE_API_KEY
         sync: false
       - key: SEC_EDGAR_USER_AGENT
@@ -148,11 +148,11 @@ services:
       - key: TAVILY_API_KEY
         sync: false
       - key: TAVILY_MONTHLY_LIMIT
-        value: "0"
+        value: "1000"
       - key: FIRECRAWL_API_KEY
         sync: false
       - key: FIRECRAWL_MONTHLY_LIMIT
-        value: "0"
+        value: "500"
       - key: COMPANIES_HOUSE_API_KEY
         sync: false
       - key: SEC_EDGAR_USER_AGENT

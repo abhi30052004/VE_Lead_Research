@@ -142,15 +142,16 @@ def search_web_public(
                 provider_manager.finalize_reservation(
                     db, res_ddg, provider="duckduckgo", operation="search", job_id=job_id, success=True, latency_ms=lat
                 )
-                provider_manager.put_cached(
-                    db,
-                    "search",
-                    f"v2:{norm_q}:{max_results}",
-                    norm_q,
-                    {"provider": "duckduckgo", "hits": [h.__dict__ for h in hits]},
-                    settings.cache_ttl_search_seconds,
-                )
-                return hits
+                if hits:  # don't cache or return an empty DuckDuckGo result
+                    provider_manager.put_cached(
+                        db,
+                        "search",
+                        f"v2:{norm_q}:{max_results}",
+                        norm_q,
+                        {"provider": "duckduckgo", "hits": [h.__dict__ for h in hits]},
+                        settings.cache_ttl_search_seconds,
+                    )
+                    return hits
             except Exception as exc:
                 lat = int((time.perf_counter() - t0) * 1000)
                 provider_manager.finalize_reservation(
@@ -158,6 +159,8 @@ def search_web_public(
                 )
                 logger.warning("DuckDuckGo fallback search failed: %s", exc)
 
+    # Registry and knowledge-base records are never returned as web search hits; Wikidata/GLEIF are
+    # used by entity resolution and A2, where identity and ownership are checked.
     raise SearchUnavailable("Public search was unavailable through the configured providers")
 
 

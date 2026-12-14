@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     direct_database_url: str = ""
     test_database_url: str = ""
     test_direct_database_url: str = ""
+    production_database_host: str = ""
     db_pool_size: int = Field(default=5, ge=1, le=20)
     db_max_overflow: int = Field(default=5, ge=0, le=20)
     db_pool_timeout_seconds: int = Field(default=15, ge=1, le=120)
@@ -231,6 +232,23 @@ class Settings(BaseSettings):
                 raise ValueError("DATABASE_URL (pooled Neon PostgreSQL) is required outside test mode.")
             if not direct_url:
                 raise ValueError("DIRECT_DATABASE_URL (direct Neon PostgreSQL) is required outside test mode.")
+
+        prod_host = (self.production_database_host or "").strip().lower()
+        if prod_host and self.app_env in ("development", "test"):
+            for label, candidate in (
+                ("DATABASE_URL", db_url),
+                ("DIRECT_DATABASE_URL", direct_url),
+                ("TEST_DATABASE_URL", test_url),
+                ("TEST_DIRECT_DATABASE_URL", test_direct_url),
+            ):
+                if not candidate:
+                    continue
+                host = (urllib.parse.urlparse(candidate).hostname or "").lower()
+                if host == prod_host or prod_host in host:
+                    raise ValueError(
+                        f"{label}: refusing to use production database host '{host}' when APP_ENV={self.app_env}. "
+                        "Use a separate Neon dev/test branch."
+                    )
 
         if self.free_only_mode:
             if self.allow_paid_providers:
