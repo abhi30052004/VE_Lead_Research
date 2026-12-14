@@ -478,3 +478,54 @@ def test_dev_mode_refuses_production_database_host_when_configured():
         production_database_host="ep-prod-123",
     )
     assert dev_settings.app_env == "development"
+
+
+def test_wikidata_fallback_discovers_official_website_and_wikipedia(monkeypatch):
+    import httpx
+    from app.services.providers import search as search_mod
+
+    class _FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, params=None):
+            action = (params or {}).get("action")
+            if action == "wbsearchentities":
+                return _FakeResp(200, {"search": [{"id": "Q764509"}]})
+            return _FakeResp(
+                200,
+                {
+                    "entities": {
+                        "Q764509": {
+                            "labels": {"en": {"value": "Tata Consultancy Services"}},
+                            "descriptions": {"en": {"value": "Indian multinational IT services and consulting company"}},
+                            "claims": {
+                                "P856": [{"mainsnak": {"datavalue": {"value": "https://www.tcs.com"}}}]
+                            },
+                            "sitelinks": {"enwiki": {"title": "Tata Consultancy Services"}},
+                        }
+                    }
+                },
+            )
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+    hits = search_mod._search_wikidata_and_wikipedia('"Tata Consultancy Services" official website', 5, 10)
+    assert len(hits) == 2
+    assert hits[0].url == "https://tcs.com/"
+    assert hits[0].provider == "wikidata"
+    assert hits[1].url == "https://en.wikipedia.org/wiki/Tata_Consultancy_Services"
+    assert hits[1].provider == "wikipedia"

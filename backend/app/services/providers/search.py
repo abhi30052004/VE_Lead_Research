@@ -175,15 +175,16 @@ def search_web_public(
                 provider_manager.finalize_reservation(
                     db, res_ddg, provider="duckduckgo", operation="search", job_id=job_id, success=True, latency_ms=lat
                 )
-                provider_manager.put_cached(
-                    db,
-                    "search",
-                    f"{norm_q}:{max_results}",
-                    norm_q,
-                    {"provider": "duckduckgo", "hits": [h.__dict__ for h in hits]},
-                    settings.cache_ttl_search_seconds,
-                )
-                return hits
+                if hits:
+                    provider_manager.put_cached(
+                        db,
+                        "search",
+                        f"{norm_q}:{max_results}",
+                        norm_q,
+                        {"provider": "duckduckgo", "hits": [h.__dict__ for h in hits]},
+                        settings.cache_ttl_search_seconds,
+                    )
+                    return hits
             except Exception as exc:
                 lat = int((time.perf_counter() - t0) * 1000)
                 provider_manager.finalize_reservation(
@@ -191,25 +192,35 @@ def search_web_public(
                 )
                 logger.warning("DuckDuckGo fallback search failed: %s", exc)
 
-    # 4. Authoritative open public entity fallback (GLEIF API) when web search is unavailable or disabled
+    # 4. Authoritative open public entity fallback (Wikidata/Wikipedia + GLEIF) when web search yields no hits
+    fallback_hits: list[SearchHit] = []
+    try:
+        wiki_hits = _search_wikidata_and_wikipedia(norm_q, max_results, settings.provider_timeout_seconds)
+        fallback_hits.extend(wiki_hits)
+    except Exception as exc:
+        logger.debug("Wikidata/Wikipedia public search fallback skipped/failed: %s", exc)
+
     if provider_manager.is_provider_configured("gleif"):
         try:
             auth_hits = provider_manager.execute_with_policy(
                 "gleif",
                 lambda: _search_gleif_public(norm_q, max_results, settings.provider_timeout_seconds),
             )
-            if auth_hits:
-                provider_manager.put_cached(
-                    db,
-                    "search",
-                    f"{norm_q}:{max_results}",
-                    norm_q,
-                    {"provider": "gleif", "hits": [h.__dict__ for h in auth_hits]},
-                    settings.cache_ttl_search_seconds,
-                )
-                return auth_hits
+            fallback_hits.extend(auth_hits)
         except Exception as exc:
             logger.debug("GLEIF public search fallback skipped/failed: %s", exc)
+
+    fallback_hits = _dedupe_hits(fallback_hits, max_results)
+    if fallback_hits:
+        provider_manager.put_cached(
+            db,
+            "search",
+            f"{norm_q}:{max_results}",
+            norm_q,
+            {"provider": "public_fallback", "hits": [h.__dict__ for h in fallback_hits]},
+            settings.cache_ttl_search_seconds,
+        )
+        return fallback_hits
 
     raise SearchUnavailable("Public search was unavailable through the configured providers")
 
@@ -371,3 +382,108 @@ def _unwrap_ddg_url(href: str) -> str:
         if uddg:
             return unquote(uddg[0])
     return href
+
+
+def _clean_entity_search_term(query: str) -> str:
+    import re
+
+    cleaned = re.sub(r"\bsite:\S+", " ", query, flags=re.IGNORECASE)
+    cleaned = cleaned.replace('"', " ")
+    cleaned = re.sub(
+        r"\b(official website|official site|company|news|regulatory|legal|linkedin|headquarters)\b",
+        " ",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _search_wikidata_and_wikipedia(query: str, max_results: int, timeout: int) -> list[SearchHit]:
+    """Query Wikidata & Wikipedia public APIs for official website (P856) and entity summary without API keys."""
+    term = _clean_entity_search_term(query)
+    if len(term) < 2:
+        return []
+
+    headers = {
+        "User-Agent": "VE-Lead-Research/1.0 (https://virtualemployee.com)",
+        "Accept": "application/json",
+    }
+    hits: list[SearchHit] = []
+    with httpx.Client(timeout=min(max(timeout, 3), 10), follow_redirects=False, headers=headers) as client:
+        sr = client.get(
+            "https://www.wikidata.org/w/api.php",
+            params={
+                "action": "wbsearchentities",
+                "search": term,
+                "language": "en",
+                "format": "json",
+                "limit": 3,
+            },
+        )
+        if sr.status_code != 200:
+            return []
+        search_items = sr.json().get("search") or []
+        qids = [item.get("id") for item in search_items if item.get("id")]
+        if not qids:
+            return []
+
+        er = client.get(
+            "https://www.wikidata.org/w/api.php",
+            params={
+                "action": "wbgetentities",
+                "ids": "|".join(qids[:3]),
+                "props": "claims|descriptions|sitelinks|labels",
+                "languages": "en",
+                "format": "json",
+            },
+        )
+        if er.status_code != 200:
+            return []
+        entities = er.json().get("entities") or {}
+
+        for qid in qids[:3]:
+            ent = entities.get(qid) or {}
+            label = ((ent.get("labels") or {}).get("en") or {}).get("value") or term
+            desc = ((ent.get("descriptions") or {}).get("en") or {}).get("value") or ""
+            claims = ent.get("claims") or {}
+
+            # P856 = official website
+            for claim in claims.get("P856") or []:
+                val = ((claim.get("mainsnak") or {}).get("datavalue") or {}).get("value")
+                if isinstance(val, str) and val.startswith(("http://", "https://")):
+                    hits.append(
+                        SearchHit(
+                            title=sanitize_untrusted_text(f"{label} — Official Website", max_len=240),
+                            url=_normalize_hit_url(val),
+                            snippet=sanitize_untrusted_text(
+                                desc or f"Official website recorded in Wikidata for {label}.",
+                                max_len=800,
+                            ),
+                            provider="wikidata",
+                            verified=False,
+                            is_search_snippet=True,
+                        )
+                    )
+                    break
+
+            enwiki = ((ent.get("sitelinks") or {}).get("enwiki") or {}).get("title")
+            if enwiki:
+                wiki_url = f"https://en.wikipedia.org/wiki/{quote_plus(enwiki.replace(' ', '_'))}"
+                hits.append(
+                    SearchHit(
+                        title=sanitize_untrusted_text(f"{label} — Wikipedia", max_len=240),
+                        url=wiki_url,
+                        snippet=sanitize_untrusted_text(
+                            desc or f"Wikipedia article for {label}.",
+                            max_len=800,
+                        ),
+                        provider="wikipedia",
+                        verified=False,
+                        is_search_snippet=True,
+                    )
+                )
+
+            if len(hits) >= max_results:
+                break
+
+    return hits[:max_results]
