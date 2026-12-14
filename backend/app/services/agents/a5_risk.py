@@ -47,17 +47,42 @@ def run_a5_risk_investigator(
 
     # 1. Website availability & authenticity
     if not website_report.reachable:
-        flags.append(
-            RiskFlagOut(
-                category="website_authenticity",
-                severity="HIGH",
-                status="PRESENT",
-                title="Website unreachable or unverified",
-                description="No reachable official website could be verified for this lead.",
-                evidence_ids=filter_valid_evidence_ids(website_report.evidence_ids[:2], valid_evidence_ids),
-                confidence=0.85,
+        if website_report.http_status == 404:
+            flags.append(
+                RiskFlagOut(
+                    category="website_authenticity",
+                    severity="LOW",
+                    status="UNKNOWN",
+                    title="Website page returned HTTP 404",
+                    description="The supplied URL returned HTTP 404 (page not found). A 404 response alone is not treated as an adverse integrity signal.",
+                    evidence_ids=filter_valid_evidence_ids(website_report.evidence_ids[:2], valid_evidence_ids),
+                    confidence=0.75,
+                )
             )
-        )
+        elif website_report.http_status in (401, 403, 429):
+            flags.append(
+                RiskFlagOut(
+                    category="website_authenticity",
+                    severity="LOW",
+                    status="UNKNOWN",
+                    title=f"Public website access restricted (HTTP {website_report.http_status})",
+                    description="Automated crawler access was restricted by the target website; human verification is recommended.",
+                    evidence_ids=filter_valid_evidence_ids(website_report.evidence_ids[:2], valid_evidence_ids),
+                    confidence=0.75,
+                )
+            )
+        else:
+            flags.append(
+                RiskFlagOut(
+                    category="website_authenticity",
+                    severity="HIGH",
+                    status="PRESENT",
+                    title="Website unreachable or unverified",
+                    description="No reachable official website could be verified for this lead.",
+                    evidence_ids=filter_valid_evidence_ids(website_report.evidence_ids[:2], valid_evidence_ids),
+                    confidence=0.85,
+                )
+            )
     if website_report.is_parked:
         flags.append(
             RiskFlagOut(

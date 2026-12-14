@@ -13,7 +13,15 @@ from app.schemas.reports import (
     CompanyReport, ReportCompany, ReportDecision, ReportEditorialSelection, ReportFinding, ReportJob,
     ReportScores, ReportSection, ReportSource, Verification,
 )
-from app.schemas.research import BusinessActivityReport, LegalReport, OpportunityReport, ReputationReport, WebsiteReport
+from app.schemas.research import (
+    BusinessActivityReport,
+    FinancialReport,
+    LegalReport,
+    OpportunityReport,
+    RegulatoryNewsReport,
+    ReputationReport,
+    WebsiteReport,
+)
 from app.services.agents.a6_opportunity import VE_SERVICE_CATALOG
 from app.services.llm import llm_manager
 from app.services.pipeline.curator import normalize_source_url
@@ -101,11 +109,12 @@ def _source_list(
         ):
             excluded += 1
             continue
+        primary_reg_ev = item.source_type in ("financial_sec_edgar", "financial_companies_house", "regulatory_official")
         status: Verification = "UNKNOWN"
         if item.verification_status != "UNVERIFIED":
             status = (
                 "VERIFIED"
-                if item.verification_status == "VERIFIED" and (published_page or domain_check or registry_match)
+                if item.verification_status == "VERIFIED" and (published_page or domain_check or registry_match or primary_reg_ev)
                 else "PARTIALLY_VERIFIED"
             )
         if key not in groups:
@@ -154,6 +163,8 @@ def build_company_report(
     registry = LegalReport.model_validate(partial.get("a2_legal") or {"country": company.country, "coverage_status": "NOT_COVERED"})
     reputation = ReputationReport.model_validate(partial.get("a3_reputation") or {})
     business = BusinessActivityReport.model_validate(partial.get("a4_business") or {})
+    financial = FinancialReport.model_validate(partial.get("a7_financial") or {}) if "a7_financial" in partial else None
+    reg_news = RegulatoryNewsReport.model_validate(partial.get("a8_regulatory") or {}) if "a8_regulatory" in partial else None
     opportunity = OpportunityReport.model_validate(partial.get("a6_opportunity") or {})
     registry_ids = set(registry.evidence_ids) if registry.match_found and (
         normalize_company_name(registry.legal_name or "") == normalize_company_name(company.name)
@@ -239,6 +250,49 @@ def build_company_report(
                 grouped["business"].append(finding("Publicly described project or client", claim, "PARTIALLY_VERIFIED", matching))
     if not grouped["business"]:
         grouped["business"].append(finding("Company activity", "Available evidence did not establish specific business activities."))
+    if financial is not None:
+        fin_ids = [eid for eid in financial.evidence_ids if eid in source_index]
+        if financial.disclosure_status != "NOT_AVAILABLE" and financial.revenue_display and fin_ids:
+            grouped["business"].append(
+                finding(
+                    "Reported financials",
+                    f"{financial.revenue_display} ({financial.reporting_period or 'latest period'}); maturity: {financial.business_maturity}.",
+                    "VERIFIED" if financial.verification_status == "VERIFIED" else "PARTIALLY_VERIFIED",
+                    fin_ids[:3],
+                )
+            )
+        else:
+            size_note = f" {financial.estimated_company_size_range}." if financial.estimated_company_size_range else ""
+            grouped["business"].append(
+                finding(
+                    "Financial disclosures",
+                    f"Disclosure status: {financial.disclosure_status}; business maturity: {financial.business_maturity}.{size_note}",
+                    "PARTIALLY_VERIFIED" if fin_ids else "UNKNOWN",
+                    fin_ids[:2],
+                )
+            )
+
+    if reg_news is not None:
+        reg_ids = [eid for eid in reg_news.evidence_ids if eid in source_index]
+        if reg_news.material_regulatory_actions:
+            grouped["risk"].append(
+                finding(
+                    "Regulatory notices",
+                    "; ".join(reg_news.material_regulatory_actions[:3]),
+                    "PARTIALLY_VERIFIED" if reg_ids else "UNKNOWN",
+                    reg_ids[:3],
+                    severity="HIGH",
+                )
+            )
+        elif reg_ids:
+            grouped["reputation"].append(
+                finding(
+                    "News & regulatory screening",
+                    f"Reviewed {len(reg_news.items)} public news/regulatory record(s); {reg_news.absence_caveat}",
+                    "PARTIALLY_VERIFIED",
+                    reg_ids[:3],
+                )
+            )
 
     checks = _deduplicate([
         finding(item.field.replace("_", " ").capitalize(), item.description, "CONFLICTING", item.evidence_ids, item.confidence, item.severity)
@@ -276,7 +330,7 @@ def build_company_report(
             refs = list(dict.fromkeys(eid for ids in signals.values() for eid in ids))
             grouped["opportunity"].append(finding(
                 item.service_area,
-                f"Public website content mentions {basis}. Confirm any need for this service during discovery.",
+                f"{item.suitability.title()} opportunity (inferred): public website content mentions {basis}. Confirm any need for this service during discovery.",
                 "INFERRED", refs or supporting_pages(item.service_area), min(item.confidence, 0.6),
             ))
     if not grouped["opportunity"]:
@@ -313,6 +367,8 @@ def build_company_report(
         executive_summary=highlights, sections=sections, verification=checks,
         scores=ReportScores.model_validate(scorecard, from_attributes=True) if scorecard else None,
         score_factors=factors, triage=_decision(triage), important_sources=important, sources=sources,
+        financial_intelligence=financial.model_dump(mode="json") if financial is not None else None,
+        regulatory_news_intelligence=reg_news.model_dump(mode="json") if reg_news is not None else None,
         limitations=list(dict.fromkeys(limitations)), disclaimer=DISCLAIMER,
     )
 

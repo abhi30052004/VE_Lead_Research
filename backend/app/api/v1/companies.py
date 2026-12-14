@@ -36,40 +36,61 @@ def list_companies(
     q: str | None = Query(default=None),
     country: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     _user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    stmt = select(Company).order_by(Company.updated_at.desc())
+    latest_job_id = (
+        select(ResearchJob.id)
+        .where(ResearchJob.company_id == Company.id)
+        .order_by(ResearchJob.created_at.desc(), ResearchJob.id.desc())
+        .limit(1)
+        .correlate(Company)
+        .scalar_subquery()
+    )
+    stmt = (
+        select(
+            Company,
+            ResearchJob.id,
+            ResearchJob.status,
+            TriageDecision.tier,
+            TriageDecision.action,
+            Scorecard.risk,
+            Scorecard.opportunity,
+        )
+        .outerjoin(ResearchJob, ResearchJob.id == latest_job_id)
+        .outerjoin(TriageDecision, TriageDecision.job_id == ResearchJob.id)
+        .outerjoin(Scorecard, Scorecard.job_id == ResearchJob.id)
+        .order_by(Company.updated_at.desc(), Company.id.desc())
+    )
     if q:
         like = f"%{q.strip()}%"
         stmt = stmt.where(or_(Company.name.ilike(like), Company.domain.ilike(like)))
     if country:
         stmt = stmt.where(Company.country == country.upper())
-    companies = list(db.scalars(stmt.limit(limit)).all())
-    items = []
-    for c in companies:
-        latest_job = db.scalar(
-            select(ResearchJob).where(ResearchJob.company_id == c.id).order_by(ResearchJob.created_at.desc())
-        )
-        triage = db.scalar(select(TriageDecision).where(TriageDecision.job_id == latest_job.id)) if latest_job else None
-        scorecard = db.scalar(select(Scorecard).where(Scorecard.job_id == latest_job.id)) if latest_job else None
-        items.append(
-            {
-                "id": str(c.id),
-                "name": c.name,
-                "domain": c.domain,
-                "country": c.country,
-                "industry": c.industry,
-                "latest_job_id": str(latest_job.id) if latest_job else None,
-                "latest_job_status": latest_job.status if latest_job else None,
-                "triage_tier": triage.tier if triage else None,
-                "triage_action": triage.action if triage else None,
-                "risk_score": scorecard.risk if scorecard else None,
-                "opportunity_score": scorecard.opportunity if scorecard else None,
-                "updated_at": c.updated_at.isoformat(),
-            }
-        )
-    return ok_response(items, request_id=get_request_id(request))
+    rows = db.execute(stmt.offset(offset).limit(limit)).all()
+    items = [
+        {
+            "id": str(c.id),
+            "name": c.name,
+            "domain": c.domain,
+            "country": c.country,
+            "industry": c.industry,
+            "latest_job_id": str(job_id) if job_id else None,
+            "latest_job_status": job_status,
+            "triage_tier": tier,
+            "triage_action": action,
+            "risk_score": risk,
+            "opportunity_score": opportunity,
+            "updated_at": c.updated_at.isoformat(),
+        }
+        for c, job_id, job_status, tier, action, risk, opportunity in rows
+    ]
+    return ok_response(
+        items,
+        request_id=get_request_id(request),
+        meta={"count": len(items), "limit": limit, "offset": offset},
+    )
 
 
 @router.get("/{company_id}")
@@ -281,6 +302,8 @@ def get_company_intelligence(
 def get_company_research_history(
     company_id: uuid.UUID,
     request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     _user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
@@ -298,7 +321,9 @@ def get_company_research_history(
         .outerjoin(TriageDecision, TriageDecision.job_id == ResearchJob.id)
         .outerjoin(Scorecard, Scorecard.job_id == ResearchJob.id)
         .where(ResearchJob.company_id == company_id)
-        .order_by(ResearchJob.created_at.desc())
+        .order_by(ResearchJob.created_at.desc(), ResearchJob.id.desc())
+        .offset(offset)
+        .limit(limit)
     )
     history = []
     for j, tier, action, risk, opportunity, ev_count in jobs:
@@ -318,7 +343,11 @@ def get_company_research_history(
                 "completed_at": j.completed_at.isoformat() if j.completed_at else None,
             }
         )
-    return ok_response(history, request_id=get_request_id(request))
+    return ok_response(
+        history,
+        request_id=get_request_id(request),
+        meta={"count": len(history), "limit": limit, "offset": offset},
+    )
 
 
 @router.delete("/{company_id}")

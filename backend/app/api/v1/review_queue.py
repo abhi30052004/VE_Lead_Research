@@ -17,7 +17,9 @@ def list_review_queue(
     request: Request,
     tier: str | None = Query(default=None),
     insufficient_data: bool | None = Query(default=None),
+    job_status: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     _user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
@@ -29,15 +31,17 @@ def list_review_queue(
         .outerjoin(Scorecard, Scorecard.job_id == TriageDecision.job_id)
         .where(ResearchJob.status.in_(["COMPLETED", "PARTIAL"]))
         .where(or_(TriageDecision.tier.in_(["MEDIUM", "HIGH"]), TriageDecision.insufficient_data.is_(True)))
-        .order_by(TriageDecision.updated_at.desc())
+        .order_by(TriageDecision.updated_at.desc(), TriageDecision.id.desc())
     )
     if tier:
         stmt = stmt.where(TriageDecision.tier == tier.upper())
     if insufficient_data is not None:
         stmt = stmt.where(TriageDecision.insufficient_data.is_(insufficient_data))
+    if job_status:
+        stmt = stmt.where(ResearchJob.status == job_status.upper())
 
     items = []
-    for td, name, domain, country, job_status, risk, identity, coverage in db.execute(stmt.limit(limit)):
+    for td, name, domain, country, job_status, risk, identity, coverage in db.execute(stmt.offset(offset).limit(limit)):
         items.append(
             {
                 "job_id": str(td.job_id),
@@ -59,4 +63,8 @@ def list_review_queue(
                 "updated_at": td.updated_at.isoformat(),
             }
         )
-    return ok_response(items, request_id=get_request_id(request))
+    return ok_response(
+        items,
+        request_id=get_request_id(request),
+        meta={"count": len(items), "limit": limit, "offset": offset},
+    )

@@ -9,6 +9,7 @@ import { DashboardPage } from "../pages/DashboardPage";
 import { LeadsPage } from "../pages/LeadsPage";
 import { ResearchProgressPage } from "../pages/ResearchProgressPage";
 import { ReviewQueuePage } from "../pages/ReviewQueuePage";
+import { ReportsPage } from "../pages/ReportsPage";
 import { ProvidersAdminPage } from "../pages/ProvidersAdminPage";
 import { api, getAuthToken, setAuthToken } from "../lib/api";
 
@@ -81,20 +82,48 @@ describe("VE Lead Research Frontend", () => {
     renderWithProviders(<LeadsPage />);
     expect(await screen.findByText("Acme Cloud")).toBeInTheDocument();
 
-    // Open Add Lead form and submit
+    // Open Add Lead form and submit without optional business_email using Country & Industry dropdowns
     fireEvent.click(screen.getByRole("button", { name: /Add Lead/i }));
     fireEvent.change(screen.getByPlaceholderText("Acme Systems Ltd"), { target: { value: "Beta Corp" } });
-    fireEvent.change(screen.getByPlaceholderText("founder@acmesystems.com"), { target: { value: "ops@betacorp.io" } });
-    fireEvent.change(screen.getByPlaceholderText("US / GB / IN"), { target: { value: "GB" } });
+    fireEvent.change(screen.getByLabelText("Country"), { target: { value: "WORLDWIDE" } });
+    fireEvent.change(screen.getByLabelText("Industry"), { target: { value: "Software / SaaS" } });
     fireEvent.click(screen.getByRole("button", { name: /Create & Start Research/i }));
 
-    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          company_name: "Beta Corp",
+          business_email: undefined,
+          country: "WORLDWIDE",
+          industry: "Software / SaaS",
+        })
+      )
+    );
 
     // CSV import
     const file = new File(["company_name,business_email,country\nX,a@x.com,US"], "leads.csv", { type: "text/csv" });
     fireEvent.change(screen.getByTestId("csv-upload-input"), { target: { files: [file] } });
     expect(await screen.findByText(/CSV Import complete:/i)).toBeInTheDocument();
     expect(importSpy).toHaveBeenCalledTimes(1);
+
+    // Delete lead with confirmation dialog
+    const deleteSpy = vi.spyOn(api, "deleteLead").mockResolvedValue({
+      deleted: true,
+      lead_id: "lead-1",
+      company_id: "comp-1",
+      company_deleted: true,
+      deleted_job_count: 1,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Remove Acme Cloud" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Acme Cloud" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Remove" }));
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith("lead-1"));
+    expect(await screen.findByText(/Removed lead "Acme Cloud"\./i)).toBeInTheDocument();
   });
 
   it("displays partial results and stops polling on terminal status", async () => {
@@ -163,6 +192,8 @@ describe("VE Lead Research Frontend", () => {
     );
 
     expect(await screen.findByText(/Research Progress: Partial Co/i)).toBeInTheDocument();
+    expect(screen.getByText(/Financial Intelligence/i)).toBeInTheDocument();
+    expect(screen.getByText(/News & Regulatory/i)).toBeInTheDocument();
     expect(screen.getByText(/Provider timeout/i)).toBeInTheDocument();
     const retryButton = screen.getByRole("button", { name: /Retry Job/i });
     expect(retryButton).toBeInTheDocument();
@@ -361,5 +392,298 @@ describe("VE Lead Research Frontend", () => {
     expect(container.querySelectorAll("svg")).toHaveLength(1);
     expect(loader).not.toHaveTextContent("Virtual Employee");
     expect(screen.queryByTestId("ve-post-login-loader")).not.toBeInTheDocument();
+  });
+
+  it("shows queue degradation alert on Dashboard and Review Queue confirm/override/filters", async () => {
+    vi.spyOn(api, "getDashboardStats").mockResolvedValue({
+      total_leads: 2,
+      total_companies: 2,
+      research_completed: 0,
+      research_running: 2,
+      research_queued: 2,
+      research_actively_running: 0,
+      research_failures: 0,
+      triage_distribution: { LOW: 0, MEDIUM: 0, HIGH: 0 },
+      opportunity_overview: { average_opportunity_score: 0, high_opportunity_count: 0 },
+      recent_research: [
+        {
+          job_id: "job-q-1",
+          company_id: "comp-q-1",
+          company_name: "Google",
+          domain: null,
+          country: "IN",
+          status: "QUEUED",
+          progress_pct: 0,
+          triage_tier: null,
+          triage_action: null,
+          risk: null,
+          opportunity: null,
+          created_at: "2026-12-11T00:00:00Z",
+        },
+      ],
+    });
+    vi.spyOn(api, "getHealthReady").mockResolvedValue({
+      ready: true,
+      research_ready: false,
+      database: true,
+      redis: false,
+      redis_detail: "TimeoutError",
+      broker: { ok: false, detail: "TimeoutError" },
+      result_backend: { ok: false, detail: "TimeoutError" },
+      worker: { ok: false, workers: [], active_tasks: 0, reserved_tasks: 0, detail: "Broker unavailable" },
+      outbox: { pending: 2, failed: 0 },
+    });
+
+    renderWithProviders(<DashboardPage />);
+    expect(await screen.findByText(/Background queue unavailable/i)).toBeInTheDocument();
+    expect(screen.getByText("Queued / Waiting")).toBeInTheDocument();
+    expect(screen.getByText(/Waiting for Redis \/ worker/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Intelligence" })).toHaveAttribute("href", "/companies/comp-q-1?job_id=job-q-1");
+  });
+
+  it("supports Review Queue confirm, override, and Reports exports", async () => {
+    vi.spyOn(api, "getReviewQueue").mockResolvedValue([
+      {
+        job_id: "job-rq-1",
+        company_id: "comp-rq-1",
+        company_name: "Review Target Ltd",
+        domain: "reviewtarget.io",
+        country: "GB",
+        job_status: "PARTIAL",
+        tier: "MEDIUM",
+        action: "REVIEW",
+        insufficient_data: true,
+        rule_fired: "RULE_4_INSUFFICIENT_DATA",
+        decided_by: "system",
+        is_override: false,
+        override_reason: null,
+        risk: 40,
+        identity_confidence: 55,
+        research_coverage: 45,
+        updated_at: "2026-12-11T00:00:00Z",
+      },
+    ]);
+    const reviewSpy = vi.spyOn(api, "reviewTriage").mockResolvedValue({ job_id: "job-rq-1", tier: "LOW", action: "PROCEED" });
+
+    renderWithProviders(<ReviewQueuePage />);
+    expect(await screen.findByText("Review Target Ltd")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Confirm/i }));
+    await waitFor(() => expect(reviewSpy).toHaveBeenCalledWith("job-rq-1", {
+      decision: "CONFIRM",
+      tier: undefined,
+      action: undefined,
+      reason: "Confirmed recommendation after reviewing evidence",
+    }));
+
+    fireEvent.click(screen.getByRole("button", { name: /Override/i }));
+    fireEvent.change(screen.getByPlaceholderText(/Explain why the automated triage is overridden/i), {
+      target: { value: "Verified via registry filing" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save Override/i }));
+    await waitFor(() => expect(reviewSpy).toHaveBeenCalledTimes(2));
+
+    // Reports preview & export
+    vi.spyOn(api, "getDashboardStats").mockResolvedValue({
+      total_leads: 1,
+      total_companies: 1,
+      research_completed: 1,
+      research_running: 0,
+      research_failures: 0,
+      triage_distribution: { LOW: 1, MEDIUM: 0, HIGH: 0 },
+      opportunity_overview: { average_opportunity_score: 70, high_opportunity_count: 1 },
+      recent_research: [
+        {
+          job_id: "job-rep-1",
+          company_id: "comp-rep-1",
+          company_name: "Export Co",
+          domain: "exportco.io",
+          country: "US",
+          status: "COMPLETED",
+          progress_pct: 100,
+          triage_tier: "LOW",
+          triage_action: "PROCEED",
+          risk: 15,
+          opportunity: 70,
+          created_at: "2026-12-11T00:00:00Z",
+        },
+      ],
+    });
+    vi.spyOn(api, "listCompanies").mockResolvedValue([]);
+    vi.spyOn(api, "getJsonReport").mockResolvedValue({
+      schema_version: 1,
+      generated_at: "2026-12-11T00:00:00Z",
+      company: { id: "comp-rep-1", name: "Export Co", domain: "exportco.io", country: "US", industry: "SaaS" },
+      job: { id: "job-rep-1", status: "COMPLETED", completed_at: "2026-12-11T00:01:00Z" },
+      executive_summary: [{ label: "Public website", detail: "Verified homepage", status: "VERIFIED", confidence: 0.9, references: [], severity: null }],
+      sections: [
+        { key: "website", title: "Website and domain", findings: [] },
+        { key: "registry", title: "Company registry", findings: [] },
+        { key: "reputation", title: "Online presence and reputation", findings: [] },
+        { key: "business", title: "Business activity", findings: [] },
+        { key: "risk", title: "Risk indicators", findings: [] },
+        { key: "opportunity", title: "Business opportunities", findings: [] },
+      ],
+      verification: [],
+      scores: { identity_confidence: 85, credibility: 80, risk: 15, opportunity: 70, research_coverage: 90 },
+      score_factors: [],
+      triage: { tier: "LOW", action: "PROCEED", insufficient_data: false, rule_fired: "RULE_5", is_override: false, override_reason: null },
+      important_sources: [],
+      sources: [],
+      limitations: [],
+      disclaimer: "Public-source research.",
+    });
+    const blobSpy = vi.spyOn(api, "downloadReportBlob").mockResolvedValue(new Blob(["test"]));
+    if (!URL.createObjectURL) {
+      Object.defineProperty(URL, "createObjectURL", { value: vi.fn(() => "blob:test"), writable: true });
+    } else {
+      vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:test");
+    }
+    if (!URL.revokeObjectURL) {
+      Object.defineProperty(URL, "revokeObjectURL", { value: vi.fn(), writable: true });
+    }
+
+    renderWithProviders(<ReportsPage />);
+    expect(await screen.findByText("Export Co")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /PDF/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Markdown/i }));
+    fireEvent.click(screen.getByRole("button", { name: /JSON/i }));
+    await waitFor(() => expect(blobSpy).toHaveBeenCalledTimes(2));
+  });
+
+  it("renders only a single probe error alert on ProvidersAdminPage", async () => {
+    vi.spyOn(api, "getProviders").mockResolvedValue({ llm: {}, providers: [] });
+    vi.spyOn(api, "getProvidersUsage").mockResolvedValue({ month: "2026-12", usage: [], cache: { total_entries: 0, active_entries: 0 }, llm: {} });
+    vi.spyOn(api, "probeProvidersHealth").mockRejectedValue(new Error("Probe failed"));
+
+    renderWithProviders(<ProvidersAdminPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /Run Live Health Probe/i }));
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent("Failed to probe provider health: Probe failed");
+  });
+
+  it("displays free-only policy, quota remaining, disabled providers, fallback reason, and cache hits", async () => {
+    vi.spyOn(api, "getProviders").mockResolvedValue({
+      policy: { free_only_mode: true, allow_paid_providers: false, max_paid_api_cost_usd: 0 },
+      llm: {
+        configured_mode: "auto",
+        ollama_model: "llama3.2:3b",
+        ollama_base_url: "http://localhost:11434",
+        groq_free_tier_enabled: true,
+        groq_configured: true,
+        groq_primary_model: "openai/gpt-oss-120b",
+        groq_secondary_model: "openai/gpt-oss-20b",
+        fallback_chain: [["ollama", "llama3.2:3b"], ["groq", "openai/gpt-oss-120b"]],
+        last_fallback_reason: "ollama/llama3.2:3b unavailable: ConnectError",
+      },
+      providers: [
+        {
+          provider: "tavily",
+          capability: "search",
+          cost_policy: "free_tier_keyed",
+          configured: false,
+          monthly_limit: 0,
+          monthly_limit_meaning: "disabled",
+          monthly_used: 0,
+          monthly_remaining: null,
+          daily_used: 0,
+          daily_remaining: 50,
+          cache_hits: 3,
+          circuit_state: "CLOSED",
+          disabled_reason: "Monthly limit set to 0 (disabled to prevent paid usage)",
+          fallback_reason: null,
+          status: "DISABLED",
+          detail: "Monthly limit set to 0 (disabled to prevent paid usage)",
+          latency_ms: 0,
+          checked_at: null,
+        },
+      ],
+    });
+    vi.spyOn(api, "getProvidersUsage").mockResolvedValue({
+      month: "2026-12",
+      usage: [{ provider: "tavily", month: "2026-12", total_calls: 3, live_calls: 0, cache_hits: 3, billable_units: 0, monthly_limit: 0 }],
+      cache: { total_entries: 12, active_entries: 10, total_hits_month: 3 },
+      llm: {},
+    });
+
+    renderWithProviders(<ProvidersAdminPage />);
+    expect(await screen.findByText(/FREE_ONLY_MODE=true/i)).toBeInTheDocument();
+    expect(screen.getByText(/Last Fallback Reason:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Monthly Cache Hits Served:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Disabled providers:/i)).toBeInTheDocument();
+  });
+
+  it("shows safe queued message on Research Progress when broker is unavailable", async () => {
+    vi.spyOn(api, "getDashboardStats").mockResolvedValue({
+      total_leads: 1,
+      total_companies: 1,
+      research_completed: 0,
+      research_running: 1,
+      research_queued: 1,
+      research_actively_running: 0,
+      research_failures: 0,
+      triage_distribution: { LOW: 0, MEDIUM: 0, HIGH: 0 },
+      opportunity_overview: { average_opportunity_score: 0, high_opportunity_count: 0 },
+      recent_research: [],
+    });
+    vi.spyOn(api, "getResearchJob").mockResolvedValue({
+      id: "job-wait-1",
+      company_id: "comp-wait-1",
+      company_name: "Google",
+      company_domain: null,
+      company_country: "IN",
+      lead_id: "lead-wait-1",
+      status: "QUEUED",
+      queue_state: "WAITING_FOR_WORKER",
+      depth: "standard",
+      progress_pct: 0,
+      current_stage: "WAITING_FOR_WORKER",
+      retry_count: 0,
+      execution_id: "exec-wait-1",
+      request_id: "req-wait-1",
+      error_message: "Queue dispatch delayed (TimeoutError). Retained safely for automatic retry.",
+      outbox: {
+        delivery_status: "PENDING",
+        attempts: 1,
+        last_error: "Celery broker unreachable (TimeoutError)",
+        dispatched_at: null,
+      },
+      partial_results: {},
+      agent_runs: [],
+      scorecard: null,
+      triage: null,
+      started_at: null,
+      completed_at: null,
+      created_at: "2026-12-11T00:00:00Z",
+    });
+    vi.spyOn(api, "getHealthReady").mockResolvedValue({
+      status: "degraded",
+      ready: true,
+      research_ready: false,
+      queue_healthy: false,
+      database: true,
+      redis: false,
+      redis_detail: "TimeoutError",
+      broker: { ok: false, detail: "TimeoutError" },
+      result_backend: { ok: false, detail: "TimeoutError" },
+      worker: { ok: false, workers: [], active_tasks: 0, reserved_tasks: 0, detail: "Broker unavailable" },
+      outbox: { pending: 1, failed: 0, waiting_for_worker: 1 },
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/progress/job-wait-1"]}>
+          <Routes>
+            <Route path="/progress/:jobId" element={<ResearchProgressPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(
+      await screen.findByText(/Research is queued safely\. Background processing is temporarily unavailable\./i)
+    ).toBeInTheDocument();
   });
 });

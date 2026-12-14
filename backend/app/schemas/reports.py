@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -78,6 +78,8 @@ class CompanyReport(BaseModel):
     triage: ReportDecision | None
     important_sources: list[str]
     sources: list[ReportSource]
+    financial_intelligence: dict[str, Any] | None = None
+    regulatory_news_intelligence: dict[str, Any] | None = None
     limitations: list[str]
     disclaimer: str
 

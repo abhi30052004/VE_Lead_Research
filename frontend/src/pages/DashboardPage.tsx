@@ -1,15 +1,38 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { AlertCircle, CheckCircle2, Clock, Sparkles, TrendingUp, Users } from "lucide-react";
+import { AlertCircle, AlertTriangle, CheckCircle2, Clock, RefreshCw, Sparkles, TrendingUp, Users } from "lucide-react";
 import { api } from "../lib/api";
 import { PageLoader } from "../components/PageLoader";
 import { TriageBadge } from "../components/TriageBadge";
 
+const toneClasses: Record<"indigo" | "emerald" | "amber" | "rose", string> = {
+  indigo: "text-indigo-600",
+  emerald: "text-emerald-600",
+  amber: "text-amber-600",
+  rose: "text-rose-600",
+};
+
+const statusBadgeStyle = (status: string) => {
+  if (status === "COMPLETED") return "bg-emerald-50 text-emerald-700";
+  if (status === "PARTIAL") return "bg-amber-50 text-amber-800";
+  if (status === "FAILED" || status === "CANCELLED") return "bg-rose-50 text-rose-700";
+  if (status === "RUNNING" || status === "RETRYING") return "bg-indigo-50 text-indigo-700";
+  return "bg-slate-100 text-slate-700";
+};
+
 export const DashboardPage: React.FC = () => {
-  const { data, isLoading, isError, error } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["dashboard-stats"],
     queryFn: api.getDashboardStats,
+    refetchInterval: (query) => (query.state.data?.research_running ? 4000 : false),
+  });
+
+  const health = useQuery({
+    queryKey: ["health-ready"],
+    queryFn: api.getHealthReady,
+    retry: false,
+    refetchInterval: 15000,
   });
 
   if (isLoading) return <PageLoader label="Loading dashboard metrics..." />;
@@ -24,26 +47,89 @@ export const DashboardPage: React.FC = () => {
 
   const totalTriage =
     data.triage_distribution.LOW + data.triage_distribution.MEDIUM + data.triage_distribution.HIGH || 1;
+  const queuedCount = data.research_queued ?? 0;
+  const activeCount = data.research_actively_running ?? Math.max(0, data.research_running - queuedCount);
+  const completedOnly = data.research_completed_only ?? data.research_completed;
+  const partialCount = data.research_partial ?? 0;
+  const queueDegraded = Boolean(health.data && !health.data.research_ready);
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="min-w-0 space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Lead Research Dashboard</h1>
           <p className="text-sm text-slate-500">Automated company verification, risk triage, and outsourcing potential.</p>
         </div>
-        <Link
-          to="/leads"
-          className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
-        >
-          + Add / Import Leads
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              void refetch();
+              void health.refetch();
+            }}
+            disabled={isFetching}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+          <Link
+            to="/leads"
+            className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+          >
+            + Add / Import Leads
+          </Link>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {queueDegraded && health.data && (
+        <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+          <div className="space-y-1">
+            <div className="font-semibold">
+              Background queue unavailable — {health.data.outbox.pending + health.data.outbox.failed} pending outbox job(s) retained safely
+            </div>
+            <div>
+              Broker: <b>{health.data.broker.detail}</b> · Worker: <b>{health.data.worker.detail}</b> · Waiting jobs: <b>{health.data.outbox.waiting_for_worker ?? queuedCount}</b>. New leads remain safely queued and will dispatch automatically once Redis and a Celery worker are online.
+            </div>
+          </div>
+        </div>
+      )}
+
+      {health.data && !queueDegraded && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs text-emerald-900">
+          <span>
+            <b>Queue Healthy:</b> Broker connected · Worker: <b>{health.data.worker.detail}</b>
+          </span>
+          <span>
+            Active tasks: <b>{health.data.worker.active_tasks}</b> · Pending outbox: <b>{health.data.outbox.pending}</b>
+          </span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <KpiCard icon={Users} label="Total Leads" value={data.total_leads} tone="indigo" />
-        <KpiCard icon={CheckCircle2} label="Research Completed" value={data.research_completed} tone="emerald" />
-        <KpiCard icon={Clock} label="Research Running" value={data.research_running} tone="amber" />
+        <KpiCard
+          icon={CheckCircle2}
+          label="Completed Research"
+          value={data.research_completed}
+          subtitle={partialCount > 0 ? `Complete: ${completedOnly} · Partial: ${partialCount}` : undefined}
+          tone="emerald"
+        />
+        <KpiCard
+          icon={Clock}
+          label="Active Research"
+          value={activeCount}
+          subtitle="Worker processing now"
+          tone="indigo"
+        />
+        <KpiCard
+          icon={Clock}
+          label="Queued / Waiting"
+          value={queuedCount}
+          subtitle={queueDegraded ? "Waiting for Redis / worker" : "Awaiting worker pickup"}
+          tone="amber"
+        />
         <KpiCard icon={AlertCircle} label="Research Failures" value={data.research_failures} tone="rose" />
       </div>
 
@@ -105,15 +191,20 @@ export const DashboardPage: React.FC = () => {
               <tbody className="divide-y divide-slate-100">
                 {data.recent_research.map((item) => (
                   <tr key={item.job_id} className="hover:bg-slate-50">
-                    <td className="px-5 py-3">
-                      <div className="font-medium text-slate-900">{item.company_name}</div>
-                      <div className="text-xs text-slate-500">{item.domain || "Website pending discovery"}</div>
+                    <td className="max-w-xs px-5 py-3">
+                      <div className="break-words font-medium text-slate-900">{item.company_name}</div>
+                      <div className="break-all text-xs text-slate-500">{item.domain || "Website pending discovery"}</div>
                     </td>
                     <td className="px-5 py-3 text-slate-600">{item.country}</td>
                     <td className="px-5 py-3">
-                      <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+                      <span className={`rounded px-2 py-0.5 text-xs font-medium ${statusBadgeStyle(item.status)}`}>
                         {item.status} ({item.progress_pct}%)
                       </span>
+                      {item.error_message && (
+                        <div className="mt-1 max-w-xs truncate text-[11px] text-slate-500" title={item.error_message}>
+                          {item.error_message}
+                        </div>
+                      )}
                     </td>
                     <td className="px-5 py-3">
                       <TriageBadge tier={item.triage_tier} action={item.triage_action} />
@@ -121,8 +212,8 @@ export const DashboardPage: React.FC = () => {
                     <td className="px-5 py-3 text-xs text-slate-600">
                       Risk: <b>{item.risk ?? "-"}</b> · Opp: <b>{item.opportunity ?? "-"}</b>
                     </td>
-                    <td className="px-5 py-3 text-right space-x-3">
-                      <Link to={`/companies/${item.company_id}`} className="text-xs font-semibold text-indigo-600 hover:underline">
+                    <td className="px-5 py-3 text-right whitespace-nowrap space-x-3">
+                      <Link to={`/companies/${item.company_id}?job_id=${item.job_id}`} className="text-xs font-semibold text-indigo-600 hover:underline">
                         Intelligence
                       </Link>
                       <Link to={`/progress/${item.job_id}`} className="text-xs font-medium text-slate-600 hover:underline">
@@ -140,18 +231,20 @@ export const DashboardPage: React.FC = () => {
   );
 };
 
-const KpiCard: React.FC<{ icon: React.ComponentType<{ className?: string }>; label: string; value: number; tone: string }> = ({
-  icon: Icon,
-  label,
-  value,
-  tone,
-}) => (
+const KpiCard: React.FC<{
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  value: number;
+  subtitle?: string;
+  tone: "indigo" | "emerald" | "amber" | "rose";
+}> = ({ icon: Icon, label, value, subtitle, tone }) => (
   <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
     <div className="flex items-center justify-between">
       <span className="text-xs font-medium text-slate-500">{label}</span>
-      <Icon className={`h-4 w-4 text-${tone}-600`} />
+      <Icon className={`h-4 w-4 ${toneClasses[tone]}`} />
     </div>
     <div className="mt-2 text-2xl font-bold text-slate-900">{value}</div>
+    {subtitle && <div className="mt-1 text-[11px] text-slate-500">{subtitle}</div>}
   </div>
 );
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from operator import or_
 from typing import Annotated, Any, TypedDict
@@ -28,9 +29,13 @@ from app.db.models import (
 from app.db.session import SessionLocal
 from app.schemas.research import (
     BusinessActivityReport,
+    EntityResolutionResult,
+    FinancialReport,
     LegalReport,
     OpportunityReport,
+    RegulatoryNewsReport,
     ReputationReport,
+    ResearchPlan,
     RiskReport,
     WebsiteReport,
 )
@@ -40,7 +45,12 @@ from app.services.agents.a3_reputation import run_a3_reputation_investigator
 from app.services.agents.a4_business import run_a4_business_investigator
 from app.services.agents.a5_risk import run_a5_risk_investigator
 from app.services.agents.a6_opportunity import run_a6_opportunity_investigator
+from app.services.agents.a7_financial import run_a7_financial_investigator
+from app.services.agents.a8_regulatory import run_a8_regulatory_investigator
+from app.services.orchestrator.budget_manager import SharedResearchBudget
+from app.services.orchestrator.entity_resolver import resolve_company_entity
 from app.services.orchestrator.events import job_event_bus
+from app.services.orchestrator.research_planner import create_research_plan
 from app.services.pipeline.cross_verifier import ConflictDraft, run_cross_verification
 from app.services.pipeline.curator import CuratedSource, curate_sources, normalize_source_url
 from app.services.pipeline.report_content import build_company_report
@@ -55,12 +65,17 @@ class ResearchState(TypedDict, total=False):
     job_id: str
     company_id: str
     execution_id: str
+    depth: str
+    started_monotonic: float
     company_name: str
     country: str
     supplied_website: str | None
     lead_email: str
     lead_industry: str | None
     prior_runs_count: int
+    entity_resolution: dict[str, Any]
+    research_plan: dict[str, Any]
+    budget_snapshot: dict[str, Any]
     website_report: dict[str, Any]
     pages: list[CrawledPage]
     reputation_report: dict[str, Any]
@@ -68,11 +83,29 @@ class ResearchState(TypedDict, total=False):
     legal_report: dict[str, Any]
     curated_sources: list[CuratedSource]
     business_report: dict[str, Any]
+    financial_report: dict[str, Any]
+    regulatory_news_report: dict[str, Any]
     conflicts: list[ConflictDraft]
     risk_report: dict[str, Any]
     opportunity_report: dict[str, Any]
     had_failures: Annotated[bool, or_]
     cancelled: Annotated[bool, or_]
+
+
+def _budget_exceeded(state: ResearchState) -> bool:
+    started = state.get("started_monotonic")
+    if started is None:
+        return False
+    return (time.monotonic() - started) > get_settings().research_job_budget_seconds
+
+
+def _max_pages_for_depth(depth: str) -> int:
+    cap = get_settings().max_pages_per_job
+    if depth == "quick":
+        return min(4, cap)
+    if depth == "deep":
+        return cap
+    return min(8, cap)
 
 
 def _is_cancelled(db: Session, job_uuid: uuid.UUID) -> bool:
@@ -178,11 +211,19 @@ def execute_research_workflow(
                 return "FAILED"
 
             now = datetime.now(timezone.utc)
-            if job.status == "QUEUED":
+            existing_lifecycle = dict((job.partial_results or {}).get("_lifecycle") or {})
+            existing_lifecycle.setdefault("received_at", job.created_at.isoformat())
+            existing_lifecycle["started_at"] = now.isoformat()
+            initial_partial = {"_lifecycle": existing_lifecycle}
+            if job.status in ("QUEUED", "DISPATCHED", "RETRYING"):
                 claimed = db.execute(
                     update(ResearchJob)
-                    .where(ResearchJob.id == job_uuid, ResearchJob.status == "QUEUED", ResearchJob.execution_id == job.execution_id)
-                    .values(status="RUNNING", started_at=now, current_stage="HYDRATING", progress_pct=5, partial_results={})
+                    .where(
+                        ResearchJob.id == job_uuid,
+                        ResearchJob.status.in_(["QUEUED", "DISPATCHED", "RETRYING"]),
+                        ResearchJob.execution_id == job.execution_id,
+                    )
+                    .values(status="RUNNING", started_at=now, current_stage="HYDRATING", progress_pct=5, partial_results=initial_partial, error_message=None)
                 ).rowcount
                 if not claimed:
                     db.rollback()
@@ -196,7 +237,8 @@ def execute_research_workflow(
                 job.started_at = now
                 job.current_stage = "HYDRATING"
                 job.progress_pct = 5
-                job.partial_results = {}
+                job.error_message = None
+                job.partial_results = initial_partial
                 db.commit()
             job_event_bus.publish(job_id_str, "started", {"status": "RUNNING", "stage": "HYDRATING", "progress_pct": 5})
 
@@ -210,6 +252,8 @@ def execute_research_workflow(
                 "job_id": job_id_str,
                 "company_id": str(company.id),
                 "execution_id": job.execution_id,
+                "depth": job.depth,
+                "started_monotonic": time.monotonic(),
                 "company_name": lead.company_name if lead else company.name,
                 "country": lead.country if lead else company.country,
                 "supplied_website": (lead.website if lead and lead.website else (f"https://{company.domain}" if company.domain else None)),
@@ -230,6 +274,142 @@ def execute_research_workflow(
 
 
 def _build_langgraph(*, attempt_no: int) -> Any:
+    def node_entity_resolution(state: ResearchState) -> ResearchState:
+        job_uuid = uuid.UUID(state["job_id"])
+        comp_uuid = uuid.UUID(state["company_id"])
+        with SessionLocal() as db:
+            if _is_cancelled(db, job_uuid):
+                return {"cancelled": True}
+            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+            t0 = time.perf_counter()
+            try:
+                er = resolve_company_entity(
+                    db,
+                    company_id=comp_uuid,
+                    job_id=job_uuid,
+                    company_name=state["company_name"],
+                    website=state.get("supplied_website"),
+                    business_email=state.get("lead_email", ""),
+                    country=state["country"],
+                    industry=state.get("lead_industry"),
+                )
+                lat = int((time.perf_counter() - t0) * 1000)
+                er_dump = er.model_dump(mode="json")
+                _record_agent_run(
+                    db,
+                    job_id=job_uuid,
+                    agent="ENTITY_RESOLVER",
+                    attempt=attempt_no,
+                    status="COMPLETED",
+                    result=er_dump,
+                    latency_ms=lat,
+                )
+                if job:
+                    _update_job_progress(
+                        db,
+                        job,
+                        stage="ENTITY_RESOLUTION_DONE",
+                        progress_pct=10,
+                        partial_key="entity_resolution",
+                        partial_value=er_dump,
+                    )
+                out: ResearchState = {"entity_resolution": er_dump}
+                if (
+                    er.status == "RESOLVED"
+                    and er.resolved_entity
+                    and er.resolved_entity.website_url
+                    and not state.get("supplied_website")
+                ):
+                    out["supplied_website"] = er.resolved_entity.website_url
+                return out
+            except Exception as exc:
+                db.rollback()
+                lat = int((time.perf_counter() - t0) * 1000)
+                logger.exception("Entity resolution failed: %s", exc)
+                fallback = EntityResolutionResult(
+                    status="UNRESOLVED",
+                    allow_auto_low_risk=False,
+                    reasoning=f"Entity resolution failed: {exc}",
+                    limitations=[f"Entity resolution failed: {exc}"],
+                )
+                _record_agent_run(
+                    db,
+                    job_id=job_uuid,
+                    agent="ENTITY_RESOLVER",
+                    attempt=attempt_no,
+                    status="FAILED",
+                    error=str(exc),
+                    latency_ms=lat,
+                )
+                if job:
+                    _update_job_progress(
+                        db,
+                        job,
+                        stage="ENTITY_RESOLUTION_FAILED",
+                        progress_pct=10,
+                        partial_key="entity_resolution",
+                        partial_value=fallback.model_dump(mode="json"),
+                    )
+                return {"entity_resolution": fallback.model_dump(mode="json"), "had_failures": True}
+
+    def node_research_planner(state: ResearchState) -> ResearchState:
+        if state.get("cancelled"):
+            return {}
+        job_uuid = uuid.UUID(state["job_id"])
+        comp_uuid = uuid.UUID(state["company_id"])
+        er = EntityResolutionResult.model_validate(state.get("entity_resolution") or {"status": "UNRESOLVED"})
+        with SessionLocal() as db:
+            if _is_cancelled(db, job_uuid):
+                return {"cancelled": True}
+            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+            t0 = time.perf_counter()
+            try:
+                plan, budget = create_research_plan(
+                    db,
+                    company_id=comp_uuid,
+                    job_id=job_uuid,
+                    company_name=state["company_name"],
+                    country=state["country"],
+                    industry=state.get("lead_industry"),
+                    depth=state.get("depth", "standard"),
+                    entity_resolution=er,
+                )
+                lat = int((time.perf_counter() - t0) * 1000)
+                plan_dump = plan.model_dump(mode="json")
+                _record_agent_run(
+                    db,
+                    job_id=job_uuid,
+                    agent="RESEARCH_PLANNER",
+                    attempt=attempt_no,
+                    status="COMPLETED",
+                    result=plan_dump,
+                    latency_ms=lat,
+                )
+                if job:
+                    _update_job_progress(
+                        db,
+                        job,
+                        stage="RESEARCH_PLAN_DONE",
+                        progress_pct=15,
+                        partial_key="research_plan",
+                        partial_value=plan_dump,
+                    )
+                return {"research_plan": plan_dump, "budget_snapshot": budget.snapshot()}
+            except Exception as exc:
+                db.rollback()
+                lat = int((time.perf_counter() - t0) * 1000)
+                logger.exception("Research planner failed: %s", exc)
+                _record_agent_run(
+                    db,
+                    job_id=job_uuid,
+                    agent="RESEARCH_PLANNER",
+                    attempt=attempt_no,
+                    status="FAILED",
+                    error=str(exc),
+                    latency_ms=lat,
+                )
+                return {"had_failures": True}
+
     def node_a1(state: ResearchState) -> ResearchState:
         job_uuid = uuid.UUID(state["job_id"])
         comp_uuid = uuid.UUID(state["company_id"])
@@ -239,6 +419,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
             t0 = time.perf_counter()
             try:
+                er_state = state.get("entity_resolution")
+                er_model = EntityResolutionResult.model_validate(er_state) if er_state else None
                 rep, pages = run_a1_website_investigator(
                     db,
                     company_id=comp_uuid,
@@ -246,6 +428,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     company_name=state["company_name"],
                     country=state["country"],
                     supplied_website=state.get("supplied_website"),
+                    max_pages=_max_pages_for_depth(state.get("depth", "standard")),
+                    entity_resolution=er_model,
                 )
                 # Update company domain if A1 discovered it
                 if rep.domain:
@@ -337,14 +521,16 @@ def _build_langgraph(*, attempt_no: int) -> Any:
 
     def node_curator(state: ResearchState) -> ResearchState:
         if state.get("cancelled"):
-            return state
+            return {}
         job_uuid = uuid.UUID(state["job_id"])
         w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
+        t0 = time.perf_counter()
         curated = curate_sources(
             official_domain=w_rep.domain,
             pages=state.get("pages") or [],
             search_hits_by_category={"reputation": state.get("reputation_hits") or []},
         )
+        lat = int((time.perf_counter() - t0) * 1000)
         with SessionLocal() as db:
             job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
             _record_agent_run(
@@ -354,6 +540,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 attempt=attempt_no,
                 status="COMPLETED",
                 result={"curated_count": len(curated), "urls": [c.normalized_url for c in curated[:10]]},
+                latency_ms=lat,
             )
             if job:
                 _update_job_progress(db, job, stage="CURATOR_DONE", progress_pct=60)
@@ -361,9 +548,14 @@ def _build_langgraph(*, attempt_no: int) -> Any:
 
     def node_a4(state: ResearchState) -> ResearchState:
         if state.get("cancelled"):
-            return state
+            return {}
+        if _budget_exceeded(state):
+            fallback = BusinessActivityReport(identity_consistency_notes="Skipped LLM business enrichment because job time budget was exceeded.")
+            return {"business_report": fallback.model_dump(), "had_failures": True}
         job_uuid = uuid.UUID(state["job_id"])
         w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
+        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": state["country"], "coverage_status": "NOT_COVERED"})
+        r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
         with SessionLocal() as db:
             if _is_cancelled(db, job_uuid):
                 return {"cancelled": True}
@@ -375,6 +567,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             try:
                 rep, prov, model, tokens = run_a4_business_investigator(
                     db,
+                    company_id=uuid.UUID(state["company_id"]),
+                    job_id=job_uuid,
                     company_name=state["company_name"],
                     country=state["country"],
                     stated_industry=state.get("lead_industry"),
@@ -382,6 +576,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     pages=state.get("pages") or [],
                     curated_sources=state.get("curated_sources") or [],
                     valid_evidence_ids=valid_ids,
+                    legal_report=l_rep,
+                    reputation_report=r_rep,
                 )
                 lat = int((time.perf_counter() - t0) * 1000)
                 _record_agent_run(
@@ -408,9 +604,126 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     _update_job_progress(db, job, stage="A4_BUSINESS_FAILED", progress_pct=72, partial_key="a4_business", partial_value=fallback.model_dump())
                 return {"business_report": fallback.model_dump(), "had_failures": True}
 
+    def node_a7_a8(state: ResearchState) -> ResearchState:
+        if state.get("cancelled"):
+            return {}
+        job_uuid = uuid.UUID(state["job_id"])
+        comp_uuid = uuid.UUID(state["company_id"])
+        w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
+        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": state["country"], "coverage_status": "NOT_COVERED"})
+        r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
+        b_rep = BusinessActivityReport.model_validate(state.get("business_report") or {})
+        budget = SharedResearchBudget(depth=state.get("depth", "standard"))
+        plan_state = state.get("research_plan") or {}
+        for q in plan_state.get("query_templates") or []:
+            budget.executed_queries.add(budget.normalize_key(str(q)))
+        had_failures = False
+
+        with SessionLocal() as db:
+            if _is_cancelled(db, job_uuid):
+                return {"cancelled": True}
+            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+
+            t_a7 = time.perf_counter()
+            try:
+                f_rep, f_prov, f_model, f_tok = run_a7_financial_investigator(
+                    db,
+                    company_id=comp_uuid,
+                    job_id=job_uuid,
+                    company_name=state["company_name"],
+                    country=state["country"],
+                    website_report=w_rep,
+                    legal_report=l_rep,
+                    reputation_report=r_rep,
+                    business_report=b_rep,
+                    budget=budget,
+                )
+                f_lat = int((time.perf_counter() - t_a7) * 1000)
+                _record_agent_run(
+                    db,
+                    job_id=job_uuid,
+                    agent="A7_FINANCIAL",
+                    attempt=attempt_no,
+                    status="COMPLETED",
+                    result=f_rep.model_dump(mode="json"),
+                    provider=f_prov,
+                    model=f_model,
+                    latency_ms=f_lat,
+                    tokens_used=f_tok,
+                )
+            except Exception as exc:
+                db.rollback()
+                f_lat = int((time.perf_counter() - t_a7) * 1000)
+                logger.exception("A7 Financial failed: %s", exc)
+                had_failures = True
+                f_rep = FinancialReport(limitations=[f"A7 failed: {exc}"])
+                _record_agent_run(
+                    db,
+                    job_id=job_uuid,
+                    agent="A7_FINANCIAL",
+                    attempt=attempt_no,
+                    status="FAILED",
+                    error=str(exc),
+                    latency_ms=f_lat,
+                )
+
+            t_a8 = time.perf_counter()
+            try:
+                rn_rep, rn_prov, rn_model, rn_tok = run_a8_regulatory_investigator(
+                    db,
+                    company_id=comp_uuid,
+                    job_id=job_uuid,
+                    company_name=state["company_name"],
+                    country=state["country"],
+                    website_report=w_rep,
+                    legal_report=l_rep,
+                    budget=budget,
+                )
+                rn_lat = int((time.perf_counter() - t_a8) * 1000)
+                _record_agent_run(
+                    db,
+                    job_id=job_uuid,
+                    agent="A8_REGULATORY",
+                    attempt=attempt_no,
+                    status="COMPLETED",
+                    result=rn_rep.model_dump(mode="json"),
+                    provider=rn_prov,
+                    model=rn_model,
+                    latency_ms=rn_lat,
+                    tokens_used=rn_tok,
+                )
+            except Exception as exc:
+                db.rollback()
+                rn_lat = int((time.perf_counter() - t_a8) * 1000)
+                logger.exception("A8 Regulatory/News failed: %s", exc)
+                had_failures = True
+                rn_rep = RegulatoryNewsReport(limitations=[f"A8 failed: {exc}"])
+                _record_agent_run(
+                    db,
+                    job_id=job_uuid,
+                    agent="A8_REGULATORY",
+                    attempt=attempt_no,
+                    status="FAILED",
+                    error=str(exc),
+                    latency_ms=rn_lat,
+                )
+
+            if job:
+                _update_job_progress(db, job, stage="A7_A8_DONE", progress_pct=76, partial_key="a7_financial", partial_value=f_rep.model_dump(mode="json"))
+                _update_job_progress(db, job, stage="A7_A8_DONE", progress_pct=78, partial_key="a8_regulatory", partial_value=rn_rep.model_dump(mode="json"))
+
+        out_a78: ResearchState = {
+            "financial_report": f_rep.model_dump(mode="json"),
+            "regulatory_news_report": rn_rep.model_dump(mode="json"),
+            "budget_snapshot": budget.snapshot(),
+        }
+        if had_failures:
+            out_a78["had_failures"] = True
+        return out_a78
+
     def node_cross_verifier(state: ResearchState) -> ResearchState:
         if state.get("cancelled"):
-            return state
+            return {}
         job_uuid = uuid.UUID(state["job_id"])
         comp_uuid = uuid.UUID(state["company_id"])
         w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
@@ -418,6 +731,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
         b_rep = BusinessActivityReport.model_validate(state.get("business_report") or {})
 
+        t_cv = time.perf_counter()
         conflicts = run_cross_verification(
             lead_company_name=state["company_name"],
             lead_website=state.get("supplied_website"),
@@ -429,6 +743,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             reputation_report=r_rep,
             business_report=b_rep,
         )
+        cv_lat = int((time.perf_counter() - t_cv) * 1000)
         with SessionLocal() as db:
             for c in conflicts:
                 db.add(
@@ -451,6 +766,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 attempt=attempt_no,
                 status="COMPLETED",
                 result={"conflicts_count": len(conflicts)},
+                latency_ms=cv_lat,
             )
             if job:
                 _update_job_progress(db, job, stage="CROSS_VERIFIER_DONE", progress_pct=80)
@@ -458,7 +774,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
 
     def node_a5_a6(state: ResearchState) -> ResearchState:
         if state.get("cancelled"):
-            return state
+            return {}
         job_uuid = uuid.UUID(state["job_id"])
         comp_uuid = uuid.UUID(state["company_id"])
         w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
@@ -466,6 +782,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
         b_rep = BusinessActivityReport.model_validate(state.get("business_report") or {})
         conflicts = state.get("conflicts") or []
+        had_failures = False
 
         with SessionLocal() as db:
             if _is_cancelled(db, job_uuid):
@@ -476,61 +793,102 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             )).all()}
 
             t0 = time.perf_counter()
-            risk_rep, r_prov, r_model, r_tok = run_a5_risk_investigator(
-                db,
-                company_id=comp_uuid,
-                job_id=job_uuid,
-                lead_email=state.get("lead_email", ""),
-                website_report=w_rep,
-                legal_report=l_rep,
-                reputation_report=r_rep,
-                business_report=b_rep,
-                conflicts=conflicts,
-                valid_evidence_ids=valid_ids,
-            )
-            _record_agent_run(
-                db,
-                job_id=job_uuid,
-                agent="A5_RISK",
-                attempt=attempt_no,
-                status="COMPLETED",
-                result=risk_rep.model_dump(),
-                provider=r_prov,
-                model=r_model,
-                latency_ms=int((time.perf_counter() - t0) * 1000),
-                tokens_used=r_tok,
-            )
+            t_a6 = t0
+            with ThreadPoolExecutor(max_workers=1) as a6_pool:
+                a6_fut = a6_pool.submit(
+                    run_a6_opportunity_investigator,
+                    company_name=state["company_name"],
+                    country=state["country"],
+                    website_report=w_rep,
+                    reputation_report=r_rep,
+                    business_report=b_rep,
+                    valid_evidence_ids=valid_ids,
+                )
+                try:
+                    risk_rep, r_prov, r_model, r_tok = run_a5_risk_investigator(
+                        db,
+                        company_id=comp_uuid,
+                        job_id=job_uuid,
+                        lead_email=state.get("lead_email", ""),
+                        website_report=w_rep,
+                        legal_report=l_rep,
+                        reputation_report=r_rep,
+                        business_report=b_rep,
+                        conflicts=conflicts,
+                        valid_evidence_ids=valid_ids,
+                    )
+                    r_lat = int((time.perf_counter() - t0) * 1000)
+                    _record_agent_run(
+                        db,
+                        job_id=job_uuid,
+                        agent="A5_RISK",
+                        attempt=attempt_no,
+                        status="COMPLETED",
+                        result=risk_rep.model_dump(),
+                        provider=r_prov,
+                        model=r_model,
+                        latency_ms=r_lat,
+                        tokens_used=r_tok,
+                    )
+                except Exception as exc:
+                    db.rollback()
+                    r_lat = int((time.perf_counter() - t0) * 1000)
+                    logger.exception("A5 Risk failed: %s", exc)
+                    had_failures = True
+                    risk_rep = RiskReport(summary=f"Risk analysis unavailable ({type(exc).__name__}).")
+                    _record_agent_run(
+                        db,
+                        job_id=job_uuid,
+                        agent="A5_RISK",
+                        attempt=attempt_no,
+                        status="FAILED",
+                        error=str(exc),
+                        latency_ms=r_lat,
+                    )
 
-            t1 = time.perf_counter()
-            opp_rep, o_prov, o_model, o_tok = run_a6_opportunity_investigator(
-                company_name=state["company_name"],
-                country=state["country"],
-                website_report=w_rep,
-                reputation_report=r_rep,
-                business_report=b_rep,
-                valid_evidence_ids=valid_ids,
-            )
-            _record_agent_run(
-                db,
-                job_id=job_uuid,
-                agent="A6_OPPORTUNITY",
-                attempt=attempt_no,
-                status="COMPLETED",
-                result=opp_rep.model_dump(),
-                provider=o_prov,
-                model=o_model,
-                latency_ms=int((time.perf_counter() - t1) * 1000),
-                tokens_used=o_tok,
-            )
+                try:
+                    opp_rep, o_prov, o_model, o_tok = a6_fut.result()
+                    o_lat = int((time.perf_counter() - t_a6) * 1000)
+                    _record_agent_run(
+                        db,
+                        job_id=job_uuid,
+                        agent="A6_OPPORTUNITY",
+                        attempt=attempt_no,
+                        status="COMPLETED",
+                        result=opp_rep.model_dump(),
+                        provider=o_prov,
+                        model=o_model,
+                        latency_ms=o_lat,
+                        tokens_used=o_tok,
+                    )
+                except Exception as exc:
+                    db.rollback()
+                    o_lat = int((time.perf_counter() - t_a6) * 1000)
+                    logger.exception("A6 Opportunity failed: %s", exc)
+                    had_failures = True
+                    opp_rep = OpportunityReport(model_used=f"failed:{type(exc).__name__}")
+                    _record_agent_run(
+                        db,
+                        job_id=job_uuid,
+                        agent="A6_OPPORTUNITY",
+                        attempt=attempt_no,
+                        status="FAILED",
+                        error=str(exc),
+                        latency_ms=o_lat,
+                    )
+
             if job:
                 _update_job_progress(db, job, stage="A5_A6_DONE", progress_pct=90, partial_key="a5_risk", partial_value=risk_rep.model_dump())
                 _update_job_progress(db, job, stage="A5_A6_DONE", progress_pct=92, partial_key="a6_opportunity", partial_value=opp_rep.model_dump())
 
-        return {"risk_report": risk_rep.model_dump(), "opportunity_report": opp_rep.model_dump()}
+        out: ResearchState = {"risk_report": risk_rep.model_dump(), "opportunity_report": opp_rep.model_dump()}
+        if had_failures:
+            out["had_failures"] = True
+        return out
 
     def node_finalize(state: ResearchState) -> ResearchState:
         if state.get("cancelled"):
-            return state
+            return {}
         job_uuid = uuid.UUID(state["job_id"])
         comp_uuid = uuid.UUID(state["company_id"])
         w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
@@ -552,7 +910,9 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             if job.status != "RUNNING" or job.execution_id != state["execution_id"]:
                 return state
 
-            current_ids = {uuid.UUID(eid) for report in (w_rep, l_rep, r_rep) for eid in report.evidence_ids}
+            f_rep = FinancialReport.model_validate(state.get("financial_report") or {})
+            rn_rep = RegulatoryNewsReport.model_validate(state.get("regulatory_news_report") or {})
+            current_ids = {uuid.UUID(eid) for report in (w_rep, l_rep, r_rep, f_rep, rn_rep) for eid in report.evidence_ids}
             ev_rows = list(db.scalars(select(Evidence).where(Evidence.job_id == job_uuid, Evidence.id.in_(current_ids))).all())
             meaningful_evidence = any(
                 ev.source_type == "official_website" and ev.verification_status == "VERIFIED" and ev.excerpt.strip()
@@ -568,6 +928,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     "Insufficient company evidence for a complete report." if not meaningful_evidence
                     else "One or more research stages failed. Available findings are included."
                 )
+            t_fin = time.perf_counter()
             score_draft = compute_deterministic_scores(
                 lead_email=state.get("lead_email", ""),
                 website_report=w_rep,
@@ -580,6 +941,13 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 total_evidence_count=len({normalize_source_url(ev.url) for ev in ev_rows if ev.verification_status != "UNVERIFIED"}),
             )
             triage_draft = evaluate_triage(score_draft, l_rep, conflicts)
+            er_state = state.get("entity_resolution")
+            if er_state:
+                er_res = EntityResolutionResult.model_validate(er_state)
+                if er_res.status == "AMBIGUOUS" and triage_draft.tier == "LOW":
+                    triage_draft = TriageDraft("MEDIUM", "REVIEW", True, "ENTITY_AMBIGUOUS")
+                elif er_res.status == "UNRESOLVED" and not er_res.allow_auto_low_risk and not l_rep.match_found and triage_draft.tier == "LOW":
+                    triage_draft = TriageDraft("MEDIUM", "REVIEW", True, "ENTITY_UNRESOLVED")
             if job.status == "PARTIAL" and (triage_draft.tier == "LOW" or not meaningful_evidence):
                 triage_draft = TriageDraft("MEDIUM", "REVIEW", True, "INCOMPLETE_RESEARCH")
 
@@ -704,7 +1072,15 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     )
                 )
 
-            _record_agent_run(db, job_id=job_uuid, agent="SCORING", attempt=attempt_no, status="COMPLETED", result={"triage": triage_draft.__dict__})
+            _record_agent_run(
+                db,
+                job_id=job_uuid,
+                agent="SCORING",
+                attempt=attempt_no,
+                status="COMPLETED",
+                result={"triage": triage_draft.__dict__},
+                latency_ms=int((time.perf_counter() - t_fin) * 1000),
+            )
             db.commit()
 
             job_event_bus.publish(
@@ -721,21 +1097,27 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         return state
 
     builder = StateGraph(ResearchState)
+    builder.add_node("entity_resolution", node_entity_resolution)
+    builder.add_node("research_planner", node_research_planner)
     builder.add_node("a1_website", node_a1)
     builder.add_node("a3_reputation", node_a3)
     builder.add_node("a2_legal", node_a2)
     builder.add_node("curator", node_curator)
     builder.add_node("a4_business", node_a4)
+    builder.add_node("a7_a8", node_a7_a8)
     builder.add_node("cross_verifier", node_cross_verifier)
     builder.add_node("a5_a6", node_a5_a6)
     builder.add_node("finalize", node_finalize)
 
-    builder.add_edge(START, "a1_website")
+    builder.add_edge(START, "entity_resolution")
+    builder.add_edge("entity_resolution", "research_planner")
+    builder.add_edge("research_planner", "a1_website")
     builder.add_edge("a1_website", "a3_reputation")
     builder.add_edge("a1_website", "a2_legal")
     builder.add_edge(["a2_legal", "a3_reputation"], "curator")
     builder.add_edge("curator", "a4_business")
-    builder.add_edge("a4_business", "cross_verifier")
+    builder.add_edge("a4_business", "a7_a8")
+    builder.add_edge("a7_a8", "cross_verifier")
     builder.add_edge("cross_verifier", "a5_a6")
     builder.add_edge("a5_a6", "finalize")
     builder.add_edge("finalize", END)

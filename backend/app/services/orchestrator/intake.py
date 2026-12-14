@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -26,7 +27,7 @@ class IntakeOutcome:
 def compute_lead_idempotency_key(
     *,
     company_name: str,
-    business_email: str,
+    business_email: str | None,
     website: str | None,
     country: str,
     explicit_key: str | None = None,
@@ -35,7 +36,8 @@ def compute_lead_idempotency_key(
         return explicit_key.strip()[:128]
     norm_name = normalize_company_name(company_name)
     domain = extract_domain(website) or ""
-    raw = f"{norm_name}|{domain}|{business_email.strip().lower()}|{country.strip().upper()}"
+    norm_email = (business_email or "").strip().lower()
+    raw = f"{norm_name}|{domain}|{norm_email}|{country.strip().upper()}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -44,7 +46,7 @@ def intake_lead(
     *,
     company_name: str,
     website: str | None,
-    business_email: str,
+    business_email: str | None = None,
     country: str,
     industry: str | None = None,
     notes: str | None = None,
@@ -127,7 +129,7 @@ def intake_lead(
         source=source,
         company_name=company_name.strip(),
         website=norm_url,
-        contact_email=business_email.strip().lower(),
+        contact_email=(business_email or "").strip().lower(),
         country=country,
         industry=industry.strip() if industry else None,
         notes=notes,
@@ -139,6 +141,7 @@ def intake_lead(
     db.flush()
 
     # 4. Create idempotent ResearchJob + Transactional OutboxEvent
+    now_iso = datetime.now(timezone.utc).isoformat()
     job_idem = f"job:{idem_key}"
     job = ResearchJob(
         company_id=company.id,
@@ -150,6 +153,7 @@ def intake_lead(
         execution_id=uuid.uuid4().hex,
         request_id=request_id,
         idempotency_key=job_idem,
+        partial_results={"_lifecycle": {"received_at": now_iso, "queued_at": now_iso}},
     )
     db.add(job)
     db.flush()
@@ -193,6 +197,7 @@ def create_manual_research_job(
         if existing is not None:
             return existing, None, True
 
+    now_iso = datetime.now(timezone.utc).isoformat()
     job = ResearchJob(
         company_id=company.id,
         lead_id=lead_id,
@@ -203,6 +208,7 @@ def create_manual_research_job(
         execution_id=uuid.uuid4().hex,
         request_id=request_id,
         idempotency_key=idempotency_key or f"manual:{company.id}:{uuid.uuid4().hex}",
+        partial_results={"_lifecycle": {"received_at": now_iso, "queued_at": now_iso}},
     )
     db.add(job)
     db.flush()

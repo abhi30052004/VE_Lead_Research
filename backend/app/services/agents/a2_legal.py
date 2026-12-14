@@ -91,20 +91,43 @@ def run_a2_legal_investigator(
         )
     db.flush()
 
+    missing_info: list[str] = []
+    if not res.match_found:
+        missing_info.append("Verified corporate registration record")
+    else:
+        if not res.incorporation_date:
+            missing_info.append("Official incorporation/registration date")
+        if not res.registered_address:
+            missing_info.append("Registered corporate address")
+        if not officers_out:
+            missing_info.append("Public corporate officers/directors roster")
+
+    if res.match_found and evidence_id is not None:
+        verification_status = "VERIFIED" if res.company_active is not False else "PARTIALLY_VERIFIED"
+    elif res.lookup_outcome == "AMBIGUOUS_MATCH":
+        verification_status = "CONFLICTING"
+    else:
+        verification_status = "UNVERIFIED"
+
     return LegalReport(
         country=country,
         coverage_status="COVERED" if res.coverage_status == "COVERED" else "NOT_COVERED",
         registry_used=res.registry_name,
+        lookup_outcome=res.lookup_outcome,  # type: ignore[arg-type]
+        verification_status=verification_status,  # type: ignore[arg-type]
         match_found=evidence_id is not None,
+        company_active=res.company_active,
         registration_number=res.registration_number,
         legal_name=res.legal_name,
         legal_status=res.legal_status,
         registered_address=res.registered_address,
         incorporation_date=res.incorporation_date,
         officers=officers_out,
+        candidate_matches=res.candidate_matches,
         match_confidence=res.match_confidence,
         match_reasoning=res.match_reasoning,
         official_warnings=res.official_warnings if evidence_id else [],
+        missing_information=missing_info,
         limitations=res.limitations,
         evidence_ids=evidence_ids,
     )

@@ -19,6 +19,7 @@ from app.db.models import (
     Conflict,
     Evidence,
     Lead,
+    OutboxEvent,
     ResearchJob,
     ReviewAction,
     Scorecard,
@@ -31,7 +32,7 @@ from app.schemas.common import ok_response
 from app.schemas.research import FeedbackRequest, ResearchStartRequest, ReviewOverrideRequest
 from app.services.orchestrator.events import job_event_bus
 from app.services.orchestrator.intake import create_manual_research_job
-from app.services.orchestrator.outbox import dispatch_outbox_events
+from app.services.orchestrator.outbox import create_redis_client, dispatch_outbox_events, recover_outbox_events
 from app.services.pipeline.report_content import load_company_report
 
 router = APIRouter(prefix="/research", tags=["research"])
@@ -49,11 +50,17 @@ def dashboard_stats(
         select(func.count(Lead.id)).scalar_subquery(),
         select(func.count(Company.id)).scalar_subquery(),
     )).one()
-    completed_jobs, running_jobs, failed_jobs = db.execute(select(
-        func.count().filter(ResearchJob.status.in_(["COMPLETED", "PARTIAL"])),
-        func.count().filter(ResearchJob.status.in_(["QUEUED", "RUNNING"])),
+    completed_only_jobs, partial_jobs, queued_jobs, dispatched_jobs, active_running_jobs, retrying_jobs, failed_jobs = db.execute(select(
+        func.count().filter(ResearchJob.status == "COMPLETED"),
+        func.count().filter(ResearchJob.status == "PARTIAL"),
+        func.count().filter(ResearchJob.status == "QUEUED"),
+        func.count().filter(ResearchJob.status == "DISPATCHED"),
+        func.count().filter(ResearchJob.status == "RUNNING"),
+        func.count().filter(ResearchJob.status == "RETRYING"),
         func.count().filter(ResearchJob.status == "FAILED"),
     )).one()
+    completed_jobs = int(completed_only_jobs) + int(partial_jobs)
+    running_jobs = int(queued_jobs) + int(dispatched_jobs) + int(active_running_jobs) + int(retrying_jobs)
     distribution = dict(db.execute(
         select(TriageDecision.tier, func.count()).group_by(TriageDecision.tier),
     ).all())
@@ -64,13 +71,14 @@ def dashboard_stats(
     recent_jobs = db.execute(
         select(ResearchJob, Company.name, Company.domain, Company.country, TriageDecision.tier,
                TriageDecision.action, Scorecard.risk, Scorecard.opportunity)
-        .options(load_only(ResearchJob.id, ResearchJob.company_id, ResearchJob.status,
-                           ResearchJob.progress_pct, ResearchJob.created_at))
+        .options(load_only(ResearchJob.id, ResearchJob.company_id, ResearchJob.status, ResearchJob.current_stage,
+                           ResearchJob.progress_pct, ResearchJob.retry_count, ResearchJob.error_message,
+                           ResearchJob.created_at, ResearchJob.started_at, ResearchJob.completed_at, ResearchJob.updated_at))
         .outerjoin(Company, Company.id == ResearchJob.company_id)
         .outerjoin(TriageDecision, TriageDecision.job_id == ResearchJob.id)
         .outerjoin(Scorecard, Scorecard.job_id == ResearchJob.id)
         .order_by(ResearchJob.created_at.desc(), ResearchJob.id.desc())
-        .limit(10)
+        .limit(25)
     )
     recent = []
     for j, name, domain, country, tier, action, risk, opportunity in recent_jobs:
@@ -82,12 +90,18 @@ def dashboard_stats(
                 "domain": domain,
                 "country": country or "",
                 "status": j.status,
+                "current_stage": j.current_stage,
                 "progress_pct": j.progress_pct,
+                "retry_count": j.retry_count,
+                "error_message": j.error_message,
                 "triage_tier": tier,
                 "triage_action": action,
                 "risk": risk,
                 "opportunity": opportunity,
                 "created_at": j.created_at.isoformat(),
+                "started_at": j.started_at.isoformat() if j.started_at else None,
+                "completed_at": j.completed_at.isoformat() if j.completed_at else None,
+                "updated_at": j.updated_at.isoformat() if j.updated_at else None,
             }
         )
 
@@ -96,7 +110,11 @@ def dashboard_stats(
             "total_leads": int(total_leads),
             "total_companies": int(total_companies),
             "research_completed": int(completed_jobs),
+            "research_completed_only": int(completed_only_jobs),
+            "research_partial": int(partial_jobs),
             "research_running": int(running_jobs),
+            "research_queued": int(queued_jobs) + int(dispatched_jobs),
+            "research_actively_running": int(active_running_jobs) + int(retrying_jobs),
             "research_failures": int(failed_jobs),
             "triage_distribution": {tier: distribution.get(tier, 0) for tier in ("LOW", "MEDIUM", "HIGH")},
             "opportunity_overview": {
@@ -169,6 +187,25 @@ def get_research_status(
     sc = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id)) if detailed_finalized else None
     factors = list(db.scalars(select(ScoreFactor).where(ScoreFactor.scorecard_id == sc.id)).all()) if sc else []
     td = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id)) if detailed_finalized else None
+    latest_outbox = db.scalar(
+        select(OutboxEvent)
+        .where(OutboxEvent.job_id == job.id, OutboxEvent.event_type == "RESEARCH_JOB_CREATED")
+        .order_by(OutboxEvent.created_at.desc())
+        .limit(1)
+    )
+    lifecycle = dict((job.partial_results or {}).get("_lifecycle") or {})
+    dispatched_at_iso = (
+        latest_outbox.dispatched_at.isoformat()
+        if latest_outbox and latest_outbox.dispatched_at
+        else lifecycle.get("dispatched_at")
+    )
+    ref_start = job.started_at or job.created_at
+    ref_end = job.completed_at or datetime.now(timezone.utc)
+    if ref_start.tzinfo is None:
+        ref_start = ref_start.replace(tzinfo=timezone.utc)
+    if ref_end.tzinfo is None:
+        ref_end = ref_end.replace(tzinfo=timezone.utc)
+    elapsed_seconds = max(0.0, round((ref_end - ref_start).total_seconds(), 1))
 
     return ok_response(
         {
@@ -180,6 +217,11 @@ def get_research_status(
             "company_country": company.country if company else "",
             "lead_id": str(job.lead_id) if job.lead_id else None,
             "status": job.status,
+            "queue_state": (
+                "WAITING_FOR_WORKER"
+                if job.status == "QUEUED" and (job.current_stage == "WAITING_FOR_WORKER" or (latest_outbox and latest_outbox.last_error))
+                else job.status
+            ),
             "depth": job.depth,
             "progress_pct": job.progress_pct,
             "current_stage": job.current_stage,
@@ -187,6 +229,19 @@ def get_research_status(
             "execution_id": job.execution_id,
             "request_id": job.request_id,
             "error_message": job.error_message,
+            "elapsed_seconds": elapsed_seconds,
+            "dispatched_at": dispatched_at_iso,
+            "lifecycle": lifecycle,
+            "outbox": (
+                {
+                    "delivery_status": latest_outbox.delivery_status,
+                    "attempts": latest_outbox.attempts,
+                    "last_error": latest_outbox.last_error,
+                    "dispatched_at": latest_outbox.dispatched_at.isoformat() if latest_outbox.dispatched_at else None,
+                }
+                if latest_outbox
+                else None
+            ),
             "partial_results": job.partial_results if include_details else {},
             "agent_runs": [
                 {
@@ -248,6 +303,7 @@ def get_research_status(
             "started_at": job.started_at.isoformat() if job.started_at else None,
             "completed_at": job.completed_at.isoformat() if job.completed_at else None,
             "created_at": job.created_at.isoformat(),
+            "updated_at": job.updated_at.isoformat() if job.updated_at else job.created_at.isoformat(),
         },
         request_id=get_request_id(request),
     )
@@ -268,9 +324,7 @@ async def stream_research_events(
         pubsub = None
         redis_client = None
         try:
-            import redis
-
-            redis_client = redis.Redis.from_url(settings.redis_url, socket_connect_timeout=0.5, socket_timeout=0.5)
+            redis_client = create_redis_client(settings.redis_url, timeout=0.5)
             redis_client.ping()
             pubsub = redis_client.pubsub(ignore_subscribe_messages=True)
             pubsub.subscribe(f"job:{jid}:events")
@@ -427,15 +481,17 @@ def get_job_evidence(
     request: Request,
     agent: str | None = Query(default=None),
     verification_status: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     _user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    stmt = select(Evidence).where(Evidence.job_id == job_id).order_by(Evidence.retrieved_at.asc())
+    stmt = select(Evidence).where(Evidence.job_id == job_id).order_by(Evidence.retrieved_at.asc(), Evidence.id.asc())
     if agent:
         stmt = stmt.where(Evidence.agent == agent)
     if verification_status:
         stmt = stmt.where(Evidence.verification_status == verification_status)
-    rows = list(db.scalars(stmt).all())
+    rows = list(db.scalars(stmt.offset(offset).limit(limit)).all())
     return ok_response(
         [
             {
@@ -457,6 +513,7 @@ def get_job_evidence(
             for e in rows
         ],
         request_id=get_request_id(request),
+        meta={"count": len(rows), "limit": limit, "offset": offset},
     )
 
 
@@ -621,3 +678,15 @@ def submit_sales_feedback(
     )
     db.commit()
     return ok_response({"job_id": str(job_id), "recorded": action_label}, request_id=get_request_id(request))
+
+
+@router.post("/outbox/recover")
+def trigger_outbox_recovery(
+    request: Request,
+    _user: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only manual trigger to recover abandoned/failed outbox events once Redis is online."""
+    recovered = recover_outbox_events(db, respect_backoff=False)
+    db.commit()
+    return ok_response({"recovered_count": recovered}, request_id=get_request_id(request))

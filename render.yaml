@@ -18,6 +18,8 @@ services:
         value: "false"
       - key: DATABASE_URL
         sync: false
+      - key: DIRECT_DATABASE_URL
+        sync: false
       - key: REDIS_URL
         fromService:
           type: keyvalue
@@ -41,8 +43,16 @@ services:
         generateValue: true
       - key: BOOTSTRAP_ADMIN_TOKEN
         sync: false
+      - key: FREE_ONLY_MODE
+        value: "true"
+      - key: ALLOW_PAID_PROVIDERS
+        value: "false"
+      - key: MAX_PAID_API_COST_USD
+        value: "0"
       - key: LLM_PROVIDER
-        value: groq
+        value: auto
+      - key: GROQ_FREE_TIER_ENABLED
+        value: "true"
       - key: GROQ_API_KEY
         sync: false
       - key: GROQ_PRIMARY_MODEL
@@ -57,6 +67,14 @@ services:
         sync: false
       - key: FIRECRAWL_MONTHLY_LIMIT
         value: "0"
+      - key: COMPANIES_HOUSE_API_KEY
+        sync: false
+      - key: SEARXNG_BASE_URL
+        value: ""
+      - key: SEC_EDGAR_USER_AGENT
+        value: "VirtualEmployeeLeadResearch research@example.com"
+      - key: RESEARCH_JOB_BUDGET_SECONDS
+        value: "480"
 
   - type: worker
     name: ve-lead-research-worker
@@ -76,6 +94,8 @@ services:
         value: "false"
       - key: DATABASE_URL
         sync: false
+      - key: DIRECT_DATABASE_URL
+        sync: false
       - key: REDIS_URL
         fromService:
           type: keyvalue
@@ -91,8 +111,16 @@ services:
           type: keyvalue
           name: ve-lead-research-redis
           property: connectionString
+      - key: FREE_ONLY_MODE
+        value: "true"
+      - key: ALLOW_PAID_PROVIDERS
+        value: "false"
+      - key: MAX_PAID_API_COST_USD
+        value: "0"
       - key: LLM_PROVIDER
-        value: groq
+        value: auto
+      - key: GROQ_FREE_TIER_ENABLED
+        value: "true"
       - key: GROQ_API_KEY
         sync: false
       - key: GROQ_PRIMARY_MODEL
@@ -107,6 +135,14 @@ services:
         sync: false
       - key: FIRECRAWL_MONTHLY_LIMIT
         value: "0"
+      - key: COMPANIES_HOUSE_API_KEY
+        sync: false
+      - key: SEARXNG_BASE_URL
+        value: ""
+      - key: SEC_EDGAR_USER_AGENT
+        value: "VirtualEmployeeLeadResearch research@example.com"
+      - key: RESEARCH_JOB_BUDGET_SECONDS
+        value: "480"
 
   - type: keyvalue
     name: ve-lead-research-redis

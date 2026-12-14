@@ -3,8 +3,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import random
+import ssl
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import httpx
 from sqlalchemy import select
@@ -12,20 +15,37 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
-from app.db.models import OutboxEvent, ResearchJob
+from app.db.models import Lead, OutboxEvent, ResearchJob
+from app.services.orchestrator.events import job_event_bus
 
 logger = get_logger(__name__)
 
 
-def check_redis_endpoint(url: str, *, timeout: float = 0.8) -> tuple[bool, str]:
+def _merge_lifecycle(job: ResearchJob, **fields: Any) -> None:
+    partial = dict(job.partial_results or {})
+    lifecycle = dict(partial.get("_lifecycle") or {})
+    lifecycle.update(fields)
+    partial["_lifecycle"] = lifecycle
+    job.partial_results = partial
+
+
+def create_redis_client(url: str, *, timeout: float = 0.5) -> Any:
+    """Create a Redis client supporting both redis:// and rediss:// (TLS)."""
+    import redis
+
+    kwargs: dict[str, Any] = {"socket_connect_timeout": timeout, "socket_timeout": timeout}
+    if url.strip().startswith("rediss://"):
+        kwargs["ssl_cert_reqs"] = ssl.CERT_REQUIRED
+    return redis.Redis.from_url(url.strip(), **kwargs)
+
+
+def check_redis_endpoint(url: str, *, timeout: float = 0.5) -> tuple[bool, str]:
     """Check whether a Redis URL responds to PING within a short timeout."""
     if not url or not url.strip():
         return False, "Not configured"
     client = None
     try:
-        import redis
-
-        client = redis.Redis.from_url(url.strip(), socket_connect_timeout=timeout, socket_timeout=timeout)
+        client = create_redis_client(url, timeout=timeout)
         client.ping()
         return True, "PONG"
     except Exception as exc:
@@ -50,6 +70,20 @@ def _reset_celery_backend_if_broken() -> None:
         pass
 
 
+def _publish_research_task(job_id: str, *, execution_id: str | None = None) -> None:
+    from app.workers.tasks import run_research_job_task
+
+    _reset_celery_backend_if_broken()
+    task_id = f"research:{job_id}:{execution_id}" if execution_id else f"research:{job_id}"
+    run_research_job_task.apply_async(
+        args=[job_id],
+        kwargs={"execution_id": execution_id},
+        task_id=task_id,
+        retry=False,
+        ignore_result=True,
+    )
+
+
 def enqueue_research_job(job_id: str, *, execution_id: str | None = None) -> None:
     """Publish a research job to Celery with result publishing disabled and duplicate-safe task_id."""
     settings = get_settings()
@@ -63,33 +97,57 @@ def enqueue_research_job(job_id: str, *, execution_id: str | None = None) -> Non
     if not ok:
         raise ConnectionError(f"Celery broker unreachable ({detail})")
 
-    _reset_celery_backend_if_broken()
-    task_id = f"research:{job_id}:{execution_id}" if execution_id else f"research:{job_id}"
-    run_research_job_task.apply_async(
-        args=[job_id],
-        kwargs={"execution_id": execution_id},
-        task_id=task_id,
-        retry=False,
-        ignore_result=True,
-    )
+    _publish_research_task(job_id, execution_id=execution_id)
 
 
-def dispatch_outbox_events(db: Session, *, limit: int = 20) -> int:
+def _record_dispatch_failure(ev: OutboxEvent, job: ResearchJob | None, exc: Exception) -> None:
+    err_text = str(exc)[:500]
+    ev.last_error = err_text
+    delay = min(60.0, 5.0 * (2 ** max(0, ev.attempts - 1))) + random.uniform(0.0, 3.0)
+    payload_copy = dict(ev.payload or {})
+    payload_copy["_next_retry_at"] = (datetime.now(timezone.utc) + timedelta(seconds=delay)).isoformat()
+    ev.payload = payload_copy
+    ev.delivery_status = "FAILED" if ev.attempts >= 5 else "PENDING"
+    if job is not None and job.status in ("QUEUED", "DISPATCHED"):
+        job.status = "QUEUED"
+        job.current_stage = "WAITING_FOR_WORKER"
+        job.progress_pct = 0
+        job.error_message = f"Queue dispatch delayed ({err_text[:200]}). Retained safely for automatic retry."
+
+
+def dispatch_outbox_events(db: Session, *, limit: int = 20, respect_backoff: bool = False) -> int:
     """Publish pending transactional outbox events to Celery or outbound CRM webhook."""
     settings = get_settings()
-    stmt = (
-        select(OutboxEvent)
-        .where(OutboxEvent.delivery_status == "PENDING")
-        .order_by(OutboxEvent.created_at.asc())
-        .limit(limit)
+    candidate_ids = list(
+        db.scalars(
+            select(OutboxEvent.id)
+            .where(OutboxEvent.delivery_status == "PENDING")
+            .order_by(OutboxEvent.created_at.asc())
+            .limit(limit)
+        ).all()
     )
-    if not settings.is_sqlite:
-        stmt = stmt.with_for_update(skip_locked=True)
-
-    pending = list(db.scalars(stmt).all())
     dispatched = 0
+    now = datetime.now(timezone.utc)
 
-    for ev in pending:
+    for ev_id in candidate_ids:
+        ev_stmt = (
+            select(OutboxEvent)
+            .where(OutboxEvent.id == ev_id, OutboxEvent.delivery_status == "PENDING")
+            .with_for_update(skip_locked=True)
+        )
+        ev = db.scalar(ev_stmt)
+        if ev is None:
+            continue
+
+        if respect_backoff and isinstance(ev.payload, dict):
+            next_retry = ev.payload.get("_next_retry_at")
+            if isinstance(next_retry, str):
+                try:
+                    if datetime.fromisoformat(next_retry) > now:
+                        continue
+                except ValueError:
+                    pass
+
         ev.attempts += 1
         try:
             if ev.event_type == "RESEARCH_JOB_CREATED":
@@ -100,37 +158,71 @@ def dispatch_outbox_events(db: Session, *, limit: int = 20) -> int:
                 except ValueError:
                     ev.delivery_status = "FAILED"
                     ev.last_error = "Invalid job_id in outbox payload"
+                    db.flush()
                     continue
 
-                job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+                job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid).with_for_update())
                 if job is None:
                     ev.delivery_status = "FAILED"
                     ev.last_error = "Associated ResearchJob not found"
+                    db.flush()
                     continue
 
-                # Idempotency & stale-event guard: never duplicate terminal, running, or superseded executions.
+                # Idempotency & stale-event guard: never duplicate terminal, running, dispatched, or superseded executions.
                 if job.status in ("COMPLETED", "PARTIAL", "CANCELLED", "FAILED") or (ev_exec_id and ev_exec_id != job.execution_id):
                     ev.delivery_status = "DELIVERED"
                     ev.last_error = f"Skipped dispatch (job status={job.status})"
                     ev.dispatched_at = datetime.now(timezone.utc)
+                    db.flush()
                     continue
-                if job.status == "RUNNING":
+                if job.status in ("DISPATCHED", "RUNNING"):
                     ev.delivery_status = "DISPATCHED"
                     ev.last_error = None
-                    ev.dispatched_at = datetime.now(timezone.utc)
+                    ev.dispatched_at = ev.dispatched_at or datetime.now(timezone.utc)
+                    db.flush()
                     continue
 
+                now = datetime.now(timezone.utc)
+                target_exec_id = ev_exec_id or job.execution_id
                 if settings.celery_task_always_eager:
                     ev.delivery_status = "DISPATCHED"
                     ev.last_error = None
-                    ev.dispatched_at = datetime.now(timezone.utc)
+                    ev.dispatched_at = now
+                    _merge_lifecycle(job, dispatched_at=now.isoformat())
                     db.commit()
-                    enqueue_research_job(job_id, execution_id=ev_exec_id or job.execution_id)
+                    enqueue_research_job(job_id, execution_id=target_exec_id)
                 else:
-                    enqueue_research_job(job_id, execution_id=ev_exec_id or job.execution_id)
+                    ok, detail = check_redis_endpoint(settings.celery_broker_url, timeout=0.8)
+                    if not ok:
+                        raise ConnectionError(f"Celery broker unreachable ({detail})")
+
+                    # Commit DISPATCHED before broker publish so a fast worker transition to RUNNING is never overwritten.
                     ev.delivery_status = "DISPATCHED"
                     ev.last_error = None
-                    ev.dispatched_at = datetime.now(timezone.utc)
+                    ev.dispatched_at = now
+                    job.status = "DISPATCHED"
+                    job.current_stage = "DISPATCHED"
+                    job.progress_pct = max(job.progress_pct or 0, 2)
+                    job.error_message = None
+                    _merge_lifecycle(job, dispatched_at=now.isoformat())
+                    db.commit()
+
+                    try:
+                        _publish_research_task(job_id, execution_id=target_exec_id)
+                    except Exception as pub_exc:
+                        ev_recheck = db.scalar(select(OutboxEvent).where(OutboxEvent.id == ev_id))
+                        job_recheck = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+                        if ev_recheck is not None:
+                            _record_dispatch_failure(ev_recheck, job_recheck, pub_exc)
+                            db.commit()
+                        logger.warning("Outbox event %s publish failed after check (attempt %d): %s", ev_id, ev.attempts, pub_exc)
+                        continue
+
+                    job_event_bus.publish(
+                        job_id,
+                        "dispatched",
+                        {"status": "DISPATCHED", "stage": "DISPATCHED", "progress_pct": job.progress_pct},
+                    )
                 dispatched += 1
 
             elif ev.event_type == "CRM_DELIVERY":
@@ -139,6 +231,7 @@ def dispatch_outbox_events(db: Session, *, limit: int = 20) -> int:
                     ev.last_error = "CRM_WEBHOOK_URL not configured; logged only"
                     ev.dispatched_at = datetime.now(timezone.utc)
                     dispatched += 1
+                    db.flush()
                     continue
                 body = json.dumps(ev.payload).encode("utf-8")
                 headers = {"Content-Type": "application/json"}
@@ -153,47 +246,111 @@ def dispatch_outbox_events(db: Session, *, limit: int = 20) -> int:
                 ev.dispatched_at = datetime.now(timezone.utc)
                 dispatched += 1
         except Exception as exc:
-            ev.last_error = str(exc)[:500]
-            if ev.attempts >= 5:
-                ev.delivery_status = "FAILED"
+            queued_job = db.scalar(select(ResearchJob).where(ResearchJob.id == ev.job_id)) if ev.event_type == "RESEARCH_JOB_CREATED" and ev.job_id is not None else None
+            _record_dispatch_failure(ev, queued_job, exc)
             logger.warning("Outbox event %s failed (attempt %d): %s", ev.id, ev.attempts, exc)
     db.flush()
     return dispatched
 
 
-def recover_outbox_events(db: Session, *, limit: int = 20) -> int:
+def recover_outbox_events(db: Session, *, limit: int = 20, respect_backoff: bool = False) -> int:
     """
-    Re-queue failed RESEARCH_JOB_CREATED outbox events whose ResearchJob is still QUEUED
-    once Celery broker connectivity is healthy, then dispatch pending outbox events.
+    Reconcile stalled RUNNING/RETRYING or abandoned DISPATCHED jobs, re-queue failed
+    RESEARCH_JOB_CREATED outbox events whose ResearchJob is still QUEUED once Celery
+    broker connectivity is healthy, then dispatch pending outbox events.
     """
     settings = get_settings()
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(seconds=settings.research_job_budget_seconds + 60)
-    stalled = select(ResearchJob).where(ResearchJob.status == "RUNNING", ResearchJob.started_at < cutoff).limit(limit)
-    if not settings.is_sqlite:
-        stalled = stalled.with_for_update(skip_locked=True)
+    stalled = (
+        select(ResearchJob)
+        .where(
+            ResearchJob.status.in_(["RUNNING", "RETRYING"]),
+            (ResearchJob.started_at < cutoff) | (ResearchJob.started_at.is_(None) & (ResearchJob.updated_at < cutoff)),
+        )
+        .limit(limit)
+        .with_for_update(skip_locked=True)
+    )
     for job in db.scalars(stalled):
         job.status = "FAILED"
         job.current_stage = "FAILED"
         job.completed_at = now
         job.error_message = "The research worker exceeded the job deadline. Retry to start a fresh execution."
+        if job.lead_id:
+            lead = db.scalar(select(Lead).where(Lead.id == job.lead_id))
+            if lead and lead.status == "RESEARCHING":
+                lead.status = "FAILED"
+        job_event_bus.publish(str(job.id), "failed", {"status": "FAILED", "stage": "FAILED"})
+
+    # Detect DISPATCHED jobs that were never picked up by a worker within 120s
+    dispatch_cutoff = now - timedelta(seconds=120)
+    abandoned_dispatched = (
+        select(ResearchJob)
+        .where(
+            ResearchJob.status == "DISPATCHED",
+            ResearchJob.started_at.is_(None),
+            ResearchJob.updated_at < dispatch_cutoff,
+        )
+        .limit(limit)
+        .with_for_update(skip_locked=True)
+    )
+    for job in db.scalars(abandoned_dispatched):
+        partial = dict(job.partial_results or {})
+        lifecycle = dict(partial.get("_lifecycle") or {})
+        recoveries = int(lifecycle.get("dispatch_recoveries") or 0)
+        if recoveries >= 3:
+            job.status = "FAILED"
+            job.current_stage = "FAILED"
+            job.completed_at = now
+            job.error_message = "No Celery worker accepted the dispatched job after repeated attempts. Verify worker availability and retry."
+            if job.lead_id:
+                lead = db.scalar(select(Lead).where(Lead.id == job.lead_id))
+                if lead and lead.status == "RESEARCHING":
+                    lead.status = "FAILED"
+            job_event_bus.publish(str(job.id), "failed", {"status": "FAILED", "stage": "FAILED"})
+            continue
+        lifecycle["dispatch_recoveries"] = recoveries + 1
+        partial["_lifecycle"] = lifecycle
+        job.partial_results = partial
+        job.status = "QUEUED"
+        job.current_stage = "QUEUED"
+        job.progress_pct = 0
+        job.execution_id = uuid.uuid4().hex
+        job.error_message = "Dispatched job was not claimed by an active worker; re-queued automatically."
+        db.add(
+            OutboxEvent(
+                job_id=job.id,
+                event_type="RESEARCH_JOB_CREATED",
+                payload={"job_id": str(job.id), "company_id": str(job.company_id), "execution_id": job.execution_id, "recovery": True},
+                delivery_status="PENDING",
+            )
+        )
     db.flush()
+
     if not settings.celery_task_always_eager:
-        ok, _ = check_redis_endpoint(settings.celery_broker_url, timeout=0.8)
+        ok, detail = check_redis_endpoint(settings.celery_broker_url, timeout=0.5)
         if not ok:
+            queued_jobs = db.scalars(
+                select(ResearchJob).where(ResearchJob.status == "QUEUED").limit(limit)
+            )
+            for qjob in queued_jobs:
+                qjob.current_stage = "WAITING_FOR_WORKER"
+                if not qjob.error_message:
+                    qjob.error_message = f"Queue broker unreachable ({detail}); retained safely for automatic dispatch."
+            db.flush()
             return 0
 
-    failed_events = list(
-        db.scalars(
-            select(OutboxEvent)
-            .where(
-                OutboxEvent.delivery_status == "FAILED",
-                OutboxEvent.event_type == "RESEARCH_JOB_CREATED",
-            )
-            .order_by(OutboxEvent.created_at.asc())
-            .limit(limit)
-        ).all()
+    failed_stmt = (
+        select(OutboxEvent)
+        .where(
+            OutboxEvent.delivery_status == "FAILED",
+            OutboxEvent.event_type == "RESEARCH_JOB_CREATED",
+        )
+        .order_by(OutboxEvent.created_at.asc())
+        .limit(limit)
+        .with_for_update(skip_locked=True)
     )
+    failed_events = list(db.scalars(failed_stmt).all())
     for ev in failed_events:
         if ev.job_id is None:
             continue
@@ -202,5 +359,38 @@ def recover_outbox_events(db: Session, *, limit: int = 20) -> int:
             ev.delivery_status = "PENDING"
             ev.attempts = 0
             ev.last_error = None
+            if isinstance(ev.payload, dict) and "_next_retry_at" in ev.payload:
+                p = dict(ev.payload)
+                p.pop("_next_retry_at", None)
+                ev.payload = p
+
+    # Ensure orphaned QUEUED jobs without any active PENDING outbox row are re-queued safely
+    orphan_cutoff = now - timedelta(seconds=60)
+    queued_orphan_stmt = (
+        select(ResearchJob)
+        .where(
+            ResearchJob.status == "QUEUED",
+            ResearchJob.updated_at < orphan_cutoff,
+        )
+        .limit(limit)
+        .with_for_update(skip_locked=True)
+    )
+    for qjob in db.scalars(queued_orphan_stmt):
+        has_pending = db.scalar(
+            select(OutboxEvent.id).where(
+                OutboxEvent.job_id == qjob.id,
+                OutboxEvent.event_type == "RESEARCH_JOB_CREATED",
+                OutboxEvent.delivery_status == "PENDING",
+            )
+        )
+        if has_pending is None:
+            db.add(
+                OutboxEvent(
+                    job_id=qjob.id,
+                    event_type="RESEARCH_JOB_CREATED",
+                    payload={"job_id": str(qjob.id), "company_id": str(qjob.company_id), "execution_id": qjob.execution_id, "recovery": True},
+                    delivery_status="PENDING",
+                )
+            )
     db.flush()
-    return dispatch_outbox_events(db, limit=limit)
+    return dispatch_outbox_events(db, limit=limit, respect_backoff=respect_backoff)

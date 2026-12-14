@@ -8,25 +8,214 @@ from sqlalchemy.orm import Session
 
 from app.core.security import enforce_legal_safe_language, wrap_untrusted_content
 from app.db.models import Evidence
-from app.schemas.research import BusinessActivityReport, WebsiteReport
+from app.schemas.research import BusinessActivityReport, LegalReport, ReputationReport, WebsiteReport
 from app.services.agents.base import filter_valid_evidence_ids
 from app.services.llm import llm_manager
 from app.services.pipeline.curator import CuratedSource
 from app.services.providers.crawl import CrawledPage
 
-_CAPABILITY_KEYWORDS = {
+_CAPABILITY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "Software & SaaS": ("software", "saas", "platform", "application", "cloud", "api", "enterprise"),
     "AI & Automation": ("ai", "machine learning", "automation", "llm", "analytics", "data science"),
-    "Consulting & Services": ("consulting", "advisory", "implementation", "managed services", "agency"),
+    "Consulting & Services": ("consulting", "advisory", "implementation", "managed services", "agency", "staffing"),
     "E-commerce & Retail": ("ecommerce", "e-commerce", "retail", "store", "shop", "marketplace"),
     "Fintech & Finance": ("fintech", "payments", "banking", "accounting", "insurance", "financial"),
     "Healthcare": ("healthcare", "medical", "clinic", "patient", "health tech"),
+    "Logistics & Supply Chain": ("logistics", "freight", "supply chain", "shipping", "warehouse"),
 }
+
+_PROCESS_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "Software Engineering & QA": ("software engineering", "web development", "mobile app", "qa", "testing", "devops"),
+    "Cloud & Infrastructure Ops": ("aws", "azure", "gcp", "kubernetes", "docker", "cloud infrastructure", "ci/cd"),
+    "Customer Support & Service Desk": ("customer support", "help desk", "24/7 support", "managed support", "sla"),
+    "Data & Analytics Operations": ("data pipeline", "etl", "business intelligence", "data engineering", "analytics"),
+    "Sales & Back-Office Administration": ("crm", "erp", "billing", "invoicing", "accounting", "hr"),
+}
+
+_EXPLICIT_TECH_TERMS: tuple[str, ...] = (
+    "aws", "azure", "gcp", "kubernetes", "docker", "terraform", "python", "typescript", "react",
+    "next.js", "node.js", "fastapi", "postgresql", "snowflake", "salesforce", "sap", "iso 27001", "soc 2",
+)
+
+_REGION_MARKERS: tuple[str, ...] = (
+    "united states", "usa", "united kingdom", "uk", "canada", "australia", "india", "germany",
+    "singapore", "europe", "north america", "apac", "emea", "london", "new york", "bengaluru", "toronto", "sydney",
+)
+
+_CLIENT_PATTERN = re.compile(
+    r"(?i:trusted by|our clients include|clients include|case study[:\s]+|partnered with)\s+([A-Z][A-Za-z0-9&\-\s]{1,44})",
+)
+
+
+def _filter_grounded_terms(items: list[str], evidence_corpus_lower: str) -> list[str]:
+    """Keep only extracted items whose core identifier appears in collected public evidence."""
+    kept: list[str] = []
+    for item in items:
+        clean = (item or "").strip()
+        if not clean:
+            continue
+        tokens = [t.lower() for t in re.findall(r"[a-zA-Z0-9]{3,}", clean)]
+        if tokens and any(tok in evidence_corpus_lower for tok in tokens):
+            kept.append(clean)
+    return list(dict.fromkeys(kept))
+
+
+def _extract_deterministic_business_intel(
+    *,
+    company_name: str,
+    country: str,
+    stated_industry: str | None,
+    website_report: WebsiteReport,
+    legal_report: LegalReport | None,
+    reputation_report: ReputationReport | None,
+    pages: list[CrawledPage],
+    primary_sources: list[Evidence],
+    independent_sources: list[Evidence],
+) -> BusinessActivityReport:
+    site_corpus_parts = [
+        f"{s.title} {s.excerpt}" for s in primary_sources
+    ] + [
+        f"{p.title} {p.text}" for p in pages if not primary_sources
+    ]
+    site_text = " ".join(site_corpus_parts)
+    site_lower = site_text.lower()
+
+    indep_text = " ".join(f"{s.title} {s.excerpt}" for s in independent_sources)
+    indep_lower = indep_text.lower()
+    full_lower = f"{site_lower} {indep_lower}"
+
+    detected_industry = "Unknown"
+    services: list[str] = []
+    tech_caps: list[str] = []
+    processes: list[str] = []
+    hiring_signals: list[str] = []
+    operating_regions: list[str] = []
+    clients: list[str] = []
+    self_reported_claims: list[str] = []
+    corroborated_facts: list[str] = []
+    missing_info: list[str] = []
+
+    for label, kws in _CAPABILITY_KEYWORDS.items():
+        if any(re.search(rf"\b{re.escape(k)}\b", full_lower) for k in kws):
+            if detected_industry == "Unknown":
+                detected_industry = label
+            services.append(label)
+
+    for tech in _EXPLICIT_TECH_TERMS:
+        if re.search(rf"(?<![\w.]){re.escape(tech)}(?![\w.])", full_lower):
+            tech_caps.append(tech.upper() if len(tech) <= 4 else tech.title())
+
+    for proc_label, kws in _PROCESS_KEYWORDS.items():
+        if any(re.search(rf"\b{re.escape(k)}\b", full_lower) for k in kws):
+            processes.append(proc_label)
+
+    if (
+        "careers" in (website_report.sections_detected or [])
+        or any("careers" in (getattr(p, "sections_detected", []) or []) for p in pages)
+        or any(w in full_lower for w in ("careers", "hiring", "open positions", "join our team", "we are hiring"))
+    ):
+        hiring_signals.append("Public careers or active hiring references observed on collected pages")
+    if any(w in full_lower for w in ("new office", "expanding", "global delivery", "regional hub")):
+        hiring_signals.append("Geographic or service expansion messaging noted in public text")
+
+    for raw_addr in [*(website_report.extracted_addresses or []), *( [legal_report.registered_address] if legal_report and legal_report.registered_address else [] )]:
+        if raw_addr:
+            for region in _REGION_MARKERS:
+                if region in raw_addr.lower():
+                    operating_regions.append(region.title() if len(region) > 3 else region.upper())
+    for region in _REGION_MARKERS:
+        if re.search(rf"\b{re.escape(region)}\b", full_lower):
+            operating_regions.append(region.title() if len(region) > 3 else region.upper())
+    if country and country.strip().upper() not in ("WORLDWIDE", "GLOBAL", ""):
+        operating_regions.append(country.strip().upper())
+
+    for match in _CLIENT_PATTERN.findall(site_text):
+        candidate = match.strip(" .,:;")
+        if 3 <= len(candidate) <= 45 and candidate.lower() != company_name.lower():
+            clients.append(candidate)
+
+    if any(w in full_lower for w in ("enterprise", "b2b", "clients", "solutions", "services")):
+        model_guess = "B2B Services / Solutions"
+    elif any(w in full_lower for w in ("shop", "ecommerce", "checkout", "cart", "retail")):
+        model_guess = "B2C / E-Commerce"
+    else:
+        model_guess = "General Commercial" if full_lower.strip() else "Unknown"
+
+    # Self-reported vs independently corroborated distinction
+    if site_lower.strip():
+        self_reported_claims.append(
+            f"Company website reports industry/services: {', '.join(services) or 'general commercial text'}"
+        )
+    if website_report.extracted_addresses:
+        self_reported_claims.append(f"Website lists office/contact address: {website_report.extracted_addresses[0]}")
+    if hiring_signals:
+        self_reported_claims.append(hiring_signals[0])
+
+    if legal_report and legal_report.match_found:
+        corroborated_facts.append(
+            f"Corporate registry ({legal_report.registry_used}) confirms legal entity '{legal_report.legal_name}' ({legal_report.legal_status or 'status recorded'})"
+        )
+    if website_report.domain_age_days is not None and website_report.tls_valid:
+        corroborated_facts.append(
+            f"Domain infrastructure corroborated (TLS valid, RDAP domain age {website_report.domain_age_days} days)"
+        )
+    if reputation_report and any(p.links_to_official_domain for p in reputation_report.profiles):
+        corroborated_facts.append("Official domain cross-referenced with public social profile(s)")
+    if independent_sources and any(s.source_type.startswith("reputation_") or s.source_type.startswith("archive_") for s in independent_sources):
+        corroborated_facts.append("Third-party public web or archive references corroborate business presence")
+
+    matches_stated: bool | None = None
+    notes: list[str] = []
+    if stated_industry and full_lower.strip():
+        st_low = stated_industry.strip().lower()
+        st_kws = _CAPABILITY_KEYWORDS.get(stated_industry, (st_low,))
+        if re.search(rf"\b{re.escape(st_low)}\b", full_lower) or any(
+            re.search(rf"\b{re.escape(k)}\b", full_lower) for k in st_kws
+        ):
+            matches_stated = True
+            notes.append(f"Observed evidence aligns with stated industry '{stated_industry}'.")
+        elif services:
+            matches_stated = False
+            notes.append(
+                f"Stated industry '{stated_industry}' did not match observed primary sectors ({', '.join(services[:3])})."
+            )
+    if not independent_sources and not (legal_report and legal_report.match_found):
+        notes.append("Activity assessment relies primarily on self-reported company website text; independent corroboration is limited.")
+    elif not site_lower.strip() and not indep_lower.strip():
+        notes.append("Insufficient public evidence to evaluate business activities.")
+
+    if not clients:
+        missing_info.append("Publicly disclosed client names or case studies")
+    if not hiring_signals:
+        missing_info.append("Public hiring or expansion signals")
+    if not corroborated_facts:
+        missing_info.append("Independent third-party corroboration of stated operations")
+
+    cited_ids = [str(s.id) for s in (*primary_sources, *independent_sources)]
+    return BusinessActivityReport(
+        industry=detected_industry,
+        business_model=model_guess,
+        services_and_products=sorted(set(services))[:8],
+        operating_regions=sorted(set(operating_regions))[:8],
+        identifiable_clients_or_projects=list(dict.fromkeys(clients))[:8],
+        hiring_and_expansion_signals=list(dict.fromkeys(hiring_signals))[:6],
+        technology_and_ops_capabilities=sorted(set(tech_caps))[:10],
+        business_processes=sorted(set(processes))[:8],
+        self_reported_claims=self_reported_claims[:6],
+        corroborated_facts=corroborated_facts[:6],
+        matches_stated_identity=matches_stated,
+        identity_consistency_notes=" ".join(notes).strip() or "Extracted deterministically from collected public evidence.",
+        missing_information=missing_info,
+        evidence_ids=list(dict.fromkeys(cited_ids)),
+        model_used="deterministic:rule-fallback",
+    )
 
 
 def run_a4_business_investigator(
     db: Session,
     *,
+    company_id: uuid.UUID | None = None,
+    job_id: uuid.UUID | None = None,
     company_name: str,
     country: str,
     stated_industry: str | None,
@@ -34,28 +223,80 @@ def run_a4_business_investigator(
     pages: list[CrawledPage],
     curated_sources: list[CuratedSource],
     valid_evidence_ids: set[str],
+    legal_report: LegalReport | None = None,
+    reputation_report: ReputationReport | None = None,
 ) -> tuple[BusinessActivityReport, str, str, int]:
     """
-    A4 Business Activity Investigator:
-    Extracts structured BusinessActivityReport from sanitized website & curated sources.
-    Falls back deterministically if all LLM providers are disabled/unavailable.
+    A4 Business Intelligence Investigator:
+    Uses existing collected evidence first (website + curated + registry + reputation + archive)
+    to extract structured metadata deterministically, synthesize grounded activity via LLM when available,
+    distinguish self-reported vs corroborated facts, and enforce evidence-ID citations.
     """
-    sources = db.scalars(select(Evidence).where(
-        Evidence.id.in_([uuid.UUID(eid) for eid in valid_evidence_ids]),
-        Evidence.verification_status != "UNVERIFIED",
-    ).order_by(Evidence.is_primary_source.desc(), Evidence.confidence.desc(), Evidence.url)).all()
+    sources: list[Evidence] = []
+    if valid_evidence_ids:
+        try:
+            rows = db.scalars(
+                select(Evidence)
+                .where(
+                    Evidence.id.in_([uuid.UUID(eid) for eid in valid_evidence_ids]),
+                    Evidence.verification_status != "UNVERIFIED",
+                )
+                .order_by(Evidence.is_primary_source.desc(), Evidence.confidence.desc(), Evidence.url)
+            )
+            sources = list(rows.all()) if rows is not None else []
+        except Exception:
+            sources = []
+
     curated_urls = {source.url for source in curated_sources}
     crawled_urls = {page.final_url for page in pages}
-    inputs = [source for source in sources if source.excerpt and source.url in curated_urls | crawled_urls][:12]
+    allowed_urls = curated_urls | crawled_urls
+    inputs = [
+        source
+        for source in sources
+        if source.excerpt
+        and (
+            source.url in allowed_urls
+            or source.source_type.startswith(("registry_", "reputation_", "social_", "official_social", "rdap_", "archive_"))
+        )
+    ][:14]
     input_ids = {str(source.id) for source in inputs}
-    snippets = "\n".join(wrap_untrusted_content(
-        f"{source.id} {source.url}", f"{source.title}: {source.excerpt}", max_len=1100
-    ) for source in inputs)
+
+    primary_sources = [s for s in inputs if s.source_type == "official_website"]
+    independent_sources = [s for s in inputs if s.source_type != "official_website"]
+
+    det_report = _extract_deterministic_business_intel(
+        company_name=company_name,
+        country=country,
+        stated_industry=stated_industry,
+        website_report=website_report,
+        legal_report=legal_report,
+        reputation_report=reputation_report,
+        pages=pages,
+        primary_sources=primary_sources,
+        independent_sources=independent_sources,
+    )
+
+    if not inputs:
+        return det_report, "disabled", "deterministic", 0
+
+    corpus_lower = " ".join(
+        [*(f"{s.title} {s.excerpt}" for s in inputs), *(f"{p.title} {p.text}" for p in pages)]
+    ).lower()
+
+    snippets = "\n".join(
+        wrap_untrusted_content(
+            f"evidence_id={source.id} origin={'self_reported_website' if source.source_type == 'official_website' else source.source_type} url={source.url}",
+            f"{source.title}: {source.excerpt}",
+            max_len=1100,
+        )
+        for source in inputs
+    )
 
     system_prompt = (
-        "You are a Business Activity Analyst. Extract factual business activity from the provided public evidence. "
-        "Do NOT invent clients, projects, or metrics. Use ONLY facts present in the untrusted_data blocks. "
-        "Cite valid evidence_ids from the provided list."
+        "You are a Business Intelligence Analyst. Extract factual business activity strictly from the provided <untrusted_data> blocks. "
+        "Distinguish company self-reported claims ('official_website') from independently corroborated facts (registry/reputation/archive). "
+        "NEVER invent employee numbers, clients, case studies, revenue, or technologies. Leave lists empty if not explicitly present. "
+        "Every material finding must reference valid evidence_ids from available_evidence_ids."
     )
     llm_res = llm_manager.generate_structured(
         system_prompt=system_prompt,
@@ -65,6 +306,10 @@ def run_a4_business_investigator(
             "country": country,
             "stated_industry": stated_industry,
             "available_evidence_ids": sorted(input_ids),
+            "deterministic_signals": {
+                "sections_detected": website_report.sections_detected,
+                "corroborated_facts": det_report.corroborated_facts,
+            },
             "curated_snippets": snippets,
         },
         response_model=BusinessActivityReport,
@@ -74,47 +319,21 @@ def run_a4_business_investigator(
         rep = llm_res.parsed
         rep.evidence_ids = filter_valid_evidence_ids(rep.evidence_ids, input_ids)
         if rep.evidence_ids:
+            # Guard against LLM fabricating clients or technology capabilities absent from evidence
+            rep.identifiable_clients_or_projects = _filter_grounded_terms(rep.identifiable_clients_or_projects, corpus_lower)
+            rep.technology_and_ops_capabilities = _filter_grounded_terms(rep.technology_and_ops_capabilities, corpus_lower)
+            if not rep.self_reported_claims:
+                rep.self_reported_claims = det_report.self_reported_claims
+            if not rep.corroborated_facts:
+                rep.corroborated_facts = det_report.corroborated_facts
+            if not rep.business_processes:
+                rep.business_processes = det_report.business_processes
+            if not rep.operating_regions:
+                rep.operating_regions = det_report.operating_regions
+            if not rep.missing_information:
+                rep.missing_information = det_report.missing_information
             rep.identity_consistency_notes = enforce_legal_safe_language(rep.identity_consistency_notes)
             rep.model_used = f"{llm_res.provider}:{llm_res.model}"
             return rep, llm_res.provider, llm_res.model, llm_res.tokens_used
 
-    # Deterministic fallback when LLM unavailable/disabled
-    primary_sources = [source for source in inputs if source.source_type == "official_website"]
-    combined = " ".join(f"{source.title} {source.excerpt}" for source in primary_sources).lower()
-    detected_industry = "Unknown"
-    services: list[str] = []
-    tech_caps: list[str] = []
-    hiring_signals: list[str] = []
-
-    for label, kws in _CAPABILITY_KEYWORDS.items():
-        matched = [k for k in kws if re.search(rf"\b{re.escape(k)}\b", combined)]
-        if matched:
-            if detected_industry == "Unknown":
-                detected_industry = label
-            services.append(label)
-            tech_caps.extend(matched[:3])
-
-    if any(w in combined for w in ("careers", "hiring", "open positions", "join our team", "we are hiring")):
-        hiring_signals.append("Active careers/hiring section detected on public site")
-    model_guess = "B2B Services / Solutions" if any(w in combined for w in ("enterprise", "b2b", "clients", "solutions", "services")) else "General Commercial"
-    matches_stated = None
-    if stated_industry and re.search(rf"\b{re.escape(stated_industry.lower())}\b", combined):
-        matches_stated = True
-
-    rep = BusinessActivityReport(
-        industry=detected_industry,
-        business_model=model_guess if combined else "Unknown",
-        services_and_products=sorted(set(services))[:8],
-        identifiable_clients_or_projects=[],
-        hiring_and_expansion_signals=hiring_signals,
-        technology_and_ops_capabilities=sorted(set(tech_caps))[:8],
-        matches_stated_identity=matches_stated,
-        identity_consistency_notes=(
-            "Inferred from public website excerpts using keyword matching."
-            if combined
-            else "Insufficient public website text to extract detailed business activities."
-        ),
-        evidence_ids=[str(source.id) for source in primary_sources],
-        model_used="deterministic:rule-fallback",
-    )
-    return rep, "disabled", "deterministic", 0
+    return det_report, "disabled", "deterministic", 0

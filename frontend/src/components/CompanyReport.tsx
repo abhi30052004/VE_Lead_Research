@@ -45,10 +45,10 @@ function Findings({ findings, sources }: { findings: ReportFinding[]; sources: M
         </tr>
       </thead>
       <tbody className="block divide-y divide-slate-100 sm:table-row-group">
-        {findings.map((item) => {
+        {findings.map((item, idx) => {
           const [status, style] = statusStyles[item.status];
           return (
-            <tr key={JSON.stringify([item.label, item.detail, item.status])} className="block px-2 py-2 sm:table-row">
+            <tr key={`${idx}-${item.label}-${item.status}`} className="block px-2 py-2 sm:table-row">
               <td className="block min-w-0 break-words sm:table-cell sm:px-3 sm:py-2 sm:align-top">
                 <span className="font-medium text-slate-900">{item.label}</span>
                 <p className="text-slate-700">{item.detail}</p>
@@ -92,7 +92,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
         <h2 className="break-words text-2xl font-semibold tracking-tight text-slate-900">{report.company.name}</h2>
         {overview && <p className="break-words text-sm text-slate-600">{overview}</p>}
         {report.job.status === "PARTIAL" && <p className="text-sm font-medium text-amber-800">Partial research report</p>}
-        {["RUNNING", "QUEUED"].includes(report.job.status) && <p className="text-sm text-slate-600">Research in progress</p>}
+        {["QUEUED", "DISPATCHED", "RUNNING", "RETRYING"].includes(report.job.status) && <p className="text-sm text-slate-600">Research in progress</p>}
         {["FAILED", "CANCELLED"].includes(report.job.status) && (
           <p className="text-sm text-slate-600">Research {report.job.status.toLowerCase()}. Available findings are shown below.</p>
         )}
@@ -129,6 +129,42 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
           <Findings findings={section.findings} sources={sources} />
         </section>
       ))}
+
+      {(report.financial_intelligence || report.regulatory_news_intelligence) && (
+        <section className="grid gap-4 sm:grid-cols-2">
+          {report.financial_intelligence && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-sm">
+              <h3 className="mb-1.5 font-semibold text-slate-900">Financial Intelligence</h3>
+              <p className="text-slate-700">
+                Disclosure: <span className="font-medium">{report.financial_intelligence.disclosure_status || "NOT_AVAILABLE"}</span>
+                {report.financial_intelligence.business_maturity ? ` · Maturity: ${report.financial_intelligence.business_maturity}` : ""}
+              </p>
+              {report.financial_intelligence.revenue_display && (
+                <p className="text-slate-700">
+                  Reported revenue: {report.financial_intelligence.revenue_display}
+                  {report.financial_intelligence.reporting_period ? ` (${report.financial_intelligence.reporting_period})` : ""}
+                </p>
+              )}
+              {report.financial_intelligence.estimated_company_size_range && (
+                <p className="text-xs text-slate-600">{report.financial_intelligence.estimated_company_size_range}</p>
+              )}
+            </div>
+          )}
+          {report.regulatory_news_intelligence && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-sm">
+              <h3 className="mb-1.5 font-semibold text-slate-900">News &amp; Regulatory Screening</h3>
+              <p className="text-slate-700">
+                {(report.regulatory_news_intelligence.material_regulatory_actions?.length || 0) > 0
+                  ? `${report.regulatory_news_intelligence.material_regulatory_actions?.length} regulatory notice(s) flagged`
+                  : `${report.regulatory_news_intelligence.items?.length ?? 0} news/regulatory item(s) reviewed`}
+              </p>
+              {report.regulatory_news_intelligence.absence_caveat && (
+                <p className="text-xs text-slate-600">{report.regulatory_news_intelligence.absence_caveat}</p>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       <section>
         <h3 className="mb-2 text-base font-semibold text-slate-900">Cross-verification</h3>

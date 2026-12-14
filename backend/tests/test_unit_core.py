@@ -268,6 +268,33 @@ def test_deployment_settings_cors_and_managed_redis(monkeypatch):
     assert s_explicit.celery_broker_url == "redis://cache.internal:6379/1"
     assert s_explicit.celery_result_backend == "redis://cache.internal:6379/2"
 
+    # Production must never silently fall back to localhost Redis
+    neon_url = "postgresql+psycopg://user:pass@ep-test-pooler.aws.neon.tech/ve?sslmode=require"
+    neon_direct = "postgresql+psycopg://user:pass@ep-test.aws.neon.tech/ve?sslmode=require"
+    s_prod_missing = Settings(
+        _env_file=None,
+        app_env="production",
+        database_url=neon_url,
+        direct_database_url=neon_direct,
+        celery_task_always_eager=False,
+    )
+    assert s_prod_missing.redis_url == ""
+    assert s_prod_missing.celery_broker_url == ""
+    assert s_prod_missing.celery_result_backend == ""
+
+    # Empty broker/backend fields still inherit a single managed REDIS_URL or CELERY_BROKER_URL
+    s_prod_single = Settings(
+        _env_file=None,
+        app_env="production",
+        database_url=neon_url,
+        direct_database_url=neon_direct,
+        redis_url="",
+        celery_broker_url="rediss://default:secret@render-redis:6379",
+        celery_result_backend="",
+    )
+    assert s_prod_single.redis_url == "rediss://default:secret@render-redis:6379"
+    assert s_prod_single.celery_result_backend == "rediss://default:secret@render-redis:6379"
+
 
 def test_default_demo_login_without_env_vars():
     from app.core.config import Settings
@@ -280,3 +307,121 @@ def test_default_demo_login_without_env_vars():
 
     s_disabled = Settings(_env_file=None, demo_mode=False)
     assert s_disabled.demo_login_enabled is False
+
+
+def test_404_not_treated_as_high_risk_and_entity_matching_filters_complaints(db_session):
+    from app.services.agents.a3_reputation import _matches_target_entity
+    from app.services.agents.a5_risk import run_a5_risk_investigator
+    from app.services.orchestrator.intake import intake_lead
+
+    outcome = intake_lead(
+        db_session,
+        company_name="Example 404 Co",
+        website="https://example.com/missing",
+        business_email="ops@example.com",
+        country="US",
+    )
+    db_session.commit()
+
+    w_404 = WebsiteReport(
+        supplied_url="https://example.com/missing",
+        domain="example.com",
+        reachable=False,
+        http_status=404,
+        dns_resolved=True,
+        evidence_ids=[],
+    )
+    risk_rep, _, _, _ = run_a5_risk_investigator(
+        db_session,
+        company_id=outcome.company.id,
+        job_id=outcome.job.id,
+        lead_email="ops@example.com",
+        website_report=w_404,
+        legal_report=LegalReport(country="US", coverage_status="COVERED"),
+        reputation_report=ReputationReport(),
+        business_report=BusinessActivityReport(),
+        conflicts=[],
+        valid_evidence_ids=set(),
+    )
+    titles = {f.title for f in risk_rep.flags}
+    assert "Website page returned HTTP 404" in titles
+    assert all(f.severity != "HIGH" for f in risk_rep.flags if f.category == "website_authenticity")
+
+    unrelated_hit = SearchHit(
+        title="OtherCorp LLC Complaints",
+        url="https://complaints.example/othercorp",
+        snippet="Customer complaints about OtherCorp LLC in retail.",
+        provider="duckduckgo",
+    )
+    matched_hit = SearchHit(
+        title="Acme Systems Reviews",
+        url="https://reviews.example/acmesystems",
+        snippet="Verified reviews for acmesystems.com software.",
+        provider="duckduckgo",
+    )
+    assert _matches_target_entity(unrelated_hit, "Acme Systems Ltd", "acmesystems.com") is False
+    assert _matches_target_entity(matched_hit, "Acme Systems Ltd", "acmesystems.com") is True
+
+
+def test_sec_edgar_ticker_regex_and_country_iso_normalization():
+    from app.services.providers.registry import _normalize_country_iso2
+
+    assert _normalize_country_iso2("Kenya") == "KE"
+    assert _normalize_country_iso2("India") == "IN"
+    assert _normalize_country_iso2("United Kingdom") == "GB"
+
+
+def test_www_removeprefix_and_production_security_defaults():
+    from pydantic import ValidationError
+    from app.core.config import Settings
+
+    # Regression: lstrip("www.") previously corrupted domains starting with 'w'
+    w_res = analyze_email_domain("ops@wise.com", "wise.com")
+    assert w_res["matches_website_domain"] is True
+    w_sub = analyze_email_domain("ops@www.webflow.com", "webflow.com")
+    assert w_sub["matches_website_domain"] is True
+
+    # Production disables demo login by default and strips placeholder HMAC / dev demo hash
+    neon_url = "postgresql+psycopg://user:pass@ep-test-pooler.aws.neon.tech/ve?sslmode=require"
+    neon_direct = "postgresql+psycopg://user:pass@ep-test.aws.neon.tech/ve?sslmode=require"
+    s_prod = Settings(
+        _env_file=None,
+        app_env="production",
+        database_url=neon_url,
+        direct_database_url=neon_direct,
+        webhook_hmac_secret="dev-webhook-hmac-secret-change-in-prod",
+        celery_task_always_eager=False,
+    )
+    assert s_prod.demo_mode is False
+    assert s_prod.demo_login_enabled is False
+    assert s_prod.webhook_hmac_secret == ""
+
+    s_prod_demo = Settings(
+        _env_file=None,
+        app_env="production",
+        database_url=neon_url,
+        direct_database_url=neon_direct,
+        demo_mode=True,
+        celery_task_always_eager=True,
+    )
+    assert s_prod_demo.demo_login_enabled is False
+
+    # SQLite and local PostgreSQL rejected in all environments
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, app_env="development", database_url="sqlite:///./local.db", direct_database_url=neon_direct)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, app_env="test", database_url="sqlite:///:memory:")
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            app_env="production",
+            database_url="postgresql+psycopg://postgres:pw@localhost:5432/ve",
+            direct_database_url=neon_direct,
+        )
+
+    # Log redaction strips DB/Redis URI passwords
+    masked_pg = mask_secrets("Connect failed: postgresql+psycopg://neondb_owner:npg_SecretPass123@ep-demo.aws.neon.tech/db")
+    assert "npg_SecretPass123" not in masked_pg
+    assert "***REDACTED***" in masked_pg
+    masked_redis = mask_secrets("Redis error rediss://default:redisSecret99@redis.example.com:6379/0")
+    assert "redisSecret99" not in masked_redis

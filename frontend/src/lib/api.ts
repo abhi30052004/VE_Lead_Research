@@ -102,7 +102,7 @@ export interface LeadItem {
 export interface LeadCreateInput {
   company_name: string;
   website?: string;
-  business_email: string;
+  business_email?: string;
   country: string;
   industry?: string;
   notes?: string;
@@ -123,7 +123,11 @@ export interface DashboardStats {
   total_leads: number;
   total_companies: number;
   research_completed: number;
+  research_completed_only?: number;
+  research_partial?: number;
   research_running: number;
+  research_queued?: number;
+  research_actively_running?: number;
   research_failures: number;
   triage_distribution: { LOW: number; MEDIUM: number; HIGH: number };
   opportunity_overview: { average_opportunity_score: number; high_opportunity_count: number };
@@ -134,13 +138,60 @@ export interface DashboardStats {
     domain: string | null;
     country: string;
     status: string;
+    current_stage?: string;
     progress_pct: number;
+    retry_count?: number;
+    error_message?: string | null;
     triage_tier: "LOW" | "MEDIUM" | "HIGH" | null;
     triage_action: string | null;
     risk: number | null;
     opportunity: number | null;
     created_at: string;
+    started_at?: string | null;
+    completed_at?: string | null;
+    updated_at?: string | null;
   }[];
+}
+
+export interface HealthReady {
+  status?: "healthy" | "degraded" | "unhealthy";
+  ready: boolean;
+  research_ready: boolean;
+  queue_healthy?: boolean;
+  database: boolean;
+  database_details?: {
+    ok: boolean;
+    pooled_configured: boolean;
+    direct_configured: boolean;
+    pool_mode: string;
+    ssl_enabled: boolean;
+    latency_ms: number | null;
+    attempts: number;
+    pool: { size: number | null; checked_in: number | null; checked_out: number | null; overflow: number | null } | null;
+    error: string | null;
+  };
+  redis: boolean;
+  redis_detail: string;
+  broker: { ok: boolean; detail: string };
+  result_backend: { ok: boolean; detail: string };
+  worker: {
+    ok: boolean;
+    workers: string[];
+    active_tasks: number;
+    reserved_tasks: number;
+    registered_tasks?: string[];
+    required_tasks_registered?: boolean | null;
+    detail: string;
+  };
+  outbox: {
+    pending: number;
+    failed: number;
+    oldest_pending_age_seconds?: number | null;
+    last_dispatched_at?: string | null;
+    failed_dispatch_attempts?: number;
+    waiting_for_worker?: number;
+  };
+  warnings?: string[];
 }
 
 export interface ScoreFactorItem {
@@ -211,6 +262,20 @@ export interface CompanyReportData {
   triage: Omit<TriageData, "updated_at" | "decided_by"> | null;
   important_sources: string[];
   sources: ReportSource[];
+  financial_intelligence?: {
+    disclosure_status?: string;
+    revenue_display?: string | null;
+    reporting_period?: string | null;
+    estimated_company_size_range?: string | null;
+    business_maturity?: string;
+  } | null;
+  regulatory_news_intelligence?: {
+    items?: unknown[];
+    material_regulatory_actions?: string[];
+    unresolved_allegations?: string[];
+    resolved_matters?: string[];
+    absence_caveat?: string;
+  } | null;
   limitations: string[];
   disclaimer: string;
 }
@@ -238,7 +303,8 @@ export interface ResearchJobDetail {
   company_domain: string | null;
   company_country: string;
   lead_id: string | null;
-  status: "QUEUED" | "RUNNING" | "PARTIAL" | "COMPLETED" | "FAILED" | "CANCELLED";
+  status: "QUEUED" | "DISPATCHED" | "RUNNING" | "RETRYING" | "PARTIAL" | "COMPLETED" | "FAILED" | "CANCELLED";
+  queue_state?: string;
   depth: string;
   progress_pct: number;
   current_stage: string;
@@ -246,6 +312,15 @@ export interface ResearchJobDetail {
   execution_id: string;
   request_id: string;
   error_message: string | null;
+  elapsed_seconds?: number;
+  dispatched_at?: string | null;
+  lifecycle?: Record<string, any>;
+  outbox?: {
+    delivery_status: string;
+    attempts: number;
+    last_error: string | null;
+    dispatched_at: string | null;
+  } | null;
   partial_results: Record<string, unknown>;
   agent_runs: AgentRunItem[];
   scorecard: ScorecardData | null;
@@ -253,6 +328,7 @@ export interface ResearchJobDetail {
   started_at: string | null;
   completed_at: string | null;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface EvidenceItem {
@@ -326,14 +402,33 @@ export interface ReviewQueueItem {
 
 export interface ProviderItem {
   provider: string;
+  capability?: string;
+  cost_policy?: string;
+  free_verified?: boolean;
+  docs_url?: string;
   configured: boolean;
   monthly_limit: number;
   monthly_limit_meaning: string;
   monthly_used: number;
+  monthly_remaining?: number | null;
+  daily_limit?: number;
+  daily_used?: number;
+  daily_remaining?: number | null;
+  per_job_limit?: number;
+  cache_hits?: number;
+  circuit_state?: "OPEN" | "CLOSED";
+  disabled_reason?: string | null;
+  fallback_reason?: string | null;
   status: string;
   detail: string;
   latency_ms?: number | null;
   checked_at: string | null;
+}
+
+export interface FreePolicySummary {
+  free_only_mode: boolean;
+  allow_paid_providers: boolean;
+  max_paid_api_cost_usd: number;
 }
 
 export const TERMINAL_JOB_STATUSES = new Set(["COMPLETED", "PARTIAL", "FAILED", "CANCELLED"]);
@@ -344,6 +439,8 @@ export const api = {
     request<LoginResponse>("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
   logout: () => request<{ logged_out: boolean }>("/auth/logout", { method: "POST", keepalive: true }),
   getMe: () => request<UserInfo>("/auth/me"),
+  getHealthReady: () => request<HealthReady>("/health/ready"),
+  triggerOutboxRecover: () => request<{ recovered_count: number }>("/research/outbox/recover", { method: "POST" }),
   getDashboardStats: ({ signal }: { signal?: AbortSignal } = {}) =>
     request<DashboardStats>("/research/dashboard/stats", { signal }),
   listLeads: (params?: { q?: string; status?: string; triage_tier?: string }) => {
@@ -356,6 +453,11 @@ export const api = {
   },
   createLead: (body: LeadCreateInput) =>
     request<LeadItem>("/leads", { method: "POST", body: JSON.stringify(body) }),
+  deleteLead: (leadId: string) =>
+    request<{ deleted: boolean; lead_id: string; company_id: string; company_deleted: boolean; deleted_job_count: number }>(
+      `/leads/${leadId}`,
+      { method: "DELETE" }
+    ),
   importLeadsCsv: (file: File) => {
     const fd = new FormData();
     fd.append("file", file);
@@ -376,10 +478,11 @@ export const api = {
     request<{ job_id: string; status: string; retry_count: number }>(`/research/${jobId}/retry`, { method: "POST" }),
   cancelResearchJob: (jobId: string) =>
     request<{ job_id: string; status: string }>(`/research/${jobId}/cancel`, { method: "POST" }),
-  getReviewQueue: (params?: { tier?: string; insufficient_data?: boolean }) => {
+  getReviewQueue: (params?: { tier?: string; insufficient_data?: boolean; job_status?: string }) => {
     const qs = new URLSearchParams();
     if (params?.tier) qs.set("tier", params.tier);
     if (params?.insufficient_data !== undefined) qs.set("insufficient_data", String(params.insufficient_data));
+    if (params?.job_status) qs.set("job_status", params.job_status);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return request<ReviewQueueItem[]>(`/review-queue${suffix}`);
   },
@@ -398,10 +501,23 @@ export const api = {
     if (!res.ok) throw new ApiError(res.status, `HTTP_${res.status}`, "Failed to download report");
     return res.blob();
   },
-  getProviders: () => request<{ providers: ProviderItem[]; llm: Record<string, any> }>("/providers"),
-  probeProvidersHealth: () => request<{ providers: ProviderItem[]; llm: Record<string, any> }>("/providers/health"),
+  getProviders: () => request<{ providers: ProviderItem[]; llm: Record<string, any>; policy?: FreePolicySummary }>("/providers"),
+  probeProvidersHealth: () => request<{ providers: ProviderItem[]; llm: Record<string, any>; policy?: FreePolicySummary }>("/providers/health"),
   getProvidersUsage: () =>
-    request<{ month: string; usage: any[]; cache: { total_entries: number; active_entries: number }; llm: Record<string, any> }>(
-      "/providers/usage"
-    ),
+    request<{
+      month: string;
+      usage: {
+        provider: string;
+        month: string;
+        total_calls: number;
+        live_calls?: number;
+        cache_hits?: number;
+        billable_units: number;
+        monthly_limit: number;
+        monthly_remaining?: number | null;
+      }[];
+      cache: { total_entries: number; active_entries: number; total_hits_month?: number };
+      llm: Record<string, any>;
+      policy?: FreePolicySummary;
+    }>("/providers/usage"),
 };

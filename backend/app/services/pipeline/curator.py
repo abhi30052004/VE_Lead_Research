@@ -96,6 +96,7 @@ def curate_sources(
                 is_primary_source=is_primary,
                 relevance_score=0.98 if is_primary else 0.75,
                 content_hash=chash,
+                published_at=getattr(page, "published_at", None),
             )
         )
 
@@ -192,6 +193,12 @@ def analyze_website_authenticity(
 
     if domain_intel and domain_intel.tls_valid is False:
         flags.append("invalid_or_missing_tls")
+
+    if any(getattr(p, "is_js_only", False) for p in pages) and len(combined_text.strip()) < 200:
+        flags.append("javascript_only_shell")
+
+    if any(getattr(p, "page_status", "") == "BLOCKED" or p.status_code in (401, 403, 429) for p in pages):
+        flags.append("access_blocked_by_site")
 
     return {
         "authenticity_flags": sorted(set(flags)),

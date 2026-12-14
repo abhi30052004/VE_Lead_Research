@@ -1,16 +1,106 @@
 import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Search, Upload } from "lucide-react";
-import { api, CsvImportResult, LeadCreateInput } from "../lib/api";
+import { CheckCircle2, Plus, Search, Trash2, Upload } from "lucide-react";
+import { api, CsvImportResult, LeadCreateInput, LeadItem } from "../lib/api";
 import { PageLoader } from "../components/PageLoader";
 import { TriageBadge } from "../components/TriageBadge";
+
+const ACTIVE_JOB_STATUSES = new Set(["QUEUED", "DISPATCHED", "RUNNING", "RETRYING"]);
+
+const COUNTRY_OPTIONS: { value: string; label: string }[] = [
+  { value: "WORLDWIDE", label: "Worldwide / Global" },
+  { value: "US", label: "United States (US)" },
+  { value: "GB", label: "United Kingdom (GB)" },
+  { value: "IN", label: "India (IN)" },
+  { value: "AR", label: "Argentina (AR)" },
+  { value: "AU", label: "Australia (AU)" },
+  { value: "AT", label: "Austria (AT)" },
+  { value: "BD", label: "Bangladesh (BD)" },
+  { value: "BE", label: "Belgium (BE)" },
+  { value: "BR", label: "Brazil (BR)" },
+  { value: "CA", label: "Canada (CA)" },
+  { value: "CL", label: "Chile (CL)" },
+  { value: "CN", label: "China (CN)" },
+  { value: "CO", label: "Colombia (CO)" },
+  { value: "CZ", label: "Czechia (CZ)" },
+  { value: "DK", label: "Denmark (DK)" },
+  { value: "EG", label: "Egypt (EG)" },
+  { value: "EE", label: "Estonia (EE)" },
+  { value: "FI", label: "Finland (FI)" },
+  { value: "FR", label: "France (FR)" },
+  { value: "DE", label: "Germany (DE)" },
+  { value: "GH", label: "Ghana (GH)" },
+  { value: "GR", label: "Greece (GR)" },
+  { value: "HK", label: "Hong Kong (HK)" },
+  { value: "HU", label: "Hungary (HU)" },
+  { value: "ID", label: "Indonesia (ID)" },
+  { value: "IE", label: "Ireland (IE)" },
+  { value: "IL", label: "Israel (IL)" },
+  { value: "IT", label: "Italy (IT)" },
+  { value: "JP", label: "Japan (JP)" },
+  { value: "KE", label: "Kenya (KE)" },
+  { value: "KR", label: "South Korea (KR)" },
+  { value: "LU", label: "Luxembourg (LU)" },
+  { value: "MY", label: "Malaysia (MY)" },
+  { value: "MX", label: "Mexico (MX)" },
+  { value: "MA", label: "Morocco (MA)" },
+  { value: "NL", label: "Netherlands (NL)" },
+  { value: "NZ", label: "New Zealand (NZ)" },
+  { value: "NG", label: "Nigeria (NG)" },
+  { value: "NO", label: "Norway (NO)" },
+  { value: "PK", label: "Pakistan (PK)" },
+  { value: "PE", label: "Peru (PE)" },
+  { value: "PH", label: "Philippines (PH)" },
+  { value: "PL", label: "Poland (PL)" },
+  { value: "PT", label: "Portugal (PT)" },
+  { value: "QA", label: "Qatar (QA)" },
+  { value: "RO", label: "Romania (RO)" },
+  { value: "SA", label: "Saudi Arabia (SA)" },
+  { value: "SG", label: "Singapore (SG)" },
+  { value: "ZA", label: "South Africa (ZA)" },
+  { value: "ES", label: "Spain (ES)" },
+  { value: "LK", label: "Sri Lanka (LK)" },
+  { value: "SE", label: "Sweden (SE)" },
+  { value: "CH", label: "Switzerland (CH)" },
+  { value: "TW", label: "Taiwan (TW)" },
+  { value: "TH", label: "Thailand (TH)" },
+  { value: "TR", label: "Turkey (TR)" },
+  { value: "UA", label: "Ukraine (UA)" },
+  { value: "AE", label: "United Arab Emirates (AE)" },
+  { value: "VN", label: "Vietnam (VN)" },
+];
+
+const INDUSTRY_OPTIONS: string[] = [
+  "Software / SaaS",
+  "AI & Machine Learning",
+  "Data Engineering & Analytics",
+  "IT Services & Consulting",
+  "Cybersecurity",
+  "FinTech & Financial Services",
+  "Healthcare & Life Sciences",
+  "E-Commerce & Retail",
+  "Manufacturing & Logistics",
+  "Telecommunications",
+  "Media & Marketing",
+  "Education & EdTech",
+  "Real Estate & PropTech",
+  "Energy & Utilities",
+  "Professional Services",
+  "Government & Public Sector",
+  "Non-Profit",
+  "Other",
+];
 
 export const LeadsPage: React.FC = () => {
   const qc = useQueryClient();
   const [q, setQ] = useState("");
   const [tierFilter, setTierFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
   const [showAddForm, setShowAddForm] = useState(false);
+  const [createdLead, setCreatedLead] = useState<LeadItem | null>(null);
+  const [deletedMessage, setDeletedMessage] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<LeadItem | null>(null);
   const [csvResult, setCsvResult] = useState<CsvImportResult | null>(null);
   const [form, setForm] = useState<LeadCreateInput>({
     company_name: "",
@@ -23,13 +113,23 @@ export const LeadsPage: React.FC = () => {
   });
 
   const { data: leads = [], isLoading, isError, error } = useQuery({
-    queryKey: ["leads", q, tierFilter],
-    queryFn: () => api.listLeads({ q: q || undefined, triage_tier: tierFilter || undefined }),
+    queryKey: ["leads", q, tierFilter, statusFilter],
+    queryFn: () =>
+      api.listLeads({
+        q: q || undefined,
+        triage_tier: tierFilter || undefined,
+        status: statusFilter || undefined,
+      }),
+    refetchInterval: (query) => {
+      const rows = query.state.data || [];
+      return rows.some((l) => l.latest_job_status && ACTIVE_JOB_STATUSES.has(l.latest_job_status)) ? 3000 : false;
+    },
   });
 
   const createMutation = useMutation({
     mutationFn: (payload: LeadCreateInput) => api.createLead(payload),
-    onSuccess: () => {
+    onSuccess: (lead) => {
+      setCreatedLead(lead);
       qc.invalidateQueries({ queryKey: ["leads"] });
       qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
       setShowAddForm(false);
@@ -46,10 +146,29 @@ export const LeadsPage: React.FC = () => {
     },
   });
 
+  const deleteMutation = useMutation({
+    mutationFn: (lead: LeadItem) => api.deleteLead(lead.id),
+    onSuccess: (_res, lead) => {
+      setDeleteTarget(null);
+      setDeletedMessage(`Removed lead "${lead.company_name}".`);
+      if (createdLead?.id === lead.id) {
+        setCreatedLead(null);
+      }
+      qc.invalidateQueries({ queryKey: ["leads"] });
+      qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
+      qc.invalidateQueries({ queryKey: ["review-queue"] });
+      qc.invalidateQueries({ queryKey: ["companies"] });
+      qc.invalidateQueries({ queryKey: ["company-intel"] });
+      qc.invalidateQueries({ queryKey: ["research-job"] });
+      qc.invalidateQueries({ queryKey: ["json-report"] });
+    },
+  });
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     createMutation.mutate({
       ...form,
+      business_email: form.business_email?.trim() || undefined,
       website: form.website?.trim() || undefined,
       industry: form.industry?.trim() || undefined,
       notes: form.notes?.trim() || undefined,
@@ -58,7 +177,10 @@ export const LeadsPage: React.FC = () => {
 
   const handleCsvChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) importMutation.mutate(file);
+    if (file) {
+      importMutation.mutate(file);
+      e.target.value = "";
+    }
   };
 
   return (
@@ -85,16 +207,70 @@ export const LeadsPage: React.FC = () => {
         </div>
       </div>
 
+      {createdLead && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+            <span>
+              Lead <b>{createdLead.company_name}</b> accepted — research job status: <b>{createdLead.latest_job_status || createdLead.status}</b>.
+            </span>
+          </div>
+          <div className="flex items-center gap-3 text-xs font-semibold">
+            {createdLead.latest_job_id && (
+              <Link to={`/progress/${createdLead.latest_job_id}`} className="text-indigo-700 hover:underline">
+                View Progress
+              </Link>
+            )}
+            <Link
+              to={`/companies/${createdLead.company_id}${createdLead.latest_job_id ? `?job_id=${createdLead.latest_job_id}` : ""}`}
+              className="text-emerald-800 hover:underline"
+            >
+              Company Intelligence
+            </Link>
+          </div>
+        </div>
+      )}
+
       {csvResult && (
-        <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-4 text-sm text-indigo-900">
-          CSV Import complete: <b>{csvResult.created_count}</b> created, <b>{csvResult.deduplicated_count}</b> deduplicated,{" "}
-          <b>{csvResult.failed_count}</b> failed (out of {csvResult.total_rows} rows).
+        <div className="space-y-2 rounded-xl border border-indigo-200 bg-indigo-50 p-4 text-sm text-indigo-900">
+          <div>
+            CSV Import complete: <b>{csvResult.created_count}</b> created, <b>{csvResult.deduplicated_count}</b> deduplicated,{" "}
+            <b>{csvResult.failed_count}</b> failed (out of {csvResult.total_rows} rows).
+          </div>
+          {csvResult.errors.length > 0 && (
+            <ul className="list-disc space-y-1 pl-5 text-xs text-rose-800">
+              {csvResult.errors.slice(0, 10).map((errItem) => (
+                <li key={`${errItem.row}-${errItem.error}`}>
+                  Row {errItem.row}: {errItem.error}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 
       {importMutation.isError && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
           CSV Import error: {(importMutation.error as Error).message}
+        </div>
+      )}
+
+      {deletedMessage && (
+        <div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-100 p-4 text-sm text-slate-800">
+          <span>{deletedMessage}</span>
+          <button
+            type="button"
+            onClick={() => setDeletedMessage(null)}
+            className="text-xs font-medium text-slate-600 hover:text-slate-900"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {deleteMutation.isError && !deleteTarget && (
+        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
+          Failed to delete lead: {(deleteMutation.error as Error).message}
         </div>
       )}
 
@@ -118,25 +294,35 @@ export const LeadsPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Business Email *</label>
+              <label htmlFor="lead-business-email" className="mb-1 block text-xs font-medium text-slate-700">
+                Business Email <span className="font-normal text-slate-400">(optional)</span>
+              </label>
               <input
-                required
+                id="lead-business-email"
                 type="email"
-                value={form.business_email}
+                value={form.business_email || ""}
                 onChange={(e) => setForm({ ...form, business_email: e.target.value })}
                 placeholder="founder@acmesystems.com"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Country (ISO or Name) *</label>
-              <input
+              <label htmlFor="lead-country" className="mb-1 block text-xs font-medium text-slate-700">Country *</label>
+              <select
+                id="lead-country"
                 required
+                aria-label="Country"
                 value={form.country}
                 onChange={(e) => setForm({ ...form, country: e.target.value })}
-                placeholder="US / GB / IN"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                <option value="">Select country...</option>
+                {COUNTRY_OPTIONS.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">Website (optional — auto-discovered if blank)</label>
@@ -148,13 +334,21 @@ export const LeadsPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Industry</label>
-              <input
+              <label htmlFor="lead-industry" className="mb-1 block text-xs font-medium text-slate-700">Industry</label>
+              <select
+                id="lead-industry"
+                aria-label="Industry"
                 value={form.industry || ""}
                 onChange={(e) => setForm({ ...form, industry: e.target.value })}
-                placeholder="SaaS / Healthcare"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                <option value="">Select industry (optional)</option>
+                {INDUSTRY_OPTIONS.map((ind) => (
+                  <option key={ind} value={ind}>
+                    {ind}
+                  </option>
+                ))}
+              </select>
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">Research Depth</label>
@@ -208,6 +402,7 @@ export const LeadsPage: React.FC = () => {
           />
         </div>
         <select
+          aria-label="Filter by triage tier"
           value={tierFilter}
           onChange={(e) => setTierFilter(e.target.value)}
           className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -216,6 +411,20 @@ export const LeadsPage: React.FC = () => {
           <option value="LOW">Low</option>
           <option value="MEDIUM">Medium</option>
           <option value="HIGH">High</option>
+        </select>
+        <select
+          aria-label="Filter by lead status"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+        >
+          <option value="">All Statuses</option>
+          <option value="RESEARCHING">Researching</option>
+          <option value="COMPLETED">Completed</option>
+          <option value="NEEDS_REVIEW">Needs Review</option>
+          <option value="APPROVED">Approved</option>
+          <option value="REJECTED">Rejected</option>
+          <option value="FAILED">Failed</option>
         </select>
       </div>
 
@@ -236,15 +445,15 @@ export const LeadsPage: React.FC = () => {
                   <th className="px-5 py-3">Country</th>
                   <th className="px-5 py-3">Research Status</th>
                   <th className="px-5 py-3">Triage</th>
-                  <th className="px-5 py-3 text-right">Details</th>
+                  <th className="px-5 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {leads.map((lead) => (
                   <tr key={lead.id} className="hover:bg-slate-50">
-                    <td className="px-5 py-3">
-                      <div className="font-medium text-slate-900">{lead.company_name}</div>
-                      <div className="text-xs text-slate-500">{lead.website || "Auto-discovery"}</div>
+                    <td className="max-w-xs px-5 py-3">
+                      <div className="break-words font-medium text-slate-900">{lead.company_name}</div>
+                      <div className="break-all text-xs text-slate-500">{lead.website || "Auto-discovery"}</div>
                     </td>
                     <td className="px-5 py-3 text-xs uppercase text-slate-600">{lead.source}</td>
                     <td className="px-5 py-3 text-slate-700">{lead.country}</td>
@@ -256,15 +465,29 @@ export const LeadsPage: React.FC = () => {
                     <td className="px-5 py-3">
                       <TriageBadge tier={lead.triage_tier} action={lead.triage_action} rule={lead.triage_rule} />
                     </td>
-                    <td className="px-5 py-3 text-right space-x-3">
-                      <Link to={`/companies/${lead.company_id}${lead.latest_job_id ? `?job_id=${lead.latest_job_id}` : ""}`} className="text-xs font-semibold text-indigo-600 hover:underline">
-                        Intelligence
-                      </Link>
-                      {lead.latest_job_id && (
-                        <Link to={`/progress/${lead.latest_job_id}`} className="text-xs font-medium text-slate-600 hover:underline">
-                          Progress
+                    <td className="px-5 py-3 text-right">
+                      <div className="inline-flex items-center justify-end gap-3 whitespace-nowrap">
+                        <Link to={`/companies/${lead.company_id}${lead.latest_job_id ? `?job_id=${lead.latest_job_id}` : ""}`} className="text-xs font-semibold text-indigo-600 hover:underline">
+                          Intelligence
                         </Link>
-                      )}
+                        {lead.latest_job_id && (
+                          <Link to={`/progress/${lead.latest_job_id}`} className="text-xs font-medium text-slate-600 hover:underline">
+                            Progress
+                          </Link>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            deleteMutation.reset();
+                            setDeleteTarget(lead);
+                          }}
+                          aria-label={`Remove ${lead.company_name}`}
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 hover:text-rose-800"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Remove
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -273,6 +496,50 @@ export const LeadsPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      {deleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-lead-dialog-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        >
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl space-y-4">
+            <h2 id="delete-lead-dialog-title" className="text-base font-semibold text-slate-900">
+              Remove Lead
+            </h2>
+            <p className="text-sm text-slate-600">
+              Remove <b>{deleteTarget.company_name}</b>? This deletes the lead and its associated research job data (if no other leads reference the company). This action cannot be undone.
+            </p>
+            {deleteMutation.isError && (
+              <div role="alert" className="rounded-lg bg-rose-50 p-3 text-xs text-rose-700">
+                {(deleteMutation.error as Error).message}
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deleteMutation.isPending}
+                onClick={() => {
+                  deleteMutation.reset();
+                  setDeleteTarget(null);
+                }}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteMutation.isPending}
+                onClick={() => deleteMutation.mutate(deleteTarget)}
+                className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                {deleteMutation.isPending ? "Removing..." : "Confirm Remove"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -6,6 +6,7 @@ import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -14,9 +15,7 @@ from app.api.v1.router import api_v1_router
 from app.core.bootstrap import ensure_bootstrap_admin
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger, request_id_ctx
-from app.db.base import Base
-from app.db import session as db_session
-from app.db.session import session_scope
+from app.db.session import run_with_db_retry, session_scope
 from app.mcp_server.server import mcp_router
 from app.schemas.common import error_response
 
@@ -26,20 +25,26 @@ logger = get_logger(__name__)
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     configure_logging()
-    Base.metadata.create_all(bind=db_session.engine)
-    with session_scope() as db:
-        ensure_bootstrap_admin(db)
+    settings = get_settings()
+
+    def _init_db() -> None:
+        with session_scope() as db:
+            ensure_bootstrap_admin(db)
+
+    if settings.app_env != "test" or settings.test_database_url or settings.database_url:
+        run_with_db_retry(_init_db)
     logger.info("VE AI Lead Research API started.")
 
     sweeper_task: asyncio.Task[None] | None = None
-    settings = get_settings()
+    if settings.app_env == "production" and settings.uses_local_redis:
+        logger.error("Production environment is configured with a localhost Redis URL; background queue will be unreachable.")
     if settings.app_env != "test" and not settings.celery_task_always_eager:
 
         def _sweep_once() -> int:
             from app.services.orchestrator.outbox import recover_outbox_events
 
             with session_scope() as db:
-                return recover_outbox_events(db)
+                return recover_outbox_events(db, respect_backoff=True)
 
         async def _outbox_sweeper() -> None:
             while True:
@@ -107,9 +112,11 @@ def create_app() -> FastAPI:
     @app.exception_handler(RequestValidationError)
     async def validation_exc_handler(request: Request, exc: RequestValidationError):
         req_id = getattr(request.state, "request_id", "-")
+        safe_errors = jsonable_encoder(exc.errors())
+        first_msg = safe_errors[0].get("msg") if safe_errors else None
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            content=error_response("VALIDATION_ERROR", "Invalid request payload", request_id=req_id, details=exc.errors()),
+            content=error_response("VALIDATION_ERROR", first_msg or "Invalid request payload", request_id=req_id, details=safe_errors),
         )
 
     app.include_router(api_v1_router, prefix=settings.api_v1_prefix)

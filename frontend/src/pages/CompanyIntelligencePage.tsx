@@ -7,6 +7,8 @@ import { PageLoader } from "../components/PageLoader";
 import { CompanyReport } from "../components/CompanyReport";
 import { TriageBadge } from "../components/TriageBadge";
 
+const ACTIVE_JOB_STATUSES = new Set(["QUEUED", "DISPATCHED", "RUNNING", "RETRYING"]);
+
 export const CompanyIntelligencePage: React.FC = () => {
   const { companyId = "" } = useParams();
   const qc = useQueryClient();
@@ -18,7 +20,7 @@ export const CompanyIntelligencePage: React.FC = () => {
     enabled: Boolean(companyId),
     refetchInterval: (query) => {
       const status = query.state.data?.job?.status;
-      return status === "RUNNING" || status === "QUEUED" ? 2500 : false;
+      return status && ACTIVE_JOB_STATUSES.has(status) ? 2500 : false;
     },
   });
   const history = useQuery({

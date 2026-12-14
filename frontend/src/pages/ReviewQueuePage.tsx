@@ -8,15 +8,24 @@ import { TriageBadge } from "../components/TriageBadge";
 
 export const ReviewQueuePage: React.FC = () => {
   const qc = useQueryClient();
-  const [tierFilter, setTierFilter] = useState("");
+  const [queueFilter, setQueueFilter] = useState("");
   const [overrideTarget, setOverrideTarget] = useState<ReviewQueueItem | null>(null);
   const [overrideTier, setOverrideTier] = useState<"LOW" | "MEDIUM" | "HIGH">("LOW");
   const overrideAction = ({ LOW: "PROCEED", MEDIUM: "REVIEW", HIGH: "ESCALATE" } as const)[overrideTier];
   const [reason, setReason] = useState("");
 
+  const queryParams =
+    queueFilter === "HIGH" || queueFilter === "MEDIUM"
+      ? { tier: queueFilter }
+      : queueFilter === "INSUFFICIENT"
+      ? { insufficient_data: true }
+      : queueFilter === "PARTIAL"
+      ? { job_status: "PARTIAL" }
+      : undefined;
+
   const { data: items = [], isLoading, isError, error } = useQuery({
-    queryKey: ["review-queue", tierFilter],
-    queryFn: () => api.getReviewQueue({ tier: tierFilter || undefined }),
+    queryKey: ["review-queue", queueFilter],
+    queryFn: () => api.getReviewQueue(queryParams),
   });
 
   const reviewMutation = useMutation({
@@ -32,26 +41,30 @@ export const ReviewQueuePage: React.FC = () => {
       setReason("");
       qc.invalidateQueries({ queryKey: ["review-queue"] });
       qc.invalidateQueries({ queryKey: ["leads"] });
+      qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
       qc.invalidateQueries({ queryKey: ["company-intel"] });
       qc.invalidateQueries({ queryKey: ["json-report"] });
     },
   });
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Human Review Queue</h1>
-          <p className="text-sm text-slate-500">Medium, High-risk, and Insufficient-data leads requiring human review.</p>
+          <p className="text-sm text-slate-500">Medium, High-risk, Partial research, and Insufficient-data leads requiring human review.</p>
         </div>
         <select
-          value={tierFilter}
-          onChange={(e) => setTierFilter(e.target.value)}
+          aria-label="Filter review queue"
+          value={queueFilter}
+          onChange={(e) => setQueueFilter(e.target.value)}
           className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
         >
           <option value="">All Queue Items</option>
           <option value="HIGH">High Risk (Escalate)</option>
           <option value="MEDIUM">Medium Risk (Review)</option>
+          <option value="PARTIAL">Partial Research</option>
+          <option value="INSUFFICIENT">Insufficient Evidence</option>
         </select>
       </div>
 
@@ -98,6 +111,7 @@ export const ReviewQueuePage: React.FC = () => {
                 </Link>
                 <button
                   type="button"
+                  disabled={reviewMutation.isPending}
                   onClick={() =>
                     reviewMutation.mutate({
                       jobId: item.job_id,
@@ -105,14 +119,15 @@ export const ReviewQueuePage: React.FC = () => {
                       reason: "Confirmed recommendation after reviewing evidence",
                     })
                   }
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   <Check className="h-3.5 w-3.5" /> Confirm
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setOverrideTier(item.tier); setOverrideTarget(item); }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                  disabled={reviewMutation.isPending}
+                  onClick={() => { setOverrideTier(item.tier); setReason(""); setOverrideTarget(item); }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
                 >
                   <ShieldAlert className="h-3.5 w-3.5" /> Override
                 </button>

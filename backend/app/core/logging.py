@@ -19,6 +19,7 @@ _SECRET_PATTERNS = [
     re.compile(r"(ve_pat_[A-Za-z0-9_\-]{10,})"),
     re.compile(r"(Bearer\s+)[A-Za-z0-9_\-\.=]{8,}", re.IGNORECASE),
     re.compile(r"((?:api_key|apikey|token|secret|password|authorization)\s*[:=]\s*['\"]?)([^'\"\s,;]+)", re.IGNORECASE),
+    re.compile(r"([a-zA-Z][a-zA-Z0-9+.\-]*://)([^:/@\s]+:[^@\s]+)(@)"),
 ]
 
 
@@ -30,6 +31,8 @@ def mask_secrets(value: str) -> str:
     for idx, pat in enumerate(_SECRET_PATTERNS):
         if idx in (4, 5):
             masked = pat.sub(r"\1***REDACTED***", masked)
+        elif idx == 6:
+            masked = pat.sub(r"\1***REDACTED***\3", masked)
         else:
             masked = pat.sub("***REDACTED***", masked)
 

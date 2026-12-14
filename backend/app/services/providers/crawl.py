@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 from urllib.robotparser import RobotFileParser
 
 import httpx
@@ -17,8 +20,14 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
-from app.core.security import SSRFError, resolve_public_addresses, sanitize_untrusted_text, validate_url_ssrf
-from app.services.providers.manager import provider_manager
+from app.core.security import (
+    SSRFError,
+    resolve_public_addresses,
+    sanitize_untrusted_text,
+    validate_browser_request_url,
+    validate_url_ssrf,
+)
+from app.services.providers.manager import parse_retry_after, provider_manager
 
 logger = get_logger(__name__)
 
@@ -26,11 +35,31 @@ _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 _PHONE_RE = re.compile(r"(?:\+?\d[\d\-\s().]{7,18}\d)")
 _SOCIAL_PATTERNS = {
     "linkedin": re.compile(r"https?://(?:[a-z]+\.)?linkedin\.com/(?:company|in)/[A-Za-z0-9_\-]+", re.IGNORECASE),
-    "facebook": re.compile(r"https?://(?:www\.)?facebook\.com/[A-Za-z0-9_.\-]+", re.IGNORECASE),
-    "x": re.compile(r"https?://(?:www\.)?(?:twitter\.com|x\.com)/[A-Za-z0-9_]+", re.IGNORECASE),
+    "facebook": re.compile(r"https?://(?:www\.)?facebook\.com/(?!sharer(?:\.php)?|share\.php|dialog/)[A-Za-z0-9_.\-]+", re.IGNORECASE),
+    "x": re.compile(r"https?://(?:www\.)?(?:twitter\.com|x\.com)/(?!intent/|share\b|home\b|search\b)[A-Za-z0-9_]+", re.IGNORECASE),
 }
 
 _IMPORTANT_PAGE_KEYWORDS = ("about", "service", "product", "solution", "contact", "team", "career", "portfolio", "client", "work")
+_SECTION_TAGS = {
+    "about": ("about", "company", "who-we-are", "story"),
+    "services": ("service", "solution", "product", "capabilit", "offering"),
+    "contact": ("contact", "reach-us", "get-in-touch", "office"),
+    "team": ("team", "leadership", "people", "founders"),
+    "careers": ("career", "careers", "job", "jobs", "hiring", "openings"),
+    "portfolio": ("portfolio", "case-stud", "project", "client", "work"),
+}
+_TRACKING_PARAMS = {"utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "gclid", "fbclid", "ref"}
+_CAPTCHA_BLOCK_RE = re.compile(
+    r"\b(?:cf-turnstile|g-recaptcha|h-captcha|hcaptcha|recaptcha|verify\s+you\s+are\s+human|"
+    r"attention\s+required!\s*\|\s*cloudflare|checking\s+your\s+browser\s+before\s+accessing|"
+    r"just\s+a\s+moment\.\.\.|please\s+enable\s+cookies|access\s+denied)\b",
+    re.IGNORECASE,
+)
+_JS_REQUIRED_RE = re.compile(
+    r"\b(?:enable\s+javascript|you\s+need\s+to\s+enable\s+javascript|javascript\s+is\s+(?:required|disabled)|"
+    r"browser\s+does\s+not\s+support\s+javascript)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -46,6 +75,32 @@ class CrawledPage:
     content_hash: str = ""
     provider: str = "http_crawler"
     relevant_links: list[str] = field(default_factory=list)
+    addresses: list[str] = field(default_factory=list)
+    sections_detected: list[str] = field(default_factory=list)
+    retrieved_at: str = ""
+    published_at: str | None = None
+    meta_description: str = ""
+    json_ld_org: dict[str, Any] = field(default_factory=dict)
+    page_status: str = "ACCESSIBLE"
+    is_js_only: bool = False
+    error_detail: str = ""
+
+
+def _normalize_crawl_url(url: str) -> str:
+    parsed = urlparse((url or "").strip())
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    filtered_qs = [(k, v) for k, v in parse_qsl(parsed.query) if k.lower() not in _TRACKING_PARAMS]
+    path = parsed.path.rstrip("/") or "/"
+    return urlunparse((parsed.scheme.lower() or "https", host, path, "", urlencode(filtered_qs), ""))
+
+
+def _validate_browser_subresource_decision(req_url: str) -> tuple[bool, str | None]:
+    """Return (allowed, error_reason) for Playwright/browser navigation and subresource interception."""
+    try:
+        validate_browser_request_url(req_url, allow_safe_data_media=False, resolve_dns=True)
+        return True, None
+    except SSRFError as exc:
+        return False, str(exc)
 
 
 def _safe_fetch_with_redirects(
@@ -53,22 +108,36 @@ def _safe_fetch_with_redirects(
     timeout: int,
     max_hops: int = 4,
     http_client: httpx.Client | None = None,
+    max_bytes: int = 2_000_000,
+    retry_after_out: dict[str, float | None] | None = None,
 ) -> tuple[str, int, str]:
-    """Fetch a URL validating SSRF on the initial URL and every redirect target."""
+    """
+    Fetch a URL validating SSRF and resolving/pinning public IPs on the initial URL
+    and EVERY redirect hop to defeat DNS rebinding, private-IP, and metadata endpoints.
+    """
+    settings = get_settings()
+    eff_hops = min(max_hops, settings.crawler_max_redirects)
+    eff_bytes = min(max_bytes, settings.crawler_max_response_bytes)
     current = url
     headers = {
         "User-Agent": "VELeadResearchBot/1.0 (+https://virtualemployee.com; public-info-check)",
         "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
     }
-    for _ in range(max_hops + 1):
+    for _ in range(eff_hops + 1):
         target = httpx.URL(validate_url_ssrf(current, resolve_dns=False))
         port = target.port or (443 if target.scheme == "https" else 80)
         addresses = resolve_public_addresses(target.host, port)
-        pinned = target.copy_with(host=addresses[0])
+        ordered_addrs = sorted(addresses, key=lambda a: (":" in a, a))
+        if not ordered_addrs:
+            raise SSRFError("Destination resolved to no permitted public addresses")
+        pinned = target.copy_with(host=ordered_addrs[0])
         connection = nullcontext(http_client) if http_client else httpx.Client(timeout=timeout, trust_env=False)
         with connection as client, client.stream(
-            "GET", pinned, headers={**headers, "Host": target.netloc.decode("ascii")},
-            extensions={"sni_hostname": target.host}, follow_redirects=False,
+            "GET",
+            pinned,
+            headers={**headers, "Host": target.netloc.decode("ascii")},
+            extensions={"sni_hostname": target.host},
+            follow_redirects=False,
         ) as resp:
             if resp.status_code in (301, 302, 303, 307, 308):
                 loc = resp.headers.get("location")
@@ -76,14 +145,24 @@ def _safe_fetch_with_redirects(
                     break
                 current = urljoin(current, loc)
                 continue
-            if not resp.is_success:
+
+            if resp.status_code == 429 and retry_after_out is not None:
+                retry_after_out["seconds"] = parse_retry_after(resp.headers.get("Retry-After"))
+
+            content_len = resp.headers.get("Content-Length")
+            if content_len and content_len.isdigit() and int(content_len) > eff_bytes * 2:
                 return current, resp.status_code, ""
+
+            read_cap = eff_bytes if resp.is_success else min(131_072, eff_bytes)
             content = bytearray()
             for chunk in resp.iter_bytes(chunk_size=65536):
                 content.extend(chunk)
-                if len(content) >= 2_000_000:
+                if len(content) >= read_cap:
                     break
-            return current, resp.status_code, content[:2_000_000].decode(resp.encoding or "utf-8", errors="replace")
+            decoded = content[:read_cap].decode(resp.encoding or "utf-8", errors="replace")
+            if not resp.is_success and resp.status_code not in (401, 403, 429):
+                return current, resp.status_code, ""
+            return current, resp.status_code, decoded
     return current, 310, ""
 
 
@@ -119,6 +198,27 @@ def _is_allowed_by_robots(
     return True
 
 
+def _fetch_http_network(safe_url: str, timeout: int, http_client: httpx.Client | None = None) -> tuple[CrawledPage | None, int, str | None]:
+    """Pure network HTTP fetch + parse (thread-safe, no DB calls)."""
+    t0 = time.perf_counter()
+    retry_box: dict[str, float | None] = {"seconds": None}
+    try:
+        final_url, status_code, html = _safe_fetch_with_redirects(
+            safe_url, timeout=min(10, timeout), http_client=http_client, retry_after_out=retry_box
+        )
+        lat = int((time.perf_counter() - t0) * 1000)
+        page = extract_page_signals(safe_url, final_url, status_code, html, provider="http_crawler")
+        if status_code == 429 and retry_box["seconds"] is not None:
+            page.error_detail = f"HTTP 429 rate limited (Retry-After={retry_box['seconds']:.0f}s)"
+        return page, lat, None
+    except SSRFError as exc:
+        lat = int((time.perf_counter() - t0) * 1000)
+        return None, lat, f"SSRF_BLOCKED: {exc}"
+    except Exception as exc:
+        lat = int((time.perf_counter() - t0) * 1000)
+        return None, lat, str(exc)
+
+
 def fetch_page(
     db: Session,
     url: str,
@@ -127,7 +227,13 @@ def fetch_page(
     http_client: httpx.Client | None = None,
     robots_cache: dict[str, RobotFileParser | None] | None = None,
 ) -> CrawledPage | None:
-    """Fetch and parse a single page using Firecrawl (when enabled) or free httpx+trafilatura fallback."""
+    """
+    Fetch and parse a single page using:
+    1. Free HTTPX + Trafilatura + BeautifulSoup obeying robots.txt & SSRF pinning
+    2. Optional Crawl4AI or Playwright dynamic rendering strictly for JS-only public pages
+       (never used to bypass CAPTCHA, auth walls, 401/403/429 blocks, or robots.txt)
+    3. Optional Firecrawl free-tier fallback only when explicitly configured
+    """
     settings = get_settings()
     try:
         safe_url = validate_url_ssrf(url)
@@ -136,7 +242,18 @@ def fetch_page(
         return None
 
     if not _is_allowed_by_robots(safe_url, safe_url, settings.provider_timeout_seconds, robots_cache=robots_cache):
-        return None
+        logger.info("Skipping URL disallowed by robots.txt")
+        return CrawledPage(
+            url=safe_url,
+            final_url=safe_url,
+            status_code=0,
+            title="",
+            text="",
+            provider="robots_guard",
+            page_status="ROBOTS_DISALLOWED",
+            retrieved_at=datetime.now(timezone.utc).isoformat(),
+            error_detail="Disallowed by target robots.txt",
+        )
 
     cached = provider_manager.get_cached(db, "crawl", safe_url)
     if cached is not None:
@@ -145,13 +262,85 @@ def fetch_page(
         )
         return CrawledPage(**cached["page"])
 
-    # 1. Try Firecrawl only if explicitly enabled & quota available
+    # 1. Free-first primary crawler: SafeHttpCrawler (httpx + trafilatura + BeautifulSoup + robots.txt)
+    http_page, http_lat, http_err = _fetch_http_network(safe_url, settings.provider_timeout_seconds, http_client=http_client)
+    if http_page is not None:
+        http_ok = 200 <= http_page.status_code < 400 and http_page.page_status != "BLOCKED"
+        provider_manager.finalize_reservation(
+            db,
+            None,
+            provider="http_crawler",
+            operation="crawl",
+            job_id=job_id,
+            success=http_ok,
+            latency_ms=http_lat,
+            error=http_page.error_detail or None,
+            affect_health=False,
+        )
+        # Never attempt bypass on CAPTCHA/auth/rate-limit blocks or 404/410
+        if http_page.page_status in ("BLOCKED", "NOT_FOUND") or http_page.status_code in (401, 403, 404, 410, 429):
+            return http_page
+        # Return immediately when HTTP fetch succeeded with meaningful non-JS-shell text
+        if 200 <= http_page.status_code < 300 and not http_page.is_js_only and len(http_page.text.strip()) >= 100:
+            provider_manager.put_cached(
+                db, "crawl", safe_url, safe_url, {"provider": "http_crawler", "page": http_page.__dict__}, settings.cache_ttl_crawl_seconds, http_page.status_code
+            )
+            return http_page
+    else:
+        provider_manager.finalize_reservation(
+            db, None, provider="http_crawler", operation="crawl", job_id=job_id, success=False, latency_ms=http_lat, error=http_err, affect_health=False
+        )
+        if http_err and "SSRF_BLOCKED" in http_err:
+            return None
+
+    # 2. Optional local dynamic-rendering adapters strictly for JS-required shells (never bypasses blocks/CAPTCHA)
+    can_render_js = http_page is not None and (http_page.is_js_only or len(http_page.text.strip()) < 100) and http_page.page_status != "BLOCKED"
+    if can_render_js and provider_manager.is_provider_configured("crawl4ai"):
+        res_c4 = provider_manager.reserve_quota(db, "crawl4ai", job_id=job_id, units=1)
+        if res_c4 is not None:
+            t0 = time.perf_counter()
+            try:
+                page = provider_manager.execute_with_policy(
+                    "crawl4ai",
+                    lambda: _crawl_with_crawl4ai(safe_url, settings.provider_timeout_seconds),
+                )
+                lat = int((time.perf_counter() - t0) * 1000)
+                provider_manager.finalize_reservation(db, res_c4, provider="crawl4ai", operation="crawl", job_id=job_id, success=True, latency_ms=lat)
+                if page.page_status not in ("BLOCKED", "INACCESSIBLE"):
+                    provider_manager.put_cached(db, "crawl", safe_url, safe_url, {"provider": "crawl4ai", "page": page.__dict__}, settings.cache_ttl_crawl_seconds, page.status_code)
+                return page
+            except Exception as exc:
+                lat = int((time.perf_counter() - t0) * 1000)
+                provider_manager.finalize_reservation(db, res_c4, provider="crawl4ai", operation="crawl", job_id=job_id, success=False, latency_ms=lat, error=str(exc))
+
+    if can_render_js and provider_manager.is_provider_configured("playwright"):
+        res_pw = provider_manager.reserve_quota(db, "playwright", job_id=job_id, units=1)
+        if res_pw is not None:
+            t0 = time.perf_counter()
+            try:
+                page = provider_manager.execute_with_policy(
+                    "playwright",
+                    lambda: _crawl_with_playwright(safe_url, settings.provider_timeout_seconds, settings.crawler_max_response_bytes),
+                )
+                lat = int((time.perf_counter() - t0) * 1000)
+                provider_manager.finalize_reservation(db, res_pw, provider="playwright", operation="crawl", job_id=job_id, success=True, latency_ms=lat)
+                if page.page_status not in ("BLOCKED", "INACCESSIBLE"):
+                    provider_manager.put_cached(db, "crawl", safe_url, safe_url, {"provider": "playwright", "page": page.__dict__}, settings.cache_ttl_crawl_seconds, page.status_code)
+                return page
+            except Exception as exc:
+                lat = int((time.perf_counter() - t0) * 1000)
+                provider_manager.finalize_reservation(db, res_pw, provider="playwright", operation="crawl", job_id=job_id, success=False, latency_ms=lat, error=str(exc))
+
+    # 3. Firecrawl fallback only when explicitly enabled, free-tier quota remains, and page was not explicitly blocked/404
     if provider_manager.is_provider_configured("firecrawl"):
         res = provider_manager.reserve_quota(db, "firecrawl", job_id=job_id, units=1)
         if res is not None:
             t0 = time.perf_counter()
             try:
-                page = _crawl_firecrawl(safe_url, settings.firecrawl_api_key.strip(), settings.provider_timeout_seconds)
+                page = provider_manager.execute_with_policy(
+                    "firecrawl",
+                    lambda: _crawl_firecrawl(safe_url, settings.firecrawl_api_key.strip(), settings.provider_timeout_seconds),
+                )
                 lat = int((time.perf_counter() - t0) * 1000)
                 provider_manager.finalize_reservation(
                     db, res, provider="firecrawl", operation="crawl", job_id=job_id, success=True, latency_ms=lat
@@ -166,38 +355,63 @@ def fetch_page(
                     db, res, provider="firecrawl", operation="crawl", job_id=job_id, success=False, latency_ms=lat, error=str(exc)
                 )
 
-    # 2. Free fallback: SafeHttpCrawler (httpx + trafilatura + BeautifulSoup + robots.txt)
-    t0 = time.perf_counter()
-    try:
-        final_url, status_code, html = _safe_fetch_with_redirects(
-            safe_url, timeout=settings.provider_timeout_seconds, http_client=http_client
+    return http_page
+
+
+def _crawl_with_crawl4ai(url: str, timeout: int) -> CrawledPage:
+    """Optional Crawl4AI adapter (https://docs.crawl4ai.com/) with SSRF/redirect guards."""
+    safe_url = validate_browser_request_url(url, resolve_dns=True)
+    import asyncio
+    from crawl4ai import AsyncWebCrawler, BrowserConfig, CrawlerRunConfig  # type: ignore
+
+    async def _run() -> CrawledPage:
+        browser_cfg = BrowserConfig(headless=True, verbose=False)
+        run_cfg = CrawlerRunConfig(page_timeout=min(20, max(5, timeout)) * 1000)
+        async with AsyncWebCrawler(config=browser_cfg) as crawler:
+            result = await crawler.arun(url=safe_url, config=run_cfg)
+        final_url = validate_browser_request_url(getattr(result, "url", None) or safe_url, resolve_dns=True)
+        html = getattr(result, "html", "") or ""
+        status_code = int(getattr(result, "status_code", None) or 200)
+        return extract_page_signals(safe_url, final_url, status_code, html, provider="crawl4ai")
+
+    return asyncio.run(_run())
+
+
+def _crawl_with_playwright(url: str, timeout: int, max_bytes: int = 2_000_000) -> CrawledPage:
+    """
+    Optional Playwright adapter (https://playwright.dev/python/) enforcing SSRF/private-network/
+    cloud-metadata checks on every browser navigation and subresource request.
+    """
+    safe_url = validate_browser_request_url(url, resolve_dns=True)
+    from playwright.sync_api import sync_playwright  # type: ignore
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        context = browser.new_context(
+            user_agent="VELeadResearchBot/1.0 (+https://virtualemployee.com; public-info-check)",
+            ignore_https_errors=False,
         )
-        lat = int((time.perf_counter() - t0) * 1000)
-        page = extract_page_signals(safe_url, final_url, status_code, html, provider="http_crawler")
-        provider_manager.finalize_reservation(
-            db,
-            None,
-            provider="http_crawler",
-            operation="crawl",
-            job_id=job_id,
-            success=200 <= status_code < 400,
-            latency_ms=lat,
-        )
-        if 200 <= status_code < 400:
-            provider_manager.put_cached(
-                db, "crawl", safe_url, safe_url, {"provider": "http_crawler", "page": page.__dict__}, settings.cache_ttl_crawl_seconds, status_code
-            )
-        return page
-    except Exception as exc:
-        lat = int((time.perf_counter() - t0) * 1000)
-        provider_manager.finalize_reservation(
-            db, None, provider="http_crawler", operation="crawl", job_id=job_id, success=False, latency_ms=lat, error=str(exc)
-        )
-        return None
+        page = context.new_page()
+
+        def _handle_route(route) -> None:
+            allowed, _reason = _validate_browser_subresource_decision(route.request.url)
+            if not allowed:
+                route.abort("blockedbyclient")
+            else:
+                route.continue_()
+
+        page.route("**/*", _handle_route)
+        resp = page.goto(safe_url, wait_until="domcontentloaded", timeout=min(20, max(5, timeout)) * 1000)
+        final_url = validate_browser_request_url(page.url or safe_url, resolve_dns=True)
+        status_code = int(resp.status if resp else 200)
+        html = (page.content() or "")[:max_bytes]
+        context.close()
+        browser.close()
+    return extract_page_signals(safe_url, final_url, status_code, html, provider="playwright")
 
 
 def _crawl_firecrawl(url: str, api_key: str, timeout: int) -> CrawledPage:
-    with httpx.Client(timeout=timeout) as client:
+    with httpx.Client(timeout=timeout, trust_env=False) as client:
         resp = client.post(
             "https://api.firecrawl.dev/v2/scrape",
             headers={"Authorization": f"Bearer {api_key.strip()}"},
@@ -218,34 +432,222 @@ def _crawl_firecrawl(url: str, api_key: str, timeout: int) -> CrawledPage:
     return page
 
 
+def _extract_json_ld_org(soup: BeautifulSoup) -> dict[str, Any]:
+    """Safely extract sanitized Organization / LocalBusiness / Corporation JSON-LD metadata."""
+    org_types = {"organization", "corporation", "localbusiness", "professionalservice", "ngo"}
+
+    def _visit(node: Any) -> dict[str, Any] | None:
+        if isinstance(node, list):
+            for item in node:
+                found = _visit(item)
+                if found:
+                    return found
+            return None
+        if not isinstance(node, dict):
+            return None
+        raw_type = node.get("@type")
+        types = [raw_type] if isinstance(raw_type, str) else (raw_type if isinstance(raw_type, list) else [])
+        if any(str(t).strip().lower().split("/")[-1] in org_types for t in types):
+            return node
+        if "@graph" in node:
+            return _visit(node["@graph"])
+        return None
+
+    for script in soup.select('script[type="application/ld+json"]'):
+        raw_json = (script.string or script.get_text() or "").strip()
+        if not raw_json:
+            continue
+        try:
+            parsed = json.loads(raw_json)
+        except Exception:
+            continue
+        org = _visit(parsed)
+        if not org:
+            continue
+        addr = org.get("address")
+        addr_str = ""
+        if isinstance(addr, dict):
+            parts = [addr.get("streetAddress"), addr.get("addressLocality"), addr.get("addressRegion"), addr.get("postalCode"), addr.get("addressCountry")]
+            addr_str = ", ".join(str(p).strip() for p in parts if p)
+        elif isinstance(addr, str):
+            addr_str = addr.strip()
+
+        same_as_raw = org.get("sameAs") or []
+        if isinstance(same_as_raw, str):
+            same_as_raw = [same_as_raw]
+        same_as = [str(u).strip()[:300] for u in same_as_raw[:8] if isinstance(u, str) and u.strip().startswith(("http://", "https://"))]
+
+        return {
+            "name": sanitize_untrusted_text(str(org.get("name") or ""), max_len=200),
+            "legalName": sanitize_untrusted_text(str(org.get("legalName") or ""), max_len=200),
+            "url": sanitize_untrusted_text(str(org.get("url") or ""), max_len=300),
+            "email": sanitize_untrusted_text(str(org.get("email") or ""), max_len=150),
+            "telephone": sanitize_untrusted_text(str(org.get("telephone") or ""), max_len=64),
+            "foundingDate": sanitize_untrusted_text(str(org.get("foundingDate") or ""), max_len=40),
+            "description": sanitize_untrusted_text(str(org.get("description") or ""), max_len=400),
+            "address": sanitize_untrusted_text(addr_str, max_len=240),
+            "sameAs": same_as,
+            "datePublished": sanitize_untrusted_text(str(org.get("datePublished") or ""), max_len=40),
+        }
+    return {}
+
+
+def _extract_published_at(soup: BeautifulSoup, json_ld: dict[str, Any]) -> str | None:
+    meta_selectors = (
+        'meta[property="article:published_time"]',
+        'meta[property="og:updated_time"]',
+        'meta[name="pubdate"]',
+        'meta[name="publishdate"]',
+        'meta[name="date"]',
+        'meta[itemprop="datePublished"]',
+    )
+    for sel in meta_selectors:
+        el = soup.select_one(sel)
+        if el and el.get("content"):
+            return str(el.get("content")).strip()[:64]
+    time_el = soup.select_one("time[datetime]")
+    if time_el and time_el.get("datetime"):
+        return str(time_el.get("datetime")).strip()[:64]
+    if json_ld.get("datePublished"):
+        return str(json_ld["datePublished"]).strip()[:64]
+    if json_ld.get("foundingDate"):
+        return str(json_ld["foundingDate"]).strip()[:64]
+    return None
+
+
 def extract_page_signals(url: str, final_url: str, status_code: int, html: str, provider: str = "http_crawler") -> CrawledPage:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if status_code in (401, 403, 429) and not html:
+        return CrawledPage(
+            url=url,
+            final_url=final_url,
+            status_code=status_code,
+            title="",
+            text="",
+            provider=provider,
+            retrieved_at=now_iso,
+            page_status="BLOCKED",
+            error_detail=f"HTTP {status_code} access blocked",
+        )
+    if status_code in (404, 410) and not html:
+        return CrawledPage(
+            url=url,
+            final_url=final_url,
+            status_code=status_code,
+            title="",
+            text="",
+            provider=provider,
+            retrieved_at=now_iso,
+            page_status="NOT_FOUND",
+            error_detail=f"HTTP {status_code} page not found",
+        )
     if not html:
-        return CrawledPage(url=url, final_url=final_url, status_code=status_code, title="", text="", provider=provider)
+        return CrawledPage(
+            url=url,
+            final_url=final_url,
+            status_code=status_code,
+            title="",
+            text="",
+            provider=provider,
+            retrieved_at=now_iso,
+            page_status="INACCESSIBLE",
+            error_detail=f"Empty or failed HTTP {status_code} response",
+        )
+
     soup = BeautifulSoup(html or "", "html.parser")
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
-    extracted = trafilatura.extract(html or "", include_comments=False, include_tables=True) or ""
+    meta_desc_el = soup.select_one('meta[name="description"], meta[property="og:description"]')
+    meta_desc = sanitize_untrusted_text(str(meta_desc_el.get("content") or "") if meta_desc_el else "", max_len=400)
+
+    json_ld_org = _extract_json_ld_org(soup)
+    published_at = _extract_published_at(soup, json_ld_org)
+
+    try:
+        extracted = trafilatura.extract(html or "", include_comments=False, include_tables=True) or ""
+    except Exception:
+        extracted = ""
     if not extracted:
+        # Remove raw script/style nodes before BeautifulSoup text fallback
+        for tag in soup.select("script, style, noscript"):
+            tag.decompose()
         extracted = soup.get_text(" ", strip=True)
+        # Re-parse clean DOM for scripts/noscript inspection
+        soup = BeautifulSoup(html or "", "html.parser")
     clean_text = sanitize_untrusted_text(extracted, max_len=12000)
 
+    noscript_text = " ".join(el.get_text(" ", strip=True) for el in soup.select("noscript"))
+    has_spa_mount = bool(soup.select_one("#root, #app, #__next, #__nuxt, app-root"))
+    script_count = len(soup.select("script"))
+    is_js_only = (
+        200 <= status_code < 300
+        and len(clean_text.strip()) < 150
+        and (
+            bool(_JS_REQUIRED_RE.search(f"{noscript_text} {html[:4000]}"))
+            or (has_spa_mount and script_count >= 1)
+        )
+    )
+
+    is_captcha_or_blocked = status_code in (401, 403, 429) or bool(
+        _CAPTCHA_BLOCK_RE.search(f"{title} {clean_text[:2000]} {html[:4000]}")
+    )
+
     emails = sorted(set(_EMAIL_RE.findall(html or "")))[:10]
+    if json_ld_org.get("email") and "@" in json_ld_org["email"] and json_ld_org["email"] not in emails:
+        emails = sorted(set([*emails, json_ld_org["email"]]))[:10]
     phones = sorted({m.strip() for m in _PHONE_RE.findall(clean_text) if len(re.sub(r"\D", "", m)) >= 7})[:8]
+    if json_ld_org.get("telephone") and json_ld_org["telephone"] not in phones:
+        phones = sorted(set([*phones, json_ld_org["telephone"]]))[:8]
 
     social_links: dict[str, str] = {}
     for platform, pat in _SOCIAL_PATTERNS.items():
         m = pat.search(html or "")
         if m:
             social_links[platform] = m.group(0)
+    for sa_url in json_ld_org.get("sameAs") or []:
+        for platform, pat in _SOCIAL_PATTERNS.items():
+            if platform not in social_links and pat.search(sa_url):
+                social_links[platform] = sa_url
 
     content_hash = hashlib.sha256((clean_text or html or "").encode("utf-8")).hexdigest()
     origin = urlparse(final_url)
-    relevant_links = []
+    origin_host = origin.netloc.lower().removeprefix("www.")
+    relevant_links: list[str] = []
     for link in soup.select("a[href]"):
-        target = urlparse(urljoin(final_url, str(link.get("href"))))
-        if target.netloc == origin.netloc and target.scheme == origin.scheme and any(
+        href = str(link.get("href") or "").strip()
+        if not href or href.lower().startswith(("javascript:", "mailto:", "tel:", "#")):
+            continue
+        target = urlparse(urljoin(final_url, href))
+        target_host = target.netloc.lower().removeprefix("www.")
+        if target_host == origin_host and target.scheme == origin.scheme and any(
             keyword in target.path.lower() for keyword in _IMPORTANT_PAGE_KEYWORDS
         ):
             relevant_links.append(target._replace(fragment="", query="").geturl())
+
+    addresses = []
+    for addr_el in soup.select("address"):
+        txt = sanitize_untrusted_text(" ".join(addr_el.get_text(" ", strip=True).split()), max_len=240)
+        if len(txt) >= 10:
+            addresses.append(txt)
+    if json_ld_org.get("address") and len(json_ld_org["address"]) >= 10:
+        addresses.append(json_ld_org["address"])
+
+    path_and_title = f"{urlparse(final_url).path} {title}".lower()
+    sections_detected = [
+        sec for sec, markers in _SECTION_TAGS.items()
+        if any(m in path_and_title for m in markers)
+    ]
+
+    if is_captcha_or_blocked:
+        page_status = "BLOCKED"
+    elif status_code in (404, 410):
+        page_status = "NOT_FOUND"
+    elif is_js_only:
+        page_status = "JS_REQUIRED"
+    elif 200 <= status_code < 300:
+        page_status = "ACCESSIBLE"
+    else:
+        page_status = "INACCESSIBLE"
+
     return CrawledPage(
         url=url,
         final_url=final_url,
@@ -258,6 +660,14 @@ def extract_page_signals(url: str, final_url: str, status_code: int, html: str, 
         content_hash=content_hash,
         provider=provider,
         relevant_links=list(dict.fromkeys(relevant_links))[:20],
+        addresses=list(dict.fromkeys(addresses))[:5],
+        sections_detected=sections_detected,
+        retrieved_at=now_iso,
+        published_at=published_at,
+        meta_description=meta_desc,
+        json_ld_org=json_ld_org,
+        page_status=page_status,
+        is_js_only=is_js_only,
     )
 
 
@@ -269,32 +679,95 @@ def crawl_company_site(
     max_pages: int | None = None,
     http_client: httpx.Client | None = None,
 ) -> list[CrawledPage]:
-    """Crawl homepage and key corporate subpages (About, Services, Contact, Team, Careers, Portfolio)."""
+    """Crawl homepage and key corporate subpages with URL/content-hash deduplication and bounded concurrency."""
     settings = get_settings()
     cap = min(max_pages or settings.max_pages_per_job, settings.max_pages_per_job)
     robots_cache: dict[str, RobotFileParser | None] = {}
     root_page = fetch_page(db, root_url, job_id=job_id, http_client=http_client, robots_cache=robots_cache)
     if root_page is None:
         return []
-    if not 200 <= root_page.status_code < 300:
+    if not 200 <= root_page.status_code < 300 or root_page.page_status == "BLOCKED":
         return [root_page]
 
     pages: list[CrawledPage] = [root_page]
-    seen = {root_page.final_url.rstrip("/"), root_url.rstrip("/")}
+    seen_urls = {_normalize_crawl_url(root_page.final_url or root_url), _normalize_crawl_url(root_url)}
+    seen_hashes: set[str] = {root_page.content_hash} if (root_page.content_hash and len(root_page.text) > 100) else set()
 
     parsed_root = urlparse(root_page.final_url or root_url)
     base = f"{parsed_root.scheme}://{parsed_root.netloc}"
     candidate_paths = ["/about", "/about-us", "/services", "/contact", "/contact-us", "/team", "/careers", "/portfolio"]
 
-    for path in (*root_page.relevant_links, *candidate_paths)[: cap + len(candidate_paths)]:
-        if len(pages) >= cap:
+    targets: list[str] = []
+    for path in (*root_page.relevant_links, *candidate_paths):
+        if len(targets) >= max(0, cap - 1) + 4:
             break
         target = urljoin(base, path)
-        if target.rstrip("/") in seen:
+        norm_t = _normalize_crawl_url(target)
+        if norm_t in seen_urls:
             continue
-        seen.add(target.rstrip("/"))
-        sub = fetch_page(db, target, job_id=job_id, http_client=http_client, robots_cache=robots_cache)
-        if sub is not None and 200 <= sub.status_code < 400 and len(sub.text) > 80:
-            pages.append(sub)
+        seen_urls.add(norm_t)
+        try:
+            safe_target = validate_url_ssrf(target, resolve_dns=False)
+        except SSRFError:
+            continue
+        if _is_allowed_by_robots(safe_target, safe_target, settings.provider_timeout_seconds, robots_cache=robots_cache):
+            targets.append(safe_target)
+
+    uncached_targets: list[str] = []
+    for target in targets:
+        if len(pages) >= cap:
+            break
+        cached = provider_manager.get_cached(db, "crawl", target)
+        if cached is not None:
+            provider_manager.finalize_reservation(
+                db, None, provider=cached.get("provider", "http_crawler"), operation="crawl", job_id=job_id, success=True, cached=True
+            )
+            sub = CrawledPage(**cached["page"])
+            chash = sub.content_hash
+            if 200 <= sub.status_code < 400 and len(sub.text) > 80 and chash not in seen_hashes:
+                if chash:
+                    seen_hashes.add(chash)
+                pages.append(sub)
+        else:
+            uncached_targets.append(target)
+
+    # Fetch uncached subpages concurrently using pure HTTP (no shared SQLAlchemy Session across threads)
+    remaining_slots = max(0, cap - len(pages))
+    fetch_batch = uncached_targets[:remaining_slots]
+    if fetch_batch:
+        fetched_results: dict[str, tuple[CrawledPage | None, int, str | None]] = {}
+        max_workers = min(settings.crawler_max_concurrency, len(fetch_batch))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = {
+                pool.submit(_fetch_http_network, t, settings.provider_timeout_seconds, http_client): t
+                for t in fetch_batch
+            }
+            for fut in as_completed(futures):
+                t_url = futures[fut]
+                try:
+                    fetched_results[t_url] = fut.result()
+                except Exception as exc:
+                    fetched_results[t_url] = (None, 0, str(exc))
+
+        for t_url in fetch_batch:
+            sub, lat, err = fetched_results.get(t_url, (None, 0, "Fetch skipped"))
+            if sub is not None:
+                ok = 200 <= sub.status_code < 400 and sub.page_status != "BLOCKED"
+                provider_manager.finalize_reservation(
+                    db, None, provider="http_crawler", operation="crawl", job_id=job_id, success=ok, latency_ms=lat, affect_health=False
+                )
+                if ok:
+                    provider_manager.put_cached(
+                        db, "crawl", t_url, t_url, {"provider": "http_crawler", "page": sub.__dict__}, settings.cache_ttl_crawl_seconds, sub.status_code
+                    )
+                    chash = sub.content_hash
+                    if len(sub.text) > 80 and len(pages) < cap and chash not in seen_hashes:
+                        if chash:
+                            seen_hashes.add(chash)
+                        pages.append(sub)
+            else:
+                provider_manager.finalize_reservation(
+                    db, None, provider="http_crawler", operation="crawl", job_id=job_id, success=False, latency_ms=lat, error=err, affect_health=False
+                )
 
     return pages

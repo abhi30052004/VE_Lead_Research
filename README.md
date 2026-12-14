@@ -15,17 +15,17 @@ When a lead arrives via the UI, CSV import, HMAC-authenticated webhook, or autho
 
 - Python 3.12+
 - Node.js 22+ & npm
-- PostgreSQL 16+ (or Neon; SQLite supported for local dev & tests)
-- Redis 7+ (for production Celery queuing & SSE Pub/Sub)
+- **Neon PostgreSQL** (sole persistent application database; both pooled `DATABASE_URL` and direct `DIRECT_DATABASE_URL` required)
+- Redis 7+ (transient caching, rate limiting, Celery broker/backend, and SSE Pub/Sub)
 
 ## Quick Start (Local)
 
 ```bash
-cp backend/.env.example backend/.env     # Configure backend keys/secrets; never commit
+cp backend/.env.example backend/.env     # Configure Neon DATABASE_URL, DIRECT_DATABASE_URL, keys/secrets; never commit
 cp frontend/.env.example frontend/.env  # Configure frontend API base; never commit
 
-# Option A: Start Postgres & Redis via Docker Compose
-docker compose up -d postgres redis
+# Option A: Start Redis via Docker Compose (Neon PostgreSQL is cloud-hosted)
+docker compose up -d redis
 
 # Backend
 cd backend
@@ -65,9 +65,9 @@ Or bootstrap a local admin PAT directly by setting `BOOTSTRAP_ADMIN_TOKEN=<your-
 
 ## Production Deployment Procedure
 
-1. **Provision isolated database & Redis:**
-   - Use a dedicated PostgreSQL 16+ database or fresh Neon branch (do **not** run `alembic upgrade head` against a database carrying an unrelated `alembic_version` such as `007_crm_sandbox_outbox` without reconciling schema first).
-   - Ensure Redis 7+ is reachable via `REDIS_URL`, `CELERY_BROKER_URL`, and `CELERY_RESULT_BACKEND`.
+1. **Provision isolated Neon database & Redis:**
+   - Provision a dedicated Neon PostgreSQL database/branch and configure both the pooled `DATABASE_URL` (`-pooler` endpoint) and direct `DIRECT_DATABASE_URL` (unpooled endpoint for Alembic). Do **not** run `alembic upgrade head` against a database carrying an unrelated `alembic_version`.
+   - Ensure Redis 7+ is reachable via `REDIS_URL`, `CELERY_BROKER_URL`, and `CELERY_RESULT_BACKEND` (used only for transient caching, messaging, and Celery coordination).
 2. **Configure `backend/.env` and `frontend/.env`:**
    - Set `APP_ENV=production`, `DEBUG=false`, `CELERY_TASK_ALWAYS_EAGER=false`.
    - Replace `WEBHOOK_HMAC_SECRET` with a strong random secret and set `BOOTSTRAP_ADMIN_TOKEN` (or provision tokens via `app.core.bootstrap.create_cli_user_token`).
@@ -85,13 +85,13 @@ Or bootstrap a local admin PAT directly by setting `BOOTSTRAP_ADMIN_TOKEN=<your-
    npm ci
    npm run build   # Serve frontend/dist behind Nginx/CDN proxying /api -> backend:8000
    ```
-   > Note: `docker-compose.yml` starts a local `postgres` container and overrides `DATABASE_URL` inside `api`/`worker` for local container stacks; omit the local `postgres` override when targeting Neon.
+   > Note: `docker-compose.yml` runs Redis, API, Worker, and Frontend against your configured Neon PostgreSQL `DATABASE_URL` / `DIRECT_DATABASE_URL` in `backend/.env` (no local PostgreSQL container is provisioned).
 
 ### Deploying Backend on Render & Frontend on Vercel
 
 1. **Backend on Render (uses root `render.yaml`):**
    - Connect the repository on Render via **New -> Blueprint** (provisions `ve-lead-research-api`, `ve-lead-research-worker`, and `ve-lead-research-redis`).
-   - Supply your Neon `DATABASE_URL`, `GROQ_API_KEY` (plus optional `TAVILY_API_KEY` / `FIRECRAWL_API_KEY` and limits), `BOOTSTRAP_ADMIN_TOKEN`, and `CORS_ALLOWED_ORIGINS` (your Vercel origin, e.g. `https://your-app.vercel.app`, and optionally `CORS_ORIGIN_REGEX=^https://.*\.vercel\.app$` for Vercel preview deployments).
+   - Supply your Neon pooled `DATABASE_URL` and unpooled `DIRECT_DATABASE_URL`, `GROQ_API_KEY` (plus optional `TAVILY_API_KEY` / `FIRECRAWL_API_KEY` and limits), `BOOTSTRAP_ADMIN_TOKEN`, and `CORS_ALLOWED_ORIGINS` (your Vercel origin, e.g. `https://your-app.vercel.app`, and optionally `CORS_ORIGIN_REGEX=^https://.*\.vercel\.app$` for Vercel preview deployments).
    - Health check path is `/api/v1/health/ready`, and startup automatically runs `alembic upgrade head`.
    - If deploying only the web service on Render Free tier without a separate background worker, set `CELERY_TASK_ALWAYS_EAGER=true`.
    - Demo sign-in defaults to enabled in backend configuration (`admin` / Argon2id hash of `admin123`) without requiring `DEMO_*` environment variables. For strict non-demo production, set `DEMO_MODE=false` (or generate a custom hash from `backend/` with `python -m app.core.bootstrap --hash-password`). When `DEMO_MODE=false`, the application hides demo credentials and uses Personal Access Token sign-in.

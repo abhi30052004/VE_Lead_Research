@@ -2,10 +2,10 @@
 
 ## Deployment
 
-1. Copy `backend/.env.example` to `backend/.env` (and `frontend/.env.example` to `frontend/.env`) and populate `DATABASE_URL`, `REDIS_URL`, `WEBHOOK_HMAC_SECRET`, `CORS_ALLOWED_ORIGINS`, and optional provider keys (`GROQ_API_KEY`, `TAVILY_API_KEY`, `FIRECRAWL_API_KEY`, `COMPANIES_HOUSE_API_KEY`).
+1. Copy `backend/.env.example` to `backend/.env` (and `frontend/.env.example` to `frontend/.env`) and populate Neon `DATABASE_URL` (pooled), `DIRECT_DATABASE_URL` (direct), `REDIS_URL`, `WEBHOOK_HMAC_SECRET`, `CORS_ALLOWED_ORIGINS`, and optional provider keys (`GROQ_API_KEY`, `TAVILY_API_KEY`, `FIRECRAWL_API_KEY`, `COMPANIES_HOUSE_API_KEY`).
 2. Keep `TAVILY_MONTHLY_LIMIT=0` and `FIRECRAWL_MONTHLY_LIMIT=0` unless you intentionally enable free-tier quota budgets.
-3. Run `docker compose up -d` or start `uvicorn app.main:app` + `celery -A app.workers.celery_app worker -l info -c 2` after `alembic upgrade head`.
-4. Schedule `ve.cleanup_retention` periodically via Celery Beat or cron to enforce `RAW_FETCH_RETENTION_DAYS`.
+3. Run `docker compose up -d` or start `uvicorn app.main:app` + `celery -A app.workers.celery_app worker -l info -c 2` after `alembic upgrade head` (which uses `DIRECT_DATABASE_URL`).
+4. Schedule `ve.cleanup_retention` periodically via Celery Beat or cron to enforce `RAW_FETCH_RETENTION_DAYS` and `RESEARCH_HISTORY_RETENTION_DAYS`.
 
 ## Troubleshooting
 
@@ -14,7 +14,7 @@
 | Job stuck in `QUEUED` | Check `outbox_events` table for `PENDING`/`FAILED`, verify Redis connectivity, and confirm Celery worker is running. |
 | Retry fails or repeats stale state | Verify `ResearchJob.execution_id` incremented on `/retry` (`thread_id = job_id:execution_id`). |
 | Paid API not being called | Check `TAVILY_MONTHLY_LIMIT` / `FIRECRAWL_MONTHLY_LIMIT`. `0` explicitly disables the provider. |
-| LLM disabled / fallback active | Inspect `/api/v1/providers` (`llm` block). If Groq keys are missing or rate-limited, system falls back to secondary Groq -> Ollama -> deterministic mode. |
+| LLM disabled / fallback active | Inspect `/api/v1/providers` (`llm` and `policy` blocks). Primary local Ollama falls back to Groq free tier (if enabled) -> deterministic Python mode; `last_fallback_reason` explains why. |
 | Webhook returns `401` or `409` | For `401`, verify the `X-VE-Signature` HMAC over the timestamp, a dot and the raw request body, and check timestamp tolerance. For `409`, check for a replayed delivery or duplicate explicit idempotency key. |
 | SSRF rejection on website crawl | Target URL resolved to private/loopback/metadata IP or used a non-HTTP(S) scheme. |
 

@@ -3,10 +3,20 @@ from __future__ import annotations
 import ssl
 
 from celery import Celery
+from celery.signals import worker_process_init, worker_process_shutdown
 
 from app.core.config import get_settings
+from app.core.logging import get_logger
+from app.db.session import dispose_engine
 
+logger = get_logger(__name__)
 settings = get_settings()
+
+if settings.app_env == "production" and not settings.celery_task_always_eager:
+    if not settings.celery_broker_url.strip():
+        logger.error("Production Celery configured without a broker URL (localhost fallback disabled).")
+    elif settings.uses_local_redis:
+        logger.error("Production Celery is configured with a localhost Redis URL; worker queue will be unreachable.")
 
 celery_app = Celery(
     "ve_lead_research",
@@ -32,9 +42,11 @@ celery_app.conf.update(
     task_acks_late=True,
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,
-    # Neon PostgreSQL stores all job state; result store failures must never block or poison dispatch.
-    task_ignore_result=True,
+    # Neon PostgreSQL stores all job state; research tasks set ignore_result=True individually
+    # so result-backend issues never block dispatch while diagnostic tasks (e.g. ve.ping) can verify results.
     task_publish_retry=False,
+    result_expires=3600,
+    worker_hijack_root_logger=False,
     result_backend_always_retry=True,
     result_backend_max_retries=3,
     redis_backend_health_check_interval=30,
@@ -56,3 +68,15 @@ celery_app.conf.update(
 
 # Register tasks immediately when celery_app is imported
 import app.workers.tasks  # noqa: E402, F401
+
+
+@worker_process_init.connect
+def _dispose_inherited_db_pool(**_kwargs) -> None:
+    """Prevent forked Celery child processes from sharing inherited parent Neon sockets."""
+    dispose_engine(close=False)
+
+
+@worker_process_shutdown.connect
+def _close_worker_db_pool(**_kwargs) -> None:
+    """Cleanly dispose worker Neon DB connections on process shutdown."""
+    dispose_engine(close=True)

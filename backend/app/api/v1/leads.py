@@ -5,12 +5,12 @@ import io
 import uuid
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
-from sqlalchemy import or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.v1.deps import enforce_rate_limit, get_request_id, require_role
 from app.core.config import get_settings
-from app.db.models import Lead, ResearchJob, TriageDecision, User
+from app.db.models import AuditLog, Company, Lead, ResearchJob, TriageDecision, User
 from app.db.session import get_db
 from app.schemas.common import ok_response
 from app.schemas.leads import CsvImportErrorItem, CsvImportResult, LeadCreate, LeadResponse, LeadUpdate
@@ -46,7 +46,7 @@ def _serialize_lead(
         source=lead.source,
         company_name=lead.company_name,
         website=lead.website,
-        contact_email=lead.contact_email if include_contact else None,
+        contact_email=(lead.contact_email or None) if include_contact else None,
         country=lead.country,
         industry=lead.industry,
         status=lead.status,
@@ -121,12 +121,12 @@ def list_leads(
         stmt = stmt.where(Lead.status == status_filter)
     if country:
         stmt = stmt.where(Lead.country == country.upper())
+    if triage_tier:
+        stmt = stmt.where(TriageDecision.tier == triage_tier.upper())
 
     rows = db.execute(stmt.offset(offset).limit(limit))
     include_contact = user.role in ("admin", "manager", "analyst")
     serialized = [_serialize_lead(*row, include_contact=include_contact) for row in rows]
-    if triage_tier:
-        serialized = [s for s in serialized if s.get("triage_tier") == triage_tier.upper()]
     return ok_response(serialized, request_id=get_request_id(request), meta={"count": len(serialized)})
 
 
@@ -152,6 +152,66 @@ def update_lead(
     db.commit()
     row = db.execute(_leads_with_research().where(Lead.id == lead.id)).one()
     return ok_response(_serialize_lead(*row, include_contact=True), request_id=get_request_id(request))
+
+
+@router.delete("/{lead_id}")
+def delete_lead(
+    lead_id: uuid.UUID,
+    request: Request,
+    user: User = Depends(require_role("analyst")),
+    db: Session = Depends(get_db),
+):
+    """Remove a lead, its lead-scoped research jobs, and its orphaned company if unreferenced."""
+    lead = db.scalar(select(Lead).where(Lead.id == lead_id))
+    if lead is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lead not found")
+
+    company_id = lead.company_id
+    company_name = lead.company_name
+    remaining_leads = (
+        db.scalar(select(func.count(Lead.id)).where(Lead.company_id == company_id, Lead.id != lead.id)) or 0
+    )
+
+    job_ids = list(db.scalars(select(ResearchJob.id).where(ResearchJob.lead_id == lead.id)).all())
+    if remaining_leads == 0:
+        company_job_ids = list(db.scalars(select(ResearchJob.id).where(ResearchJob.company_id == company_id)).all())
+        job_ids = list({*job_ids, *company_job_ids})
+
+    db.add(
+        AuditLog(
+            user_id=user.id,
+            actor=user.email,
+            action="LEAD_DELETED",
+            target_type="lead",
+            target_id=str(lead.id),
+            detail={
+                "company_id": str(company_id),
+                "company_name": company_name,
+                "deleted_job_ids": [str(jid) for jid in job_ids],
+                "company_deleted": remaining_leads == 0,
+            },
+            request_id=get_request_id(request),
+        )
+    )
+
+    if job_ids:
+        db.execute(delete(ResearchJob).where(ResearchJob.id.in_(job_ids)))
+    db.execute(delete(Lead).where(Lead.id == lead.id))
+    if remaining_leads == 0:
+        db.execute(delete(Company).where(Company.id == company_id))
+    db.commit()
+    db.expire_all()
+
+    return ok_response(
+        {
+            "deleted": True,
+            "lead_id": str(lead_id),
+            "company_id": str(company_id),
+            "company_deleted": remaining_leads == 0,
+            "deleted_job_count": len(job_ids),
+        },
+        request_id=get_request_id(request),
+    )
 
 
 @router.post("/import", status_code=status.HTTP_202_ACCEPTED)
@@ -187,7 +247,7 @@ async def import_leads_csv(
             payload = LeadCreate(
                 company_name=norm_row.get("company_name") or norm_row.get("company") or "",
                 website=norm_row.get("website") or None,
-                business_email=norm_row.get("business_email") or norm_row.get("email") or norm_row.get("contact_email") or "",
+                business_email=norm_row.get("business_email") or norm_row.get("email") or norm_row.get("contact_email") or None,
                 country=norm_row.get("country") or "",
                 industry=norm_row.get("industry") or None,
                 notes=norm_row.get("notes") or None,

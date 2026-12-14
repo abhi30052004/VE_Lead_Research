@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 class LeadCreate(BaseModel):
     company_name: str = Field(..., min_length=1, max_length=255)
     website: str | None = Field(default=None, max_length=512)
-    business_email: str = Field(..., min_length=3, max_length=255)
+    business_email: str | None = Field(default=None, max_length=255)
     country: str = Field(..., min_length=2, max_length=64)
     industry: str | None = Field(default=None, max_length=160)
     notes: str | None = Field(default=None, max_length=4000)
@@ -20,8 +20,12 @@ class LeadCreate(BaseModel):
 
     @field_validator("business_email")
     @classmethod
-    def validate_email_shape(cls, v: str) -> str:
+    def validate_email_shape(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
         val = v.strip().lower()
+        if not val:
+            return None
         if "@" not in val or "." not in val.split("@", 1)[1]:
             raise ValueError("Invalid business email format")
         return val
@@ -45,7 +49,7 @@ class LeadUpdate(BaseModel):
 class LeadWebhookPayload(BaseModel):
     company_name: str = Field(..., min_length=1, max_length=255)
     website: str | None = Field(default=None, max_length=512)
-    business_email: str = Field(..., min_length=3, max_length=255)
+    business_email: str | None = Field(default=None, max_length=255)
     country: str = Field(..., min_length=2, max_length=64)
     industry: str | None = Field(default=None, max_length=160)
     notes: str | None = Field(default=None, max_length=4000)
@@ -55,8 +59,12 @@ class LeadWebhookPayload(BaseModel):
 
     @field_validator("business_email")
     @classmethod
-    def validate_email_shape(cls, v: str) -> str:
+    def validate_email_shape(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
         val = v.strip().lower()
+        if not val:
+            return None
         if "@" not in val or "." not in val.split("@", 1)[1]:
             raise ValueError("Invalid business email format")
         return val

@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import hashlib
+import random
+import threading
 import time
 import uuid
+from collections import defaultdict, deque
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from email.utils import parsedate_to_datetime
+from typing import Any, TypeVar
 
+import httpx
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
@@ -14,10 +21,16 @@ from app.core.logging import get_logger
 from app.db.models import ProviderHealth, ProviderUsageLog, QuotaReservation, SourceFetch
 
 logger = get_logger(__name__)
+T = TypeVar("T")
 
 
 def current_month_key() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m")
+
+
+def current_day_start() -> datetime:
+    now = datetime.now(timezone.utc)
+    return now.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def make_cache_key(provider: str, key_material: str) -> str:
@@ -25,47 +38,541 @@ def make_cache_key(provider: str, key_material: str) -> str:
     return f"{provider}:{digest}"
 
 
-class ProviderManager:
-    """Centralized provider quota, caching, usage logging, and health manager."""
+def parse_retry_after(value: str | None) -> float | None:
+    """Parse HTTP Retry-After header (delta-seconds or HTTP-date) into seconds >= 0."""
+    if not value:
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    try:
+        secs = float(raw)
+        return max(0.0, secs)
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return max(0.0, (dt - datetime.now(timezone.utc)).total_seconds())
+    except Exception:
+        return None
 
-    REGISTERED_PROVIDERS = (
-        "tavily",
-        "searxng",
-        "duckduckgo",
-        "firecrawl",
-        "http_crawler",
-        "rdap_dns_tls",
-        "companies_house",
-        "sec_edgar",
-        "gleif",
-        "fca",
-    )
+
+@dataclass(frozen=True)
+class ProviderSpec:
+    provider: str
+    capability: str  # llm | search | crawl | domain | registry
+    cost_policy: str  # free_local | free_public | free_tier_keyed | unverified | paid
+    free_verified: bool
+    docs_url: str
+    default_per_job_limit: int = -1
+    description: str = ""
+
+
+PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
+    "ollama": ProviderSpec(
+        provider="ollama",
+        capability="llm",
+        cost_policy="free_local",
+        free_verified=True,
+        docs_url="https://ollama.com/",
+        default_per_job_limit=12,
+        description="Local Ollama LLM runtime (zero external API cost).",
+    ),
+    "groq": ProviderSpec(
+        provider="groq",
+        capability="llm",
+        cost_policy="free_tier_keyed",
+        free_verified=True,
+        docs_url="https://console.groq.com/docs/rate-limits",
+        default_per_job_limit=12,
+        description="Groq free-tier secondary LLM fallback.",
+    ),
+    "tavily": ProviderSpec(
+        provider="tavily",
+        capability="search",
+        cost_policy="free_tier_keyed",
+        free_verified=True,
+        docs_url="https://docs.tavily.com/",
+        default_per_job_limit=8,
+        description="Tavily Search API (strictly disabled when TAVILY_MONTHLY_LIMIT=0).",
+    ),
+    "searxng": ProviderSpec(
+        provider="searxng",
+        capability="search",
+        cost_policy="free_local",
+        free_verified=True,
+        docs_url="https://docs.searxng.org/",
+        default_per_job_limit=8,
+        description="Self-hosted SearXNG metasearch instance.",
+    ),
+    "duckduckgo": ProviderSpec(
+        provider="duckduckgo",
+        capability="search",
+        cost_policy="free_public",
+        free_verified=True,
+        docs_url="https://html.duckduckgo.com/html/",
+        default_per_job_limit=8,
+        description="Public DuckDuckGo HTML search fallback (no API key).",
+    ),
+    "firecrawl": ProviderSpec(
+        provider="firecrawl",
+        capability="crawl",
+        cost_policy="free_tier_keyed",
+        free_verified=True,
+        docs_url="https://docs.firecrawl.dev/",
+        default_per_job_limit=12,
+        description="Firecrawl scrape fallback (strictly disabled when FIRECRAWL_MONTHLY_LIMIT=0).",
+    ),
+    "http_crawler": ProviderSpec(
+        provider="http_crawler",
+        capability="crawl",
+        cost_policy="free_public",
+        free_verified=True,
+        docs_url="https://www.rfc-editor.org/rfc/rfc9309",
+        default_per_job_limit=12,
+        description="Direct SSRF-safe httpx + trafilatura crawler obeying robots.txt.",
+    ),
+    "crawl4ai": ProviderSpec(
+        provider="crawl4ai",
+        capability="crawl",
+        cost_policy="free_local",
+        free_verified=True,
+        docs_url="https://docs.crawl4ai.com/",
+        default_per_job_limit=4,
+        description="Optional local Crawl4AI dynamic-rendering adapter for JS-only public sites.",
+    ),
+    "playwright": ProviderSpec(
+        provider="playwright",
+        capability="crawl",
+        cost_policy="free_local",
+        free_verified=True,
+        docs_url="https://playwright.dev/python/",
+        default_per_job_limit=4,
+        description="Optional local Playwright Chromium dynamic-rendering adapter with subresource SSRF guard.",
+    ),
+    "rdap_dns_tls": ProviderSpec(
+        provider="rdap_dns_tls",
+        capability="domain",
+        cost_policy="free_public",
+        free_verified=True,
+        docs_url="https://data.iana.org/rdap/dns.json",
+        default_per_job_limit=4,
+        description="Public DNS, MX, TLS certificate, and authoritative IANA-bootstrapped RDAP lookup.",
+    ),
+    "wayback": ProviderSpec(
+        provider="wayback",
+        capability="archive",
+        cost_policy="free_public",
+        free_verified=True,
+        docs_url="https://archive.org/help/wayback_api.php",
+        default_per_job_limit=2,
+        description="Optional Internet Archive Wayback public availability check.",
+    ),
+    "commoncrawl": ProviderSpec(
+        provider="commoncrawl",
+        capability="archive",
+        cost_policy="free_public",
+        free_verified=True,
+        docs_url="https://index.commoncrawl.org/",
+        default_per_job_limit=2,
+        description="Optional Common Crawl public web index lookup.",
+    ),
+    "gdelt": ProviderSpec(
+        provider="gdelt",
+        capability="news",
+        cost_policy="free_public",
+        free_verified=True,
+        docs_url="https://www.gdeltproject.org/",
+        default_per_job_limit=4,
+        description="GDELT Project Doc 2.0 free public global news index API.",
+    ),
+    "companies_house": ProviderSpec(
+        provider="companies_house",
+        capability="registry",
+        cost_policy="free_tier_keyed",
+        free_verified=True,
+        docs_url="https://developer.company-information.service.gov.uk/",
+        default_per_job_limit=4,
+        description="UK Companies House free public REST API.",
+    ),
+    "sec_edgar": ProviderSpec(
+        provider="sec_edgar",
+        capability="registry",
+        cost_policy="free_public",
+        free_verified=True,
+        docs_url="https://www.sec.gov/edgar/sec-api-documentation",
+        default_per_job_limit=4,
+        description="US SEC EDGAR public filings search.",
+    ),
+    "gleif": ProviderSpec(
+        provider="gleif",
+        capability="registry",
+        cost_policy="free_public",
+        free_verified=True,
+        docs_url="https://api.gleif.org/api/v1/lei-records",
+        default_per_job_limit=4,
+        description="Global LEI Foundation (GLEIF) open public API.",
+    ),
+    "abr_au": ProviderSpec(
+        provider="abr_au",
+        capability="registry",
+        cost_policy="free_tier_keyed",
+        free_verified=True,
+        docs_url="https://abr.business.gov.au/Tools/WebServices",
+        default_per_job_limit=4,
+        description="Australian Business Register (ABR) free ABN Lookup Web Services (requires ABR_GUID).",
+    ),
+    "ca_orgbook": ProviderSpec(
+        provider="ca_orgbook",
+        capability="registry",
+        cost_policy="free_public",
+        free_verified=True,
+        docs_url="https://orgbook.gov.bc.ca/api/v4/",
+        default_per_job_limit=4,
+        description="Canadian OrgBook (VON/BC public verifiable entity API, no key required).",
+    ),
+    "mca_india": ProviderSpec(
+        provider="mca_india",
+        capability="registry",
+        cost_policy="free_public",
+        free_verified=True,
+        docs_url="https://www.mca.gov.in/",
+        default_per_job_limit=2,
+        description="India MCA / OGD authorized non-CAPTCHA public dataset interface (requires DATA_GOV_IN_API_KEY when queried).",
+    ),
+    "fca": ProviderSpec(
+        provider="fca",
+        capability="registry",
+        cost_policy="unverified",
+        free_verified=False,
+        docs_url="https://register.fca.org.uk/",
+        default_per_job_limit=0,
+        description="UK FCA register (unimplemented / free-usage unverified; disabled by policy).",
+    ),
+}
+
+
+@dataclass
+class _CircuitState:
+    consecutive_failures: int = 0
+    open_until: float = 0.0
+    retry_after_until: float = 0.0
+    last_reason: str = ""
+
+
+class ProviderManager:
+    """
+    Centralized strict free-only provider gateway:
+    - Provider registry metadata & unknown-cost disabling
+    - Per-job, daily, and monthly budgets with atomic Neon reservations
+    - Sliding-window rate limiting, Retry-After respect, exponential backoff, and circuit breakers
+    - Neon response caching & parallel-agent singleflight request deduplication
+    """
+
+    REGISTERED_PROVIDERS = tuple(PROVIDER_REGISTRY.keys())
+
+    def __init__(self) -> None:
+        self._state_lock = threading.Lock()
+        self._rpm_windows: dict[str, deque[float]] = defaultdict(deque)
+        self._circuits: dict[str, _CircuitState] = defaultdict(_CircuitState)
+        self._inflight_lock = threading.Lock()
+        self._inflight: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
+        self._fallback_reasons: dict[str, str] = {}
+
+    def reset_runtime_guards(self) -> None:
+        """Reset in-memory rate-limit windows, circuit breakers, and fallback notes (for tests)."""
+        with self._state_lock:
+            self._rpm_windows.clear()
+            self._circuits.clear()
+            self._fallback_reasons.clear()
+        with self._inflight_lock:
+            self._inflight.clear()
+
+    def get_spec(self, provider: str) -> ProviderSpec:
+        return PROVIDER_REGISTRY.get(
+            provider,
+            ProviderSpec(
+                provider=provider,
+                capability="unknown",
+                cost_policy="unverified",
+                free_verified=False,
+                docs_url="",
+                default_per_job_limit=0,
+                description="Unregistered provider (disabled until free usage is verified).",
+            ),
+        )
 
     def get_monthly_limit(self, provider: str) -> int:
         settings = get_settings()
         mapping = {
             "tavily": settings.tavily_monthly_limit,
             "firecrawl": settings.firecrawl_monthly_limit,
+            "groq": settings.groq_monthly_limit,
         }
-        return mapping.get(provider, -1)  # free open providers default to unlimited (-1)
+        return mapping.get(provider, -1)
+
+    def get_daily_limit(self, provider: str) -> int:
+        settings = get_settings()
+        mapping = {
+            "tavily": settings.tavily_daily_limit,
+            "firecrawl": settings.firecrawl_daily_limit,
+            "groq": settings.groq_daily_limit,
+        }
+        return mapping.get(provider, -1)
+
+    def get_per_job_limit(self, provider: str) -> int:
+        settings = get_settings()
+        spec = self.get_spec(provider)
+        if spec.capability == "search":
+            return settings.max_search_calls_per_job
+        if spec.capability == "crawl":
+            return settings.max_pages_per_job
+        if spec.capability == "llm":
+            return settings.max_llm_calls_per_job
+        return spec.default_per_job_limit
+
+    def get_rpm_limit(self, provider: str) -> int:
+        settings = get_settings()
+        if provider == "groq":
+            return settings.groq_rpm_limit
+        if provider == "ollama":
+            return settings.ollama_rpm_limit
+        return settings.provider_default_rpm_limit
+
+    def is_provider_allowed(self, provider: str) -> tuple[bool, str | None]:
+        """Enforce FREE_ONLY_MODE, ALLOW_PAID_PROVIDERS=false, MAX_PAID_API_COST_USD=0, and verified free policy."""
+        settings = get_settings()
+        spec = self.get_spec(provider)
+        if not spec.free_verified or spec.cost_policy in ("unverified", "unknown"):
+            return False, f"Provider '{provider}' has unverified cost/free-tier status and is disabled by policy."
+        if spec.cost_policy == "paid" and (
+            settings.free_only_mode or not settings.allow_paid_providers or settings.max_paid_api_cost_usd <= 0
+        ):
+            return False, f"Paid provider '{provider}' blocked (FREE_ONLY_MODE=true, MAX_PAID_API_COST_USD=0)."
+        if self.get_monthly_limit(provider) == 0 or self.get_daily_limit(provider) == 0:
+            return False, "Monthly or daily limit is set to 0 (disabled)"
+        return True, None
 
     def has_credentials(self, provider: str) -> bool:
         """Return whether required credentials or endpoint configuration are present."""
         settings = get_settings()
+        if provider == "ollama":
+            return bool(settings.ollama_base_url.strip() and settings.ollama_model.strip())
+        if provider == "groq":
+            return bool(settings.groq_free_tier_enabled and settings.groq_api_key.strip())
         if provider == "tavily":
             return bool(settings.tavily_api_key.strip())
         if provider == "firecrawl":
             return bool(settings.firecrawl_api_key.strip())
         if provider == "searxng":
             return bool(settings.searxng_base_url.strip())
+        if provider == "duckduckgo":
+            return bool(settings.enable_duckduckgo_fallback)
+        if provider == "crawl4ai":
+            return bool(settings.enable_crawl4ai)
+        if provider == "playwright":
+            return bool(settings.enable_playwright)
+        if provider in ("wayback", "commoncrawl"):
+            return bool(settings.enable_historical_checks)
         if provider == "companies_house":
             return bool(settings.companies_house_api_key.strip())
+        if provider == "abr_au":
+            return bool(settings.abr_guid.strip())
+        if provider == "ca_orgbook":
+            return bool(settings.enable_ca_orgbook)
+        if provider == "gdelt":
+            return bool(settings.enable_gdelt_news)
+        if provider == "mca_india":
+            return bool(settings.data_gov_in_api_key.strip())
         if provider == "fca":
             return False
-        return True
+        return self.get_spec(provider).free_verified
 
     def is_provider_configured(self, provider: str) -> bool:
-        return self.has_credentials(provider) and self.get_monthly_limit(provider) != 0
+        allowed, _ = self.is_provider_allowed(provider)
+        return allowed and self.has_credentials(provider)
+
+    def record_fallback_reason(self, provider: str, reason: str) -> None:
+        with self._state_lock:
+            self._fallback_reasons[provider] = reason[:300]
+
+    def get_fallback_reason(self, provider: str) -> str | None:
+        with self._state_lock:
+            return self._fallback_reasons.get(provider)
+
+    def check_rate_limit(self, provider: str) -> tuple[bool, float]:
+        """Enforce in-process sliding-window RPM limit for a provider."""
+        rpm = self.get_rpm_limit(provider)
+        if rpm <= 0:
+            return True, 0.0
+        now = time.monotonic()
+        cutoff = now - 60.0
+        with self._state_lock:
+            dq = self._rpm_windows[provider]
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            if len(dq) >= rpm:
+                retry_in = max(0.1, 60.0 - (now - dq[0]))
+                return False, retry_in
+            dq.append(now)
+            return True, 0.0
+
+    def is_circuit_open(self, provider: str) -> tuple[bool, str | None]:
+        now = time.monotonic()
+        with self._state_lock:
+            st = self._circuits[provider]
+            until = max(st.open_until, st.retry_after_until)
+            if now < until:
+                rem = round(until - now, 1)
+                return True, f"{st.last_reason or 'Circuit open'} ({rem}s remaining)"
+            return False, None
+
+    def record_circuit_outcome(
+        self,
+        provider: str,
+        *,
+        success: bool,
+        reason: str = "",
+        retry_after_seconds: float | None = None,
+    ) -> None:
+        settings = get_settings()
+        now = time.monotonic()
+        with self._state_lock:
+            st = self._circuits[provider]
+            if success:
+                st.consecutive_failures = 0
+                st.open_until = 0.0
+                st.retry_after_until = 0.0
+                st.last_reason = ""
+                return
+            st.consecutive_failures += 1
+            if reason:
+                st.last_reason = reason[:240]
+            if retry_after_seconds is not None and retry_after_seconds > 0:
+                st.retry_after_until = max(st.retry_after_until, now + min(retry_after_seconds, 600.0))
+            if st.consecutive_failures >= settings.provider_circuit_breaker_failures:
+                st.open_until = max(st.open_until, now + settings.provider_circuit_breaker_cooldown_seconds)
+
+    def execute_with_policy(
+        self,
+        provider: str,
+        fn: Callable[[], T],
+        *,
+        max_retries: int | None = None,
+    ) -> T:
+        """
+        Execute a provider network call under rate limiting, circuit breaker, Retry-After respect,
+        and bounded exponential backoff.
+        """
+        settings = get_settings()
+        allowed, reason = self.is_provider_allowed(provider)
+        if not allowed:
+            raise PermissionError(reason or f"Provider {provider} blocked by free-only policy")
+
+        open_now, open_reason = self.is_circuit_open(provider)
+        if open_now:
+            self.record_fallback_reason(provider, open_reason or "Circuit breaker open")
+            raise RuntimeError(f"Provider '{provider}' circuit open: {open_reason}")
+
+        retries = settings.provider_max_retries if max_retries is None else max_retries
+        last_exc: Exception | None = None
+
+        for attempt in range(retries + 1):
+            rl_ok, rl_wait = self.check_rate_limit(provider)
+            if not rl_ok:
+                self.record_circuit_outcome(provider, success=False, reason="Local RPM rate limit reached", retry_after_seconds=rl_wait)
+                self.record_fallback_reason(provider, f"Local RPM limit reached ({rl_wait:.1f}s)")
+                raise RuntimeError(f"Provider '{provider}' RPM limit exceeded")
+
+            try:
+                res = fn()
+                self.record_circuit_outcome(provider, success=True)
+                return res
+            except httpx.HTTPStatusError as exc:
+                last_exc = exc
+                code = exc.response.status_code
+                ra = parse_retry_after(exc.response.headers.get("Retry-After")) if exc.response is not None else None
+                if code in (401, 403):
+                    self.record_circuit_outcome(provider, success=False, reason=f"Auth error HTTP {code}")
+                    self.record_fallback_reason(provider, f"HTTP {code} authentication/access error")
+                    raise
+                if code == 402:
+                    self.record_circuit_outcome(provider, success=False, reason="Quota/credit limit HTTP 402", retry_after_seconds=300.0)
+                    self.record_fallback_reason(provider, "HTTP 402 quota exhausted")
+                    raise
+                if code == 429 or code >= 500:
+                    if ra is not None and ra > 8.0:
+                        self.record_circuit_outcome(provider, success=False, reason=f"HTTP {code} Retry-After {ra:.0f}s", retry_after_seconds=ra)
+                        self.record_fallback_reason(provider, f"HTTP {code} (Retry-After {ra:.0f}s)")
+                        raise
+                    self.record_circuit_outcome(provider, success=False, reason=f"HTTP {code}", retry_after_seconds=ra)
+                    if attempt >= retries:
+                        self.record_fallback_reason(provider, f"HTTP {code} after {attempt + 1} attempts")
+                        raise
+                    delay = ra if ra is not None else min(4.0, 0.4 * (2**attempt) + random.uniform(0.0, 0.25))
+                    time.sleep(delay)
+                    continue
+                raise
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
+                self.record_circuit_outcome(provider, success=False, reason=type(exc).__name__)
+                if attempt >= retries:
+                    self.record_fallback_reason(provider, f"{type(exc).__name__} after {attempt + 1} attempts")
+                    raise
+                time.sleep(min(3.0, 0.35 * (2**attempt) + random.uniform(0.0, 0.2)))
+
+        assert last_exc is not None
+        raise last_exc
+
+    def run_singleflight(
+        self,
+        db: Session,
+        *,
+        provider: str,
+        key_material: str,
+        fetch_fn: Callable[[], dict[str, Any]],
+    ) -> tuple[dict[str, Any], bool]:
+        """
+        Coalesce concurrent identical requests across parallel agents and reuse Neon cache.
+        Returns (payload, was_cached_or_coalesced).
+        """
+        cached = self.get_cached(db, provider, key_material)
+        if cached is not None:
+            return cached, True
+
+        skey = make_cache_key(provider, key_material)
+        leader = False
+        with self._inflight_lock:
+            entry = self._inflight.get(skey)
+            if entry is None:
+                evt = threading.Event()
+                box: dict[str, Any] = {}
+                self._inflight[skey] = (evt, box)
+                leader = True
+            else:
+                evt, box = entry
+
+        if not leader:
+            evt.wait(timeout=float(get_settings().provider_timeout_seconds + 5))
+            if "error" in box:
+                raise box["error"]
+            if "data" in box:
+                return box["data"], True
+            return fetch_fn(), False
+
+        try:
+            data = fetch_fn()
+            box["data"] = data
+            return data, False
+        except Exception as exc:
+            box["error"] = exc
+            raise
+        finally:
+            evt.set()
+            with self._inflight_lock:
+                self._inflight.pop(skey, None)
 
     def monthly_used(self, db: Session, provider: str, month_key: str | None = None) -> int:
         mk = month_key or current_month_key()
@@ -86,6 +593,67 @@ class ProviderManager:
         )
         return int(used or 0) + int(reserved or 0)
 
+    def daily_used(self, db: Session, provider: str) -> int:
+        day_start = current_day_start()
+        used = db.scalar(
+            select(func.coalesce(func.sum(ProviderUsageLog.units), 0)).where(
+                ProviderUsageLog.provider == provider,
+                ProviderUsageLog.created_at >= day_start,
+                ProviderUsageLog.cached.is_(False),
+                ProviderUsageLog.success.is_(True),
+            )
+        )
+        reserved = db.scalar(
+            select(func.coalesce(func.sum(QuotaReservation.reserved_units), 0)).where(
+                QuotaReservation.provider == provider,
+                QuotaReservation.created_at >= day_start,
+                QuotaReservation.status == "RESERVED",
+            )
+        )
+        return int(used or 0) + int(reserved or 0)
+
+    def job_used(self, db: Session, provider: str, job_id: uuid.UUID | None) -> int:
+        if job_id is None:
+            return 0
+        used = db.scalar(
+            select(func.coalesce(func.sum(ProviderUsageLog.units), 0)).where(
+                ProviderUsageLog.provider == provider,
+                ProviderUsageLog.job_id == job_id,
+                ProviderUsageLog.cached.is_(False),
+                ProviderUsageLog.success.is_(True),
+            )
+        )
+        reserved = db.scalar(
+            select(func.coalesce(func.sum(QuotaReservation.reserved_units), 0)).where(
+                QuotaReservation.provider == provider,
+                QuotaReservation.job_id == job_id,
+                QuotaReservation.status == "RESERVED",
+            )
+        )
+        return int(used or 0) + int(reserved or 0)
+
+    def total_job_live_calls(self, db: Session, job_id: uuid.UUID | None) -> int:
+        if job_id is None:
+            return 0
+        used = db.scalar(
+            select(func.count(ProviderUsageLog.id)).where(
+                ProviderUsageLog.job_id == job_id,
+                ProviderUsageLog.cached.is_(False),
+            )
+        )
+        return int(used or 0)
+
+    def monthly_cache_hits(self, db: Session, provider: str, month_key: str | None = None) -> int:
+        mk = month_key or current_month_key()
+        hits = db.scalar(
+            select(func.count(ProviderUsageLog.id)).where(
+                ProviderUsageLog.provider == provider,
+                ProviderUsageLog.month_key == mk,
+                ProviderUsageLog.cached.is_(True),
+            )
+        )
+        return int(hits or 0)
+
     def reserve_quota(
         self,
         db: Session,
@@ -94,20 +662,46 @@ class ProviderManager:
         units: int = 1,
     ) -> QuotaReservation | None:
         """
-        Reserve monthly quota units.
-        limit == 0 -> DISABLED (returns None, never allows request).
-        limit == -1 -> UNLIMITED (returns reservation without cap).
-        limit > 0 -> enforces monthly cap.
+        Atomically enforce free-only policy + per-job, daily, and monthly budgets in Neon
+        before an external request is made.
         """
-        limit = self.get_monthly_limit(provider)
-        if limit == 0:
+        allowed, reason = self.is_provider_allowed(provider)
+        if not allowed:
+            if reason:
+                self.record_fallback_reason(provider, reason)
             return None
+
+        open_now, open_reason = self.is_circuit_open(provider)
+        if open_now:
+            self.record_fallback_reason(provider, open_reason or "Circuit breaker open")
+            return None
+
+        settings = get_settings()
+        m_limit = self.get_monthly_limit(provider)
+        d_limit = self.get_daily_limit(provider)
+        j_limit = self.get_per_job_limit(provider)
         mk = current_month_key()
-        if limit > 0:
-            if db.get_bind().dialect.name == "postgresql":
-                db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"ve-quota:{provider}:{mk}"})
-            current = self.monthly_used(db, provider, mk)
-            if current + units > limit:
+
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"ve-quota:{provider}:{mk}"})
+
+        if job_id is not None and settings.max_provider_calls_per_job > 0:
+            if self.total_job_live_calls(db, job_id) + units > settings.max_provider_calls_per_job:
+                self.record_fallback_reason(provider, f"Per-job global provider budget ({settings.max_provider_calls_per_job}) reached")
+                return None
+
+        if job_id is not None and j_limit > 0:
+            if self.job_used(db, provider, job_id) + units > j_limit:
+                self.record_fallback_reason(provider, f"Per-job quota ({j_limit}) reached")
+                return None
+
+        if d_limit > 0 and self.daily_used(db, provider) + units > d_limit:
+            self.record_fallback_reason(provider, f"Daily quota ({d_limit}) reached")
+            return None
+
+        if m_limit > 0:
+            if self.monthly_used(db, provider, mk) + units > m_limit:
+                self.record_fallback_reason(provider, f"Monthly quota ({m_limit}) reached")
                 return None
             health = db.scalar(select(ProviderHealth).where(ProviderHealth.provider == provider))
             if health and health.status == "QUOTA_EXCEEDED":
@@ -115,6 +709,7 @@ class ProviderManager:
                 if checked_at.tzinfo is None:
                     checked_at = checked_at.replace(tzinfo=timezone.utc)
                 if datetime.now(timezone.utc) - checked_at < timedelta(minutes=5):
+                    self.record_fallback_reason(provider, "Provider health reported QUOTA_EXCEEDED")
                     return None
 
         res = QuotaReservation(
@@ -141,38 +736,50 @@ class ProviderManager:
         latency_ms: int | None = None,
         cached: bool = False,
         error: str | None = None,
+        affect_health: bool = True,
+        units_used: int | None = None,
+        retry_after_seconds: float | None = None,
     ) -> None:
         mk = reservation.month_key if reservation is not None else current_month_key()
+        actual_units = 0
         if reservation is not None:
             if success and not cached:
+                actual_units = max(1, units_used if units_used is not None else reservation.reserved_units)
                 reservation.status = "CONSUMED"
-                reservation.consumed_units = reservation.reserved_units
+                reservation.consumed_units = actual_units
             else:
                 reservation.status = "RELEASED"
                 reservation.consumed_units = 0
+        elif success and not cached:
+            actual_units = max(1, units_used if units_used is not None else 1)
 
         log = ProviderUsageLog(
             provider=provider,
             operation=operation,
             job_id=job_id,
             month_key=mk,
-            units=(reservation.reserved_units if reservation is not None else 1) if success and not cached else 0,
+            units=actual_units if (success and not cached) else 0,
             success=success,
             latency_ms=latency_ms,
             cached=cached,
             error=error,
         )
         db.add(log)
-        if cached:
+        if cached or not affect_health:
             db.flush()
             return
+
         if success:
             runtime_status = "ENABLED"
             runtime_detail = "OK"
+            self.record_circuit_outcome(provider, success=True)
         else:
             err_text = error or "Request failed"
             runtime_status = "QUOTA_EXCEEDED" if any(c in err_text for c in ("402", "429")) else "ERROR"
             runtime_detail = err_text
+            self.record_circuit_outcome(provider, success=False, reason=err_text, retry_after_seconds=retry_after_seconds)
+            self.record_fallback_reason(provider, err_text)
+
         self.record_health(
             db,
             provider=provider,
@@ -253,31 +860,54 @@ class ProviderManager:
         db.flush()
 
     def get_all_providers_status(self, db: Session, *, force_probe: bool = False) -> list[dict[str, Any]]:
-        """Evaluate configuration, quota, and live connectivity status for all registered providers."""
+        """Evaluate configuration, free-only policy, daily/monthly budgets, cache hits, and live health."""
         settings = get_settings()
         results: list[dict[str, Any]] = []
         now = datetime.now(timezone.utc)
         for prov in self.REGISTERED_PROVIDERS:
-            limit = self.get_monthly_limit(prov)
+            spec = self.get_spec(prov)
+            m_limit = self.get_monthly_limit(prov)
+            d_limit = self.get_daily_limit(prov)
+            j_limit = self.get_per_job_limit(prov)
+            allowed, policy_reason = self.is_provider_allowed(prov)
             has_creds = self.has_credentials(prov)
-            configured = has_creds and limit != 0
-            used = self.monthly_used(db, prov)
+            configured = allowed and has_creds
+            m_used = self.monthly_used(db, prov)
+            d_used = self.daily_used(db, prov)
+            cache_hits = self.monthly_cache_hits(db, prov)
+            disabled_reason: str | None = None
 
-            if limit == 0:
+            if not spec.free_verified or spec.cost_policy in ("unverified", "unknown"):
+                status = "DISABLED"
+                detail = policy_reason or "Free usage unverified; disabled by policy"
+                disabled_reason = detail
+                self.record_health(db, provider=prov, status=status, detail=detail, latency_ms=0)
+            elif m_limit == 0 or d_limit == 0:
                 status = "DISABLED"
                 detail = (
                     "API key configured, but monthly limit is set to 0 (disabled)"
                     if has_creds
                     else "Monthly limit set to 0 (disabled to prevent paid usage)"
                 )
+                disabled_reason = detail
                 self.record_health(db, provider=prov, status=status, detail=detail, latency_ms=0)
             elif not has_creds:
                 status = "DISABLED"
-                detail = "No FCA lookup is implemented" if prov == "fca" else "Credentials or base URL missing"
+                if prov == "groq":
+                    detail = "Groq free-tier disabled or GROQ_API_KEY missing"
+                elif prov in ("crawl4ai", "playwright", "wayback", "commoncrawl", "duckduckgo"):
+                    detail = f"Optional provider '{prov}' disabled by configuration flag"
+                else:
+                    detail = "Credentials or base URL missing"
+                disabled_reason = detail
                 self.record_health(db, provider=prov, status=status, detail=detail, latency_ms=0)
-            elif limit > 0 and used >= limit:
+            elif (m_limit > 0 and m_used >= m_limit) or (d_limit > 0 and d_used >= d_limit):
                 status = "QUOTA_EXCEEDED"
-                detail = f"Local monthly quota exhausted ({used}/{limit})"
+                detail = (
+                    f"Daily quota exhausted ({d_used}/{d_limit})"
+                    if (d_limit > 0 and d_used >= d_limit)
+                    else f"Local monthly quota exhausted ({m_used}/{m_limit})"
+                )
                 self.record_health(db, provider=prov, status=status, detail=detail, latency_ms=0)
             else:
                 existing = db.scalar(select(ProviderHealth).where(ProviderHealth.provider == prov))
@@ -302,16 +932,32 @@ class ProviderManager:
                     status = "UNVERIFIED"
                     detail = "No recent successful connectivity check"
 
+            circuit_open, circuit_reason = self.is_circuit_open(prov)
             row = db.scalar(select(ProviderHealth).where(ProviderHealth.provider == prov))
+            m_remaining = max(0, m_limit - m_used) if m_limit > 0 else None
+            d_remaining = max(0, d_limit - d_used) if d_limit > 0 else None
             results.append(
                 {
                     "provider": prov,
+                    "capability": spec.capability,
+                    "cost_policy": spec.cost_policy,
+                    "free_verified": spec.free_verified,
+                    "docs_url": spec.docs_url,
                     "configured": configured,
-                    "monthly_limit": limit,
+                    "monthly_limit": m_limit,
                     "monthly_limit_meaning": (
-                        "disabled" if limit == 0 else ("unlimited" if limit == -1 else f"{limit}/month")
+                        "disabled" if m_limit == 0 else ("unlimited" if m_limit == -1 else f"{m_limit}/month")
                     ),
-                    "monthly_used": used,
+                    "monthly_used": m_used,
+                    "monthly_remaining": m_remaining,
+                    "daily_limit": d_limit,
+                    "daily_used": d_used,
+                    "daily_remaining": d_remaining,
+                    "per_job_limit": j_limit,
+                    "cache_hits": cache_hits,
+                    "circuit_state": "OPEN" if circuit_open else "CLOSED",
+                    "disabled_reason": disabled_reason,
+                    "fallback_reason": circuit_reason or self.get_fallback_reason(prov),
                     "status": status,
                     "detail": detail,
                     "latency_ms": row.latency_ms if row else None,
@@ -325,10 +971,28 @@ class ProviderManager:
         return self.get_all_providers_status(db, force_probe=True)
 
     def _live_probe(self, provider: str, settings: Any) -> tuple[str, str]:
-        import httpx
-
         try:
-            with httpx.Client(timeout=5.0) as client:
+            with httpx.Client(timeout=5.0, trust_env=False) as client:
+                if provider == "ollama" and settings.ollama_base_url.strip():
+                    r = client.get(settings.ollama_base_url.strip().rstrip("/") + "/api/tags")
+                    if not r.is_success:
+                        return "ERROR", f"Ollama HTTP {r.status_code}"
+                    models = {m.get("name") for m in (r.json().get("models") or []) if isinstance(m, dict)}
+                    if settings.ollama_model in models or any(
+                        m and m.split(":")[0] == settings.ollama_model.split(":")[0] for m in models
+                    ):
+                        return "ENABLED", f"Local Ollama ready ({settings.ollama_model})"
+                    return "ERROR", f"Ollama running, model '{settings.ollama_model}' not pulled"
+                if provider == "groq":
+                    r = client.get(
+                        "https://api.groq.com/openai/v1/models",
+                        headers={"Authorization": f"Bearer {settings.groq_api_key.strip()}"},
+                    )
+                    if r.status_code in (401, 403):
+                        return "ERROR", f"Authentication failed (HTTP {r.status_code})"
+                    if r.status_code == 429:
+                        return "QUOTA_EXCEEDED", "Groq rate/quota limit exceeded (HTTP 429)"
+                    return ("ENABLED" if r.is_success else "ERROR", f"HTTP {r.status_code}")
                 if provider == "tavily":
                     r = client.get(
                         "https://api.tavily.com/usage",

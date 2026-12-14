@@ -1,18 +1,65 @@
 import React from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { RotateCcw, Square } from "lucide-react";
-import { api, TERMINAL_JOB_STATUSES } from "../lib/api";
+import { AlertTriangle, CheckCircle2, Clock, RotateCcw, Square, XCircle } from "lucide-react";
+import { api, ResearchJobDetail, TERMINAL_JOB_STATUSES } from "../lib/api";
 import { PageLoader } from "../components/PageLoader";
 import { CompanyReport } from "../components/CompanyReport";
 
+const PIPELINE_STAGES = [
+  { key: "QUEUED", label: "Job Queued" },
+  { key: "DISPATCHED", label: "Dispatched to Queue" },
+  { key: "ENTITY_RESOLVER", label: "Entity Resolution" },
+  { key: "RESEARCH_PLANNER", label: "Research Planning" },
+  { key: "A1_WEBSITE", label: "Website & Domain" },
+  { key: "A3_REPUTATION", label: "Online Presence & Reputation" },
+  { key: "A2_LEGAL", label: "Company Registry" },
+  { key: "CURATOR", label: "Source Curation" },
+  { key: "A4_BUSINESS", label: "Business Activity" },
+  { key: "A7_FINANCIAL", label: "Financial Intelligence" },
+  { key: "A8_REGULATORY", label: "News & Regulatory" },
+  { key: "CROSS_VERIFIER", label: "Cross-Verification" },
+  { key: "A5_RISK", label: "Risk Analysis" },
+  { key: "A6_OPPORTUNITY", label: "Business Potential" },
+  { key: "SCORING", label: "Scoring & Report" },
+] as const;
+
+function formatDuration(seconds?: number): string {
+  if (seconds === undefined || seconds === null || Number.isNaN(seconds)) return "-";
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const mins = Math.floor(seconds / 60);
+  const rem = Math.round(seconds % 60);
+  return `${mins}m ${rem}s`;
+}
+
+function getStageState(
+  stageKey: string,
+  job: ResearchJobDetail
+): "completed" | "failed" | "running" | "pending" {
+  const run = [...job.agent_runs].reverse().find((r) => r.agent === stageKey);
+  if (run) {
+    if (run.status === "COMPLETED") return "completed";
+    if (run.status === "FAILED") return "failed";
+    return "running";
+  }
+  if (stageKey === "QUEUED") return "completed";
+  if (stageKey === "DISPATCHED") {
+    if (job.status === "QUEUED") return "pending";
+    return "completed";
+  }
+  if (job.status === "RUNNING" && job.current_stage.startsWith(stageKey)) return "running";
+  if (job.status === "COMPLETED") return "completed";
+  return "pending";
+}
+
 export const ResearchProgressPage: React.FC = () => {
   const { jobId: routeJobId } = useParams();
+  const navigate = useNavigate();
   const qc = useQueryClient();
   const { data: stats, isLoading: isLoadingStats, error: statsError } = useQuery({
     queryKey: ["dashboard-stats"],
     queryFn: api.getDashboardStats,
-    enabled: !routeJobId,
+    retry: false,
   });
 
   const activeJobId = routeJobId || stats?.recent_research?.[0]?.job_id || "";
@@ -29,14 +76,31 @@ export const ResearchProgressPage: React.FC = () => {
     },
   });
 
+  const isWaitingInQueue = Boolean(job && (job.status === "QUEUED" || job.status === "DISPATCHED" || job.status === "RETRYING"));
+  const health = useQuery({
+    queryKey: ["health-ready"],
+    queryFn: api.getHealthReady,
+    enabled: isWaitingInQueue,
+    retry: false,
+    refetchInterval: isWaitingInQueue ? 8000 : false,
+  });
+
   const retryMutation = useMutation({
     mutationFn: () => api.retryResearchJob(activeJobId),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["research-job", activeJobId] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["research-job", activeJobId] });
+      void qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
+      void qc.invalidateQueries({ queryKey: ["leads"] });
+    },
   });
 
   const cancelMutation = useMutation({
     mutationFn: () => api.cancelResearchJob(activeJobId),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["research-job", activeJobId] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["research-job", activeJobId] });
+      void qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
+      void qc.invalidateQueries({ queryKey: ["leads"] });
+    },
   });
 
   if (!activeJobId) {
@@ -55,21 +119,44 @@ export const ResearchProgressPage: React.FC = () => {
 
   const isTerminal = TERMINAL_JOB_STATUSES.has(job.status);
   const actionError = retryMutation.error || cancelMutation.error;
+  const recentJobs = stats?.recent_research || [];
+  const queueDegraded = Boolean(health.data && !health.data.research_ready);
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Research Progress: {job.company_name}</h1>
-          {job.retry_count > 0 && <p className="text-xs text-slate-500">Retries: {job.retry_count}</p>}
+        <div className="min-w-0">
+          <h1 className="break-words text-2xl font-bold text-slate-900">Research Progress: {job.company_name}</h1>
+          <p className="text-xs text-slate-500">
+            Depth: {job.depth} · Retries: {job.retry_count} · Elapsed: {formatDuration(job.elapsed_seconds)}
+            {job.updated_at ? ` · Last update: ${new Date(job.updated_at).toLocaleString()}` : ""}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {recentJobs.length > 1 && (
+            <select
+              aria-label="Select research job"
+              value={activeJobId}
+              onChange={(e) => navigate(`/progress/${e.target.value}`)}
+              className="max-w-xs rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+            >
+              {recentJobs.map((rj) => (
+                <option key={rj.job_id} value={rj.job_id}>
+                  {rj.company_name} ({rj.status} {rj.progress_pct}%)
+                </option>
+              ))}
+            </select>
+          )}
           {!isTerminal && (
             <button
               type="button"
-              onClick={() => cancelMutation.mutate()}
+              onClick={() => {
+                if (window.confirm(`Cancel research job for ${job.company_name}?`)) {
+                  cancelMutation.mutate();
+                }
+              }}
               disabled={cancelMutation.isPending}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
             >
               <Square className="h-3.5 w-3.5" /> Cancel
             </button>
@@ -79,7 +166,7 @@ export const ResearchProgressPage: React.FC = () => {
               type="button"
               onClick={() => retryMutation.mutate()}
               disabled={retryMutation.isPending}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
               <RotateCcw className="h-3.5 w-3.5" /> Retry Job
             </button>
@@ -95,8 +182,25 @@ export const ResearchProgressPage: React.FC = () => {
 
       {actionError && <div role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{actionError.message}</div>}
 
+      {isWaitingInQueue && (queueDegraded || job.queue_state === "WAITING_FOR_WORKER" || job.outbox?.last_error) && (
+        <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+          <div className="space-y-1">
+            <div className="font-semibold">
+              Research is queued safely. Background processing is temporarily unavailable. The system will retry automatically when the queue service recovers.
+            </div>
+            {job.outbox && (
+              <div>Outbox delivery status: <b>{job.outbox.delivery_status}</b> (attempts: {job.outbox.attempts}){job.outbox.last_error ? ` — ${job.outbox.last_error}` : ""}</div>
+            )}
+            {health.data && (
+              <div>Broker: <b>{health.data.broker.detail}</b> · Worker: <b>{health.data.worker.detail}</b></div>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
-        <div className="flex items-center justify-between text-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
           <span className="font-semibold text-slate-800">
             Status: {job.status} ({job.current_stage})
           </span>
@@ -105,20 +209,58 @@ export const ResearchProgressPage: React.FC = () => {
         <div className="h-3 w-full overflow-hidden rounded-full bg-slate-100">
           <div className="h-full rounded-full bg-indigo-600 transition-all" style={{ width: `${job.progress_pct}%` }} />
         </div>
+        <div className="flex flex-wrap gap-4 text-[11px] text-slate-500">
+          <span>Created: {new Date(job.created_at).toLocaleString()}</span>
+          {job.dispatched_at && <span>Dispatched: {new Date(job.dispatched_at).toLocaleString()}</span>}
+          {job.started_at && <span>Started: {new Date(job.started_at).toLocaleString()}</span>}
+          {job.completed_at && <span>Completed: {new Date(job.completed_at).toLocaleString()}</span>}
+        </div>
         {job.error_message && (
           <div className="rounded-lg bg-rose-50 p-3 text-xs text-rose-700">{job.error_message}</div>
         )}
       </div>
 
+      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+        <h2 className="mb-3 text-sm font-semibold text-slate-900">Workflow stage tracker</h2>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          {PIPELINE_STAGES.map((stage) => {
+            const st = getStageState(stage.key, job);
+            return (
+              <div
+                key={stage.key}
+                className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
+                  st === "completed"
+                    ? "border-emerald-200 bg-emerald-50/60 text-emerald-900"
+                    : st === "failed"
+                    ? "border-rose-200 bg-rose-50 text-rose-800"
+                    : st === "running"
+                    ? "border-indigo-200 bg-indigo-50 text-indigo-900"
+                    : "border-slate-200 bg-slate-50 text-slate-500"
+                }`}
+              >
+                {st === "completed" ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                ) : st === "failed" ? (
+                  <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                ) : (
+                  <Clock className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span className="font-medium">{stage.label}</span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
       {job.report && <CompanyReport report={job.report} />}
 
-      <details className="rounded-xl border border-slate-200 bg-white p-4" open={!isTerminal}>
-        <summary className="cursor-pointer text-sm font-semibold text-slate-900">Research stages</summary>
+      <details className="rounded-xl border border-slate-200 bg-white p-4" open={!isTerminal || job.agent_runs.some((r) => r.status === "FAILED")}>
+        <summary className="cursor-pointer text-sm font-semibold text-slate-900">Research stages ({job.agent_runs.length})</summary>
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
         {job.agent_runs.map((run) => (
           <div key={run.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-slate-900">{run.agent.replace(/^A\d_/, "").replaceAll("_", " ").toLowerCase()}</span>
+              <span className="text-sm font-semibold capitalize text-slate-900">{run.agent.replace(/^A\d_/, "").replaceAll("_", " ").toLowerCase()}</span>
               <span
                 className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
                   run.status === "COMPLETED"
@@ -131,8 +273,10 @@ export const ResearchProgressPage: React.FC = () => {
                 {run.status}
               </span>
             </div>
-            <div className="mt-2 text-xs text-slate-500">
-              Attempt {run.attempt}
+            <div className="mt-2 flex flex-wrap gap-2 text-xs text-slate-500">
+              <span>Attempt {run.attempt}</span>
+              {run.latency_ms !== null && <span>· {(run.latency_ms / 1000).toFixed(2)}s</span>}
+              {run.provider && <span>· {run.provider}{run.model ? ` (${run.model})` : ""}</span>}
             </div>
             {run.error && <div className="mt-2 rounded bg-rose-50 p-2 text-xs text-rose-700">{run.error}</div>}
           </div>

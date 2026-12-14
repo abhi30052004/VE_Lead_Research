@@ -10,7 +10,19 @@ export const ReportsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [downloadError, setDownloadError] = useState("");
   const stats = useQuery({ queryKey: ["dashboard-stats"], queryFn: api.getDashboardStats });
-  const reportJobs = (stats.data?.recent_research || []).filter(({ status }) => status === "COMPLETED" || status === "PARTIAL");
+  const companies = useQuery({ queryKey: ["companies"], queryFn: api.listCompanies, retry: false });
+  const mergedJobsMap = new Map<string, { job_id: string; company_name: string; status: string }>();
+  for (const job of stats.data?.recent_research || []) {
+    if (job.status === "COMPLETED" || job.status === "PARTIAL") {
+      mergedJobsMap.set(job.job_id, { job_id: job.job_id, company_name: job.company_name, status: job.status });
+    }
+  }
+  for (const comp of companies.data || []) {
+    if (comp.latest_job_id && (comp.latest_job_status === "COMPLETED" || comp.latest_job_status === "PARTIAL") && !mergedJobsMap.has(comp.latest_job_id)) {
+      mergedJobsMap.set(comp.latest_job_id, { job_id: comp.latest_job_id, company_name: comp.name, status: comp.latest_job_status });
+    }
+  }
+  const reportJobs = Array.from(mergedJobsMap.values());
   const jobId = searchParams.get("job_id") || reportJobs[0]?.job_id || "";
   const preview = useQuery({
     queryKey: ["json-report", jobId],

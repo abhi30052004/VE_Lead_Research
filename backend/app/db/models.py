@@ -36,6 +36,10 @@ class AccessToken(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
+    __table_args__ = (
+        Index("ix_access_tokens_expires_revoked", "expires_at", "revoked_at"),
+    )
+
     user: Mapped[User] = relationship(back_populates="tokens")
 
 
@@ -51,11 +55,12 @@ class Company(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
-    leads: Mapped[list[Lead]] = relationship(back_populates="company")
-    research_jobs: Mapped[list[ResearchJob]] = relationship(back_populates="company", order_by="desc(ResearchJob.created_at)")
+    leads: Mapped[list[Lead]] = relationship(back_populates="company", passive_deletes=True)
+    research_jobs: Mapped[list[ResearchJob]] = relationship(back_populates="company", order_by="desc(ResearchJob.created_at)", passive_deletes=True)
 
     __table_args__ = (
         Index("ix_companies_norm_country", "normalized_name", "country"),
+        Index("ix_companies_updated_at", "updated_at"),
     )
 
 
@@ -78,7 +83,12 @@ class Lead(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     company: Mapped[Company] = relationship(back_populates="leads")
-    research_jobs: Mapped[list[ResearchJob]] = relationship(back_populates="lead")
+    research_jobs: Mapped[list[ResearchJob]] = relationship(back_populates="lead", passive_deletes=True)
+
+    __table_args__ = (
+        Index("ix_leads_created_at", "created_at"),
+        Index("ix_leads_company_created", "company_id", "created_at"),
+    )
 
 
 class ResearchJob(Base):
@@ -110,6 +120,11 @@ class ResearchJob(Base):
     risk_flags: Mapped[list[RiskFlag]] = relationship(back_populates="job", cascade="all, delete-orphan")
     scorecard: Mapped[Scorecard | None] = relationship(back_populates="job", uselist=False, cascade="all, delete-orphan")
     triage_decision: Mapped[TriageDecision | None] = relationship(back_populates="job", uselist=False, cascade="all, delete-orphan")
+
+    __table_args__ = (
+        Index("ix_research_jobs_company_created", "company_id", "created_at"),
+        Index("ix_research_jobs_status_updated", "status", "updated_at"),
+    )
 
 
 class AgentRun(Base):
@@ -154,6 +169,11 @@ class Evidence(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     job: Mapped[ResearchJob] = relationship(back_populates="evidence_items")
+
+    __table_args__ = (
+        Index("ix_evidence_job_retrieved", "job_id", "retrieved_at"),
+        Index("ix_evidence_created_at", "created_at"),
+    )
 
 
 class RegistryRecord(Base):
@@ -317,6 +337,10 @@ class TriageDecision(Base):
 
     job: Mapped[ResearchJob] = relationship(back_populates="triage_decision")
 
+    __table_args__ = (
+        Index("ix_triage_decisions_updated_at", "updated_at"),
+    )
+
 
 class ReviewAction(Base):
     __tablename__ = "review_actions"
@@ -359,6 +383,10 @@ class OutboxEvent(Base):
     dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
+    __table_args__ = (
+        Index("ix_outbox_events_status_created", "delivery_status", "created_at"),
+    )
+
 
 class ProviderUsageLog(Base):
     __tablename__ = "provider_usage_logs"
@@ -374,6 +402,10 @@ class ProviderUsageLog(Base):
     cached: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("ix_provider_usage_provider_month_cached_success", "provider", "month_key", "cached", "success"),
+    )
 
 
 class QuotaReservation(Base):
@@ -435,3 +467,47 @@ class WebhookReplay(Base):
     nonce_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class EntityCandidateRecord(Base):
+    __tablename__ = "entity_candidates"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    company_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    job_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("research_jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+    candidate_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    normalized_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    domain: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    registered_domain: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    country: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    registration_number: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    relationship_type: Mapped[str] = mapped_column(String(32), nullable=False, default="CANDIDATE")
+    source: Mapped[str] = mapped_column(String(64), nullable=False)
+    fuzzy_similarity: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    evidence_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    is_selected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    resolution_status: Mapped[str] = mapped_column(String(24), nullable=False, default="UNRESOLVED")
+    details: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("ix_entity_candidates_job_score", "job_id", "evidence_score"),
+    )
+
+
+class ResearchPlanRecord(Base):
+    __tablename__ = "research_plans"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    company_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    job_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("research_jobs.id", ondelete="CASCADE"), unique=True, nullable=False)
+    depth: Mapped[str] = mapped_column(String(32), nullable=False, default="standard")
+    resolution_status: Mapped[str] = mapped_column(String(24), nullable=False, default="UNRESOLVED")
+    jurisdiction: Mapped[str] = mapped_column(String(64), nullable=False, default="WORLDWIDE")
+    registry_coverage: Mapped[str] = mapped_column(String(24), nullable=False, default="NOT_COVERED")
+    selected_registries: Mapped[list[Any]] = mapped_column(JSONType, nullable=False, default=list)
+    tasks: Mapped[list[Any]] = mapped_column(JSONType, nullable=False, default=list)
+    budget_allocation: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False, default=dict)
+    query_history: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)

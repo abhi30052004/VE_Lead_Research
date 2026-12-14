@@ -568,3 +568,249 @@ def test_health_ready_reports_redis_broker_result_backend_and_worker(client, mon
     finally:
         monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "true")
         get_settings.cache_clear()
+
+
+def test_leads_sql_triage_filter_and_research_progress_metadata(client, auth_tokens, monkeypatch):
+    _mock_fast_providers(monkeypatch)
+    headers = {"Authorization": f"Bearer {auth_tokens['analyst']}"}
+
+    r = client.post(
+        "/api/v1/leads",
+        headers=headers,
+        json={
+            "company_name": "FilterTest Corp",
+            "website": "https://filtertest.co",
+            "business_email": "ops@filtertest.co",
+            "country": "US",
+        },
+    )
+    assert r.status_code == 202
+    job_id = r.json()["data"]["latest_job_id"]
+
+    # Research job status exposes persisted lifecycle, outbox, and elapsed metadata
+    jr = client.get(f"/api/v1/research/{job_id}", headers=headers)
+    assert jr.status_code == 200
+    jdata = jr.json()["data"]
+    assert jdata["updated_at"]
+    assert jdata["elapsed_seconds"] is not None
+    assert jdata["outbox"]["delivery_status"] in ("DISPATCHED", "DELIVERED", "PENDING")
+
+    # Triage filter works in SQL query (_mock_fast_providers returns legal_name="ApiTest Co", triggering MEDIUM conflict)
+    filtered = client.get("/api/v1/leads", headers=headers, params={"triage_tier": "MEDIUM", "q": "FilterTest Corp"})
+    assert filtered.status_code == 200
+    assert len(filtered.json()["data"]) == 1
+    assert filtered.json()["data"][0]["company_name"] == "FilterTest Corp"
+
+    empty_filtered = client.get("/api/v1/leads", headers=headers, params={"triage_tier": "LOW", "q": "FilterTest Corp"})
+    assert empty_filtered.status_code == 200
+    assert empty_filtered.json()["data"] == []
+
+
+def test_health_queue_and_admin_diagnostics(client, auth_tokens, monkeypatch):
+    from app.api.v1 import health as health_mod
+
+    try:
+        monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "false")
+        get_settings.cache_clear()
+        monkeypatch.setattr(health_mod, "check_redis_endpoint", lambda url, timeout=0.6: (False, "TimeoutError"))
+
+        r_q_down = client.get("/api/v1/health/queue")
+        assert r_q_down.status_code == 503
+        assert r_q_down.json()["data"]["queue_healthy"] is False
+        assert r_q_down.json()["data"]["status"] == "degraded"
+
+        r_ready_down = client.get("/api/v1/health/ready")
+        assert r_ready_down.status_code == 200
+        assert r_ready_down.json()["data"]["status"] == "degraded"
+        assert r_ready_down.json()["data"]["queue_healthy"] is False
+
+        # Non-admin cannot access /health/admin or /research/outbox/recover
+        assert client.get("/api/v1/health/admin", headers={"Authorization": f"Bearer {auth_tokens['analyst']}"}).status_code == 403
+        assert client.post("/api/v1/research/outbox/recover", headers={"Authorization": f"Bearer {auth_tokens['analyst']}"}).status_code == 403
+
+        r_adm = client.get("/api/v1/health/admin", headers={"Authorization": f"Bearer {auth_tokens['admin']}"})
+        assert r_adm.status_code == 200
+        assert "endpoints" in r_adm.json()["data"]
+
+        r_rec = client.post("/api/v1/research/outbox/recover", headers={"Authorization": f"Bearer {auth_tokens['admin']}"})
+        assert r_rec.status_code == 200
+        assert r_rec.json()["data"]["recovered_count"] == 0
+    finally:
+        monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "true")
+        get_settings.cache_clear()
+
+
+def test_delete_lead_cascades_and_preserves_shared_company(client, auth_tokens, db_session, monkeypatch):
+    import uuid as uuid_mod
+    from app.db.models import AuditLog
+
+    _mock_fast_providers(monkeypatch)
+    analyst_headers = {"Authorization": f"Bearer {auth_tokens['analyst']}"}
+    viewer_headers = {"Authorization": f"Bearer {auth_tokens['viewer']}"}
+
+    # 1. Standalone lead -> deleting removes lead, job, and orphaned company
+    r_solo = client.post(
+        "/api/v1/leads",
+        headers=analyst_headers,
+        json={
+            "company_name": "DeleteSolo Corp",
+            "website": "https://deletesolo.example",
+            "business_email": "ops@deletesolo.example",
+            "country": "US",
+        },
+    )
+    assert r_solo.status_code == 202
+    solo = r_solo.json()["data"]
+
+    assert client.delete(f"/api/v1/leads/{solo['id']}", headers=viewer_headers).status_code == 403
+    assert client.delete(f"/api/v1/leads/{uuid_mod.uuid4()}", headers=analyst_headers).status_code == 404
+
+    r_del_solo = client.delete(f"/api/v1/leads/{solo['id']}", headers=analyst_headers)
+    assert r_del_solo.status_code == 200
+    del_solo_data = r_del_solo.json()["data"]
+    assert del_solo_data["deleted"] is True
+    assert del_solo_data["company_deleted"] is True
+    assert del_solo_data["deleted_job_count"] == 1
+
+    assert client.get(f"/api/v1/research/{solo['latest_job_id']}", headers=analyst_headers).status_code == 404
+    assert client.get(f"/api/v1/companies/{solo['company_id']}", headers=analyst_headers).status_code == 404
+
+    audit = (
+        db_session.query(AuditLog)
+        .filter(AuditLog.action == "LEAD_DELETED", AuditLog.target_id == solo["id"])
+        .first()
+    )
+    assert audit is not None
+
+    # 2. Shared company with two leads -> deleting one keeps the shared company and second lead
+    r_first = client.post(
+        "/api/v1/leads",
+        headers=analyst_headers,
+        json={
+            "company_name": "SharedDelete Co",
+            "website": "https://shareddelete.example",
+            "business_email": "one@shareddelete.example",
+            "country": "GB",
+        },
+    )
+    r_second = client.post(
+        "/api/v1/leads",
+        headers=analyst_headers,
+        json={
+            "company_name": "SharedDelete Co",
+            "website": "https://shareddelete.example",
+            "business_email": "two@shareddelete.example",
+            "country": "GB",
+        },
+    )
+    assert r_first.status_code == 202 and r_second.status_code == 202
+    first = r_first.json()["data"]
+    second = r_second.json()["data"]
+    assert first["company_id"] == second["company_id"]
+
+    r_del_first = client.delete(f"/api/v1/leads/{first['id']}", headers=analyst_headers)
+    assert r_del_first.status_code == 200
+    assert r_del_first.json()["data"]["company_deleted"] is False
+    assert client.get(f"/api/v1/companies/{second['company_id']}", headers=analyst_headers).status_code == 200
+    assert client.get(f"/api/v1/research/{second['latest_job_id']}", headers=analyst_headers).status_code == 200
+
+
+def test_health_queue_distinguishes_worker_missing_tasks_and_reconnects(client, monkeypatch):
+    from app.api.v1 import health as health_mod
+    from app.workers.celery_app import celery_app
+
+    try:
+        monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "false")
+        get_settings.cache_clear()
+        monkeypatch.setattr(health_mod, "check_redis_endpoint", lambda url, timeout=0.6: (True, "PONG"))
+
+        # 1. Broker up, worker online WITHOUT ve.run_research_job registered -> 503 degraded
+        class MissingTaskInspect:
+            def ping(self):
+                return {"celery@stale-worker": {"ok": "pong"}}
+
+            def active(self):
+                return {"celery@stale-worker": []}
+
+            def reserved(self):
+                return {"celery@stale-worker": []}
+
+            def registered(self):
+                return {"celery@stale-worker": ["celery.backend_cleanup"]}
+
+        monkeypatch.setattr(celery_app.control, "inspect", lambda timeout=0.6: MissingTaskInspect())
+        r_bad = client.get("/api/v1/health/queue")
+        assert r_bad.status_code == 503
+        bad_data = r_bad.json()["data"]
+        assert bad_data["broker"]["ok"] is True
+        assert bad_data["worker"]["ok"] is False
+        assert bad_data["worker"]["required_tasks_registered"] is False
+        assert "last_dispatched_at" in bad_data["outbox"]
+
+        # 2. Worker reconnects with all required tasks registered -> 200 healthy
+        class HealthyInspect:
+            def ping(self):
+                return {"celery@worker-1": {"ok": "pong"}}
+
+            def active(self):
+                return {"celery@worker-1": []}
+
+            def reserved(self):
+                return {"celery@worker-1": []}
+
+            def registered(self):
+                return {
+                    "celery@worker-1": [
+                        "ve.run_research_job",
+                        "ve.dispatch_outbox",
+                        "ve.cleanup_retention",
+                        "ve.ping",
+                    ]
+                }
+
+        monkeypatch.setattr(celery_app.control, "inspect", lambda timeout=0.6: HealthyInspect())
+        r_ok = client.get("/api/v1/health/queue")
+        assert r_ok.status_code == 200
+        ok_data = r_ok.json()["data"]
+        assert ok_data["queue_healthy"] is True
+        assert ok_data["worker"]["ok"] is True
+        assert ok_data["worker"]["required_tasks_registered"] is True
+        assert "ve.run_research_job" in ok_data["worker"]["registered_tasks"]
+    finally:
+        monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "true")
+        get_settings.cache_clear()
+
+
+def test_create_lead_without_email_and_worldwide_country(client, auth_tokens, monkeypatch):
+    _mock_fast_providers(monkeypatch)
+    headers = {"Authorization": f"Bearer {auth_tokens['analyst']}"}
+
+    # Optional business_email omitted + WORLDWIDE country succeeds and completes research
+    r = client.post(
+        "/api/v1/leads",
+        headers=headers,
+        json={
+            "company_name": "GlobalNoEmail Corp",
+            "website": "https://globalnoemail.example",
+            "country": "WORLDWIDE",
+            "industry": "Software / SaaS",
+        },
+    )
+    assert r.status_code == 202
+    data = r.json()["data"]
+    assert data["contact_email"] is None
+    assert data["country"] == "WORLDWIDE"
+    assert data["industry"] == "Software / SaaS"
+    assert data["latest_job_status"] in ("COMPLETED", "PARTIAL")
+
+    # Non-empty invalid email still rejected with 422
+    r_bad = client.post(
+        "/api/v1/leads",
+        headers=headers,
+        json={
+            "company_name": "BadEmail Corp",
+            "business_email": "not-an-email",
+            "country": "US",
+        },
+    )
+    assert r_bad.status_code == 422

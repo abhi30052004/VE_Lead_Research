@@ -42,10 +42,12 @@ CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 
 _INJECTION_LINE_PATTERNS = [
     re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions?", re.IGNORECASE),
-    re.compile(r"disregard\s+(all\s+)?(previous|prior)\s+instructions?", re.IGNORECASE),
+    re.compile(r"disregard\s+(all\s+)?(previous|prior|above)\s+instructions?", re.IGNORECASE),
+    re.compile(r"forget\s+(all\s+)?(previous|prior|your)\s+(instructions?|rules?)", re.IGNORECASE),
     re.compile(r"^\s*(system|assistant|developer)\s*:\s*", re.IGNORECASE),
-    re.compile(r"<\|im_start\|>|<\|im_end\|>|\[INST\]|\[/INST\]", re.IGNORECASE),
+    re.compile(r"<\|im_start\|>|<\|im_end\|>|\[INST\]|\[/INST\]|<system>|\[SYSTEM\]", re.IGNORECASE),
     re.compile(r"you\s+are\s+now\s+(a|an|in)\s+", re.IGNORECASE),
+    re.compile(r"override\s+(safety|policy|system)\s+instructions?", re.IGNORECASE),
 ]
 
 _PRIVATE_LEAD_KEYS = {
@@ -204,6 +206,22 @@ def validate_url_ssrf(url: str, resolve_dns: bool = True) -> str:
     return url.strip()
 
 
+def validate_browser_request_url(url: str, *, allow_safe_data_media: bool = False, resolve_dns: bool = True) -> str:
+    """
+    Enforce SSRF and scheme safety on browser navigation and subresource requests
+    (blocks file://, ftp://, javascript:, private/loopback/cloud-metadata IPs, and DNS rebinding).
+    """
+    raw = (url or "").strip()
+    lower = raw.lower()
+    if allow_safe_data_media and lower.startswith(("data:image/", "data:font/", "blob:")):
+        if lower.startswith("blob:http"):
+            # Validate underlying origin of blob:https://... URL
+            inner = raw.split(":", 1)[1]
+            validate_url_ssrf(inner, resolve_dns=resolve_dns)
+        return raw
+    return validate_url_ssrf(raw, resolve_dns=resolve_dns)
+
+
 def sanitize_untrusted_text(text: str, max_len: int = 8000) -> str:
     """Strip prompt-injection patterns from untrusted external web content."""
     if not text:
@@ -268,19 +286,27 @@ class RateLimiter:
         self._lock = threading.Lock()
         self._windows: dict[str, deque[float]] = defaultdict(deque)
         self._redis_client: Any = None
+        self._redis_retry_after: float = 0.0
 
     def _get_redis(self) -> Any:
+        settings = get_settings()
+        if settings.app_env == "test" or not settings.redis_url.strip():
+            return None
         if self._redis_client is not None:
             return self._redis_client
+        now = time.monotonic()
+        if now < self._redis_retry_after:
+            return None
         try:
-            import redis
+            from app.services.orchestrator.outbox import create_redis_client
 
-            settings = get_settings()
-            client = redis.Redis.from_url(settings.redis_url, socket_connect_timeout=0.5, socket_timeout=0.5)
+            client = create_redis_client(settings.redis_url, timeout=0.4)
             client.ping()
             self._redis_client = client
+            self._redis_retry_after = 0.0
             return client
         except Exception:
+            self._redis_retry_after = now + 15.0
             return None
 
     def allow(self, key: str, limit_per_min: int) -> tuple[bool, int]:
@@ -299,7 +325,12 @@ class RateLimiter:
                 allowed = count <= limit_per_min
                 return allowed, max(0, limit_per_min - count)
             except Exception:
-                pass
+                try:
+                    client.close()
+                except Exception:
+                    pass
+                self._redis_client = None
+                self._redis_retry_after = time.monotonic() + 15.0
 
         now = time.time()
         cutoff = now - 60.0
@@ -315,6 +346,13 @@ class RateLimiter:
     def reset(self) -> None:
         with self._lock:
             self._windows.clear()
+            self._redis_retry_after = 0.0
+            if self._redis_client is not None:
+                try:
+                    self._redis_client.close()
+                except Exception:
+                    pass
+                self._redis_client = None
 
 
 class LoginBruteForceGuard:

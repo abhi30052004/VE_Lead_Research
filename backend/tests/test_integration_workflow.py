@@ -324,3 +324,244 @@ def test_outbox_redis_disconnect_reconnect_result_backend_and_duplicate_delivery
     finally:
         monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "true")
         get_settings.cache_clear()
+
+
+def test_outbox_backoff_waiting_for_worker_and_recovery(db_session, monkeypatch):
+    from app.services.orchestrator import outbox as outbox_mod
+    from app.workers.tasks import run_research_job_task
+
+    try:
+        outcome = intake_lead(
+            db_session,
+            company_name="Backoff Verify Co",
+            website="https://backoffverify.example",
+            business_email="ops@backoffverify.example",
+            country="US",
+        )
+        db_session.commit()
+        job = outcome.job
+        ev = outcome.outbox_event
+        assert ev is not None
+
+        monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "false")
+        get_settings.cache_clear()
+        monkeypatch.setattr(outbox_mod, "check_redis_endpoint", lambda url, timeout=0.5: (False, "TimeoutError"))
+
+        # First failed dispatch sets WAITING_FOR_WORKER stage & _next_retry_at backoff timestamp
+        assert outbox_mod.dispatch_outbox_events(db_session, respect_backoff=True) == 0
+        db_session.commit()
+        db_session.refresh(ev)
+        db_session.refresh(job)
+        assert ev.attempts == 1
+        assert "_next_retry_at" in ev.payload
+        assert job.current_stage == "WAITING_FOR_WORKER"
+
+        # Immediate second call with respect_backoff=True skips until backoff expires
+        assert outbox_mod.dispatch_outbox_events(db_session, respect_backoff=True) == 0
+        db_session.commit()
+        db_session.refresh(ev)
+        assert ev.attempts == 1
+
+        # Once Redis returns and explicit recovery runs, event dispatches cleanly
+        dispatched_ids = []
+        monkeypatch.setattr(outbox_mod, "check_redis_endpoint", lambda url, timeout=0.5: (True, "PONG"))
+        monkeypatch.setattr(run_research_job_task, "apply_async", lambda *a, **kw: dispatched_ids.append(kw["task_id"]))
+        assert outbox_mod.recover_outbox_events(db_session, respect_backoff=False) == 1
+        db_session.commit()
+        db_session.refresh(job)
+        assert job.status == "DISPATCHED"
+        assert len(dispatched_ids) == 1
+    finally:
+        monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "true")
+        get_settings.cache_clear()
+
+
+def test_dispatched_lifecycle_abandoned_recovery_and_celery_retrying(db_session, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.services.orchestrator import outbox as outbox_mod
+    from app.workers.tasks import run_research_job_task
+
+    try:
+        outcome = intake_lead(
+            db_session,
+            company_name="Lifecycle Guard Co",
+            website="https://lifecycleguard.example",
+            business_email="ops@lifecycleguard.example",
+            country="US",
+        )
+        db_session.commit()
+        job = outcome.job
+        assert "_lifecycle" in job.partial_results
+
+        monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "false")
+        get_settings.cache_clear()
+
+        published = []
+        monkeypatch.setattr(outbox_mod, "check_redis_endpoint", lambda url, timeout=0.5: (True, "PONG"))
+        monkeypatch.setattr(run_research_job_task, "apply_async", lambda *a, **kw: published.append(kw))
+
+        # 1. Dispatch transitions QUEUED -> DISPATCHED and records dispatched_at
+        assert outbox_mod.dispatch_outbox_events(db_session) == 1
+        db_session.commit()
+        db_session.refresh(job)
+        assert job.status == "DISPATCHED"
+        assert job.current_stage == "DISPATCHED"
+        assert len(published) == 1
+
+        # 2. Simulate abandoned DISPATCHED job (> 120s without worker pickup) -> recover_outbox_events re-queues & dispatches
+        job.updated_at = datetime.now(timezone.utc) - timedelta(seconds=180)
+        db_session.commit()
+        recovered = outbox_mod.recover_outbox_events(db_session)
+        db_session.commit()
+        db_session.refresh(job)
+        assert recovered == 1
+        assert job.status == "DISPATCHED"
+        assert job.partial_results["_lifecycle"]["dispatch_recoveries"] == 1
+        assert len(published) == 2
+
+        # 3. Verify execute_research_workflow claims DISPATCHED -> COMPLETED
+        monkeypatch.setattr(
+            "app.services.agents.a1_website.crawl_company_site",
+            lambda db, url, **kw: [CrawledPage(url=url, final_url=url, status_code=200, title="Lifecycle Guard Co", text="Software services", content_hash="h-lg")],
+        )
+        monkeypatch.setattr(
+            "app.services.agents.a1_website.inspect_domain",
+            lambda db, dom, **kw: DomainIntel(domain=dom, dns_resolved=True, tls_valid=True, domain_age_days=900),
+        )
+        monkeypatch.setattr(
+            "app.services.agents.a2_legal.lookup_company_registry",
+            lambda db, **kw: RegistryLookupResult(country="US", coverage_status="COVERED", registry_name="sec_edgar"),
+        )
+        monkeypatch.setattr("app.services.agents.a3_reputation.search_web_public", lambda db, q, **kw: [])
+        assert execute_research_workflow(str(job.id)) == "COMPLETED"
+    finally:
+        monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "true")
+        get_settings.cache_clear()
+
+
+def test_outbox_precommit_race_safety_publish_rollback_and_orphan_recovery(db_session, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.services.orchestrator import outbox as outbox_mod
+    from app.workers.tasks import run_research_job_task
+
+    try:
+        outcome = intake_lead(
+            db_session,
+            company_name="RaceSafe Co",
+            website="https://racesafe.example",
+            business_email="ops@racesafe.example",
+            country="US",
+        )
+        db_session.commit()
+        job = outcome.job
+        ev = outcome.outbox_event
+        assert ev is not None
+
+        monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "false")
+        get_settings.cache_clear()
+        monkeypatch.setattr(outbox_mod, "check_redis_endpoint", lambda url, timeout=0.8: (True, "PONG"))
+
+        # 1. Transient failure right at apply_async reverts DISPATCHED -> QUEUED (WAITING_FOR_WORKER) safely
+        monkeypatch.setattr(
+            run_research_job_task,
+            "apply_async",
+            lambda *a, **kw: (_ for _ in ()).throw(ConnectionError("Broker socket closed during publish")),
+        )
+        assert outbox_mod.dispatch_outbox_events(db_session) == 0
+        db_session.refresh(job)
+        db_session.refresh(ev)
+        assert job.status == "QUEUED"
+        assert job.current_stage == "WAITING_FOR_WORKER"
+        assert ev.delivery_status == "PENDING"
+        assert ev.attempts == 1
+
+        # 2. When publish succeeds, DISPATCHED is already committed BEFORE apply_async runs
+        seen_status_inside_publish: list[str] = []
+
+        def worker_simulating_apply_async(*args, **kwargs):
+            db_session.expire_all()
+            current_job = db_session.query(ResearchJob).filter(ResearchJob.id == job.id).one()
+            seen_status_inside_publish.append(current_job.status)
+            current_job.status = "RUNNING"
+            db_session.commit()
+
+        monkeypatch.setattr(run_research_job_task, "apply_async", worker_simulating_apply_async)
+        assert outbox_mod.recover_outbox_events(db_session, respect_backoff=False) == 1
+        db_session.refresh(job)
+        assert seen_status_inside_publish == ["DISPATCHED"]
+        assert job.status == "RUNNING"  # Never overwritten back to DISPATCHED!
+
+        # 3. Orphaned QUEUED job (>60s old with no PENDING outbox) gets auto-recovered once broker is healthy
+        orphan_outcome = intake_lead(
+            db_session,
+            company_name="OrphanQueued Co",
+            website="https://orphanqueued.example",
+            business_email="ops@orphanqueued.example",
+            country="US",
+        )
+        db_session.commit()
+        orphan_job = orphan_outcome.job
+        orphan_ev = orphan_outcome.outbox_event
+        assert orphan_ev is not None
+        orphan_ev.delivery_status = "DELIVERED"
+        orphan_job.updated_at = datetime.now(timezone.utc) - timedelta(seconds=90)
+        db_session.commit()
+
+        dispatched_orphans: list[str] = []
+        monkeypatch.setattr(run_research_job_task, "apply_async", lambda *a, **kw: dispatched_orphans.append(kw["task_id"]))
+        assert outbox_mod.recover_outbox_events(db_session) == 1
+        db_session.refresh(orphan_job)
+        assert orphan_job.status == "DISPATCHED"
+        assert len(dispatched_orphans) == 1
+    finally:
+        monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "true")
+        get_settings.cache_clear()
+
+
+def test_celery_task_registration_and_ping_task():
+    from app.workers.celery_app import celery_app
+    from app.workers.tasks import ping_worker_task
+
+    for required in ("ve.run_research_job", "ve.dispatch_outbox", "ve.cleanup_retention", "ve.ping"):
+        assert required in celery_app.tasks
+
+    res = ping_worker_task.apply().get()
+    assert res["ok"] is True
+    assert isinstance(res["worker_pid"], int)
+
+
+def test_a5_a6_failure_is_isolated_to_partial_report(db_session, monkeypatch):
+    from app.db.models import AgentRun
+
+    monkeypatch.setattr(
+        "app.services.agents.a1_website.crawl_company_site",
+        lambda db, url, **kw: [
+            CrawledPage(url=url, final_url=url, status_code=200, title="Gamma Corp", text="Gamma Corp cloud software platform.", content_hash="h_gamma")
+        ],
+    )
+    monkeypatch.setattr("app.services.agents.a1_website.inspect_domain", lambda db, d, **kw: DomainIntel(domain=d, dns_resolved=True, tls_valid=True, domain_age_days=800))
+    monkeypatch.setattr("app.services.agents.a3_reputation.search_web_public", lambda db, q, **kw: [])
+    monkeypatch.setattr("app.services.agents.a2_legal.lookup_company_registry", lambda db, **kw: RegistryLookupResult(country="IN", coverage_status="NOT_COVERED", registry_name="gleif"))
+    monkeypatch.setattr(
+        "app.services.orchestrator.graph.run_a6_opportunity_investigator",
+        lambda **kw: (_ for _ in ()).throw(RuntimeError("Simulated A6 crash")),
+    )
+
+    outcome = intake_lead(
+        db_session,
+        company_name="Gamma Corp",
+        website="https://gammacorp.example",
+        business_email="ops@gammacorp.example",
+        country="IN",
+    )
+    db_session.commit()
+
+    res = execute_research_workflow(str(outcome.job.id))
+    assert res == "PARTIAL"
+    db_session.expire_all()
+    a6_run = db_session.scalar(
+        select(AgentRun).where(AgentRun.job_id == outcome.job.id, AgentRun.agent == "A6_OPPORTUNITY")
+    )
+    assert a6_run is not None
+    assert a6_run.status == "FAILED"
+    assert a6_run.latency_ms is not None and a6_run.latency_ms >= 0

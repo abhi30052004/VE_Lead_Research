@@ -9,26 +9,31 @@ React 19 + TypeScript + Vite (TanStack Query + SSE)
   -> PostgreSQL / Neon (Source of Truth + Transactional Outbox)
   -> Redis + Celery Workers
   -> LangGraph StateGraph (execution_id-scoped checkpoints)
-       1. A1 Website Investigator (discovery, DNS/TLS/RDAP, crawl, authenticity)
-       2. A3 Reputation & Online Presence (official links + public snippets, no login)
-       3. A2 Legal Investigator (uses A1 hints, COVERED vs NOT_COVERED, officers)
-       4. Collector & Curator (URL normalization, deduplication, primary ranking, caps)
-       5. A4 Business Activity Investigator (structured BusinessActivityReport)
-       6. Cross-Verifier (deterministic conflict records across all sources)
-       7. A5 Risk Investigator & A6 Opportunity Investigator (A6 consumes real A4 output)
-       8. Deterministic Python Scoring (5 scores) & Triage Rules
-       9. Report Generator (JSON, Markdown, PDF) + Review Queue / CRM Outbox
+       1. Entity Resolver (PSL domain normalization, public discovery, RapidFuzz supporting similarity, RESOLVED/AMBIGUOUS/UNRESOLVED)
+       2. Research Planner & SharedBudget (jurisdiction/registry routing, query templates, optional LLM refinement, follow-up reserve)
+       3. A1 Website Investigator (discovery, DNS/MX/TLS + IANA-bootstrapped RDAP, HTTPX/Trafilatura/BS4 + optional Crawl4AI/Playwright, JSON-LD, identity alignment, technical/access/negative failure classification)
+       4. A3 Reputation & Online Presence (website/JSON-LD backlinks, ownership & inconsistent profile detection, customer/allegation/regulatory mention classification, no login scraping)
+       5. A2 Legal Investigator (`RegistryAdapter` jurisdiction interface: Companies House, SEC EDGAR, ABR Australia, OrgBook Canada, India MCA OGD, GLEIF; ambiguity/inactive/unavailability separation)
+       6. Collector & Curator (URL normalization, deduplication, primary ranking, caps)
+       7. A4 Business Activity Investigator (deterministic metadata + evidence-grounded LLM synthesis separating self-reported claims from corroborated facts)
+       8. A7 Financial Intelligence (SEC EDGAR CompanyFacts XBRL, Companies House accounts metadata, public funding/maturity, explicit NOT_AVAILABLE without fabrication)
+       9. A8 News & Regulatory Intelligence (GDELT Doc 2.0 + FCA/SEBI/FTC/SEC warning searches, strict entity matching, stale news flagging, allegation vs final decision distinction)
+      10. Cross-Verifier (deterministic conflict records across all sources)
+      11. A5 Risk Investigator & A6 Opportunity Investigator (A6 consumes real A4 output)
+      12. Deterministic Python Scoring (5 scores) & Triage Rules (auto low-risk prohibited unless RESOLVED)
+      13. Report Generator (JSON, Markdown, PDF) + Review Queue / CRM Outbox
 ```
 
-## Centralized LLM Manager
+## Centralized LLM Manager & Strict Free-Only Provider Gateway
+
+`backend/app/services/providers/manager.py` enforces `FREE_ONLY_MODE=true`, `ALLOW_PAID_PROVIDERS=false`, `MAX_PAID_API_COST_USD=0`, disables unverified/unknown-cost providers, enforces per-job/daily/monthly budgets with atomic Neon reservations, rate limits, `Retry-After` backoff, circuit breakers, Neon response caching, and parallel-agent singleflight request deduplication.
 
 `backend/app/services/llm.py` exposes one shared `LLMManager` for all agents:
-1. Groq primary (`GROQ_PRIMARY_MODEL`, default `openai/gpt-oss-120b`)
-2. Groq secondary (`GROQ_SECONDARY_MODEL`, default `openai/gpt-oss-20b`)
-3. Local Ollama (`OLLAMA_BASE_URL` / `OLLAMA_MODEL`)
-4. `disabled` mode (deterministic rule fallback)
+1. Local Ollama (`OLLAMA_BASE_URL` / `OLLAMA_MODEL`, primary when `LLM_PROVIDER=auto` or `ollama`)
+2. Groq free tier (`GROQ_PRIMARY_MODEL` -> `GROQ_SECONDARY_MODEL`, when `GROQ_FREE_TIER_ENABLED=true` and key configured)
+3. `disabled` mode (deterministic Python extraction and report generation)
 
-Before every external LLM call, `filter_private_lead_data` strips `contact_email`, `phone`, `notes`, and CRM payloads, and `wrap_untrusted_content` isolates scraped web text inside `<untrusted_data>` delimiters after stripping prompt-injection patterns.
+Before every external LLM call, `filter_private_lead_data` strips `contact_email`, `phone`, `notes`, and CRM payloads, `wrap_untrusted_content` isolates scraped web text inside `<untrusted_data>` delimiters, and Pydantic post-validation rejects malformed JSON, invalid enums, unsupported `evidence_ids`, and fabricated source URLs.
 
 ## Guardrails
 

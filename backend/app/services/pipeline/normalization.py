@@ -4,6 +4,12 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
+import tldextract
+from rapidfuzz import fuzz
+
+_PSL_EXTRACTOR = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
+_SYNTHETIC_TEST_TLDS = {"example", "test", "invalid", "localhost"}
+
 _LEGAL_SUFFIXES = (
     "incorporated",
     "corporation",
@@ -104,6 +110,76 @@ def normalize_website_url(website: str | None) -> str | None:
     return raw
 
 
+def normalize_domain_psl(url_or_domain: str | None) -> dict[str, Any]:
+    """
+    Normalize a URL or hostname using the Mozilla Public Suffix List (offline snapshot).
+    Returns host, registered_domain, subdomain, domain_stem, suffix, and is_valid flag.
+    """
+    if not url_or_domain or not url_or_domain.strip():
+        return {"valid": False, "host": None, "registered_domain": None, "subdomain": "", "stem": "", "suffix": ""}
+
+    raw = url_or_domain.strip()
+    if any(ch.isspace() for ch in raw):
+        return {"valid": False, "host": None, "registered_domain": None, "subdomain": "", "stem": "", "suffix": ""}
+
+    candidate = raw if "://" in raw else f"https://{raw}"
+    try:
+        parsed = urlparse(candidate)
+    except ValueError:
+        return {"valid": False, "host": None, "registered_domain": None, "subdomain": "", "stem": "", "suffix": ""}
+
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+        return {"valid": False, "host": None, "registered_domain": None, "subdomain": "", "stem": "", "suffix": ""}
+
+    host = parsed.hostname.lower().strip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    if not host or "." not in host or not re.fullmatch(r"[a-z0-9.\-]+", host):
+        return {"valid": False, "host": None, "registered_domain": None, "subdomain": "", "stem": "", "suffix": ""}
+
+    ext = _PSL_EXTRACTOR(host)
+    if ext.domain and ext.suffix:
+        reg = f"{ext.domain}.{ext.suffix}".lower()
+        return {
+            "valid": True,
+            "host": host,
+            "registered_domain": reg,
+            "subdomain": (ext.subdomain or "").lower(),
+            "stem": ext.domain.lower(),
+            "suffix": ext.suffix.lower(),
+        }
+
+    # Support synthetic RFC 2606 / test TLDs (.example, .test, .invalid) without treating arbitrary invalid strings as valid
+    parts = host.split(".")
+    if len(parts) >= 2 and parts[-1] in _SYNTHETIC_TEST_TLDS and all(parts):
+        reg = ".".join(parts[-2:])
+        return {
+            "valid": True,
+            "host": host,
+            "registered_domain": reg,
+            "subdomain": ".".join(parts[:-2]),
+            "stem": parts[-2],
+            "suffix": parts[-1],
+        }
+
+    return {"valid": False, "host": None, "registered_domain": None, "subdomain": "", "stem": "", "suffix": ""}
+
+
+def fuzzy_name_similarity(name_a: str, name_b: str) -> float:
+    """
+    Compute supporting RapidFuzz name similarity in [0.0, 1.0].
+    Note: Fuzzy similarity is supporting evidence only and never suffices alone for identity resolution.
+    """
+    a = normalize_company_name(name_a)
+    b = normalize_company_name(name_b)
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    score = max(fuzz.token_sort_ratio(a, b), fuzz.WRatio(a, b))
+    return round(max(0.0, min(1.0, score / 100.0)), 3)
+
+
 def analyze_email_domain(email: str, website_domain: str | None) -> dict[str, Any]:
     """Check free-mail usage, role-based prefix, and email-vs-website domain alignment."""
     norm_email = (email or "").strip().lower()
@@ -122,7 +198,7 @@ def analyze_email_domain(email: str, website_domain: str | None) -> dict[str, An
 
     matches_site: bool | None = None
     if website_domain:
-        site_dom = website_domain.lower().lstrip("www.")
+        site_dom = website_domain.lower().removeprefix("www.")
         matches_site = email_domain == site_dom or email_domain.endswith(f".{site_dom}") or site_dom.endswith(f".{email_domain}")
 
     return {

@@ -1,18 +1,47 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 from urllib.parse import urlparse
 
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.db.models import WebsiteSnapshot
-from app.schemas.research import WebsiteReport
+from app.schemas.research import EntityResolutionResult, WebsiteReport
 from app.services.agents.base import create_evidence
 from app.services.pipeline.curator import analyze_website_authenticity
-from app.services.pipeline.normalization import extract_domain, normalize_website_url
+from app.services.pipeline.normalization import (
+    extract_domain,
+    fuzzy_name_similarity,
+    normalize_domain_psl,
+    normalize_website_url,
+)
+from app.services.providers.archive import check_historical_website
 from app.services.providers.crawl import CrawledPage, crawl_company_site
-from app.services.providers.domain import DomainIntel, inspect_domain
+from app.services.providers.domain import (
+    DomainIntel,
+    get_cached_rdap_bootstrap,
+    inspect_domain,
+    inspect_domain_network,
+    persist_domain_intel,
+)
+from app.services.providers.manager import provider_manager
 from app.services.providers.search import search_web_public
+
+_DEFAULT_INSPECT_DOMAIN = inspect_domain
+
+
+def _parse_iso_dt(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
 
 _NON_OFFICIAL_HOSTS = {
     "linkedin.com",
@@ -34,6 +63,52 @@ def _is_official_candidate(url: str) -> bool:
     return bool(host) and not any(host == d or host.endswith(f".{d}") for d in _NON_OFFICIAL_HOSTS)
 
 
+def _compare_website_with_identity(
+    *,
+    company_name: str,
+    final_url: str | None,
+    extracted_names: list[str],
+    entity_resolution: EntityResolutionResult | None,
+) -> tuple[str, str, bool]:
+    """Compare crawled website domain/names against resolved company identity."""
+    target_name = (
+        entity_resolution.resolved_entity.name
+        if entity_resolution and entity_resolution.resolved_entity
+        else company_name
+    )
+    expected_domain = (
+        entity_resolution.resolved_entity.registered_domain
+        if entity_resolution and entity_resolution.resolved_entity
+        else None
+    )
+    final_reg = (normalize_domain_psl(final_url).get("registered_domain") if final_url else None) or None
+
+    if not extracted_names and not final_reg:
+        return "UNVERIFIED", "No crawled website identity signals available to compare against entity resolution.", False
+
+    best_sim = max((fuzzy_name_similarity(target_name, cand) for cand in extracted_names), default=0.0)
+    domain_matches = bool(expected_domain and final_reg and expected_domain == final_reg)
+    domain_conflict = bool(expected_domain and final_reg and expected_domain != final_reg)
+
+    if domain_conflict or (extracted_names and best_sim < 0.35 and not domain_matches):
+        return (
+            "MISMATCH",
+            f"Website signals (domain={final_reg or 'unknown'}, names={extracted_names[:2]}) diverge from target '{target_name}' (expected domain={expected_domain or 'unspecified'}).",
+            True,
+        )
+    if (domain_matches or not expected_domain) and best_sim >= 0.7:
+        return (
+            "ALIGNED",
+            f"Website identity matches resolved entity '{target_name}' (name similarity={best_sim:.2f}).",
+            False,
+        )
+    return (
+        "PARTIAL",
+        f"Website partially aligns with '{target_name}' (similarity={best_sim:.2f}, domain_match={domain_matches}).",
+        False,
+    )
+
+
 def run_a1_website_investigator(
     db: Session,
     *,
@@ -42,15 +117,25 @@ def run_a1_website_investigator(
     company_name: str,
     country: str,
     supplied_website: str | None,
+    max_pages: int | None = None,
+    entity_resolution: EntityResolutionResult | None = None,
 ) -> tuple[WebsiteReport, list[CrawledPage]]:
     """A1 Website Investigator: discover/verify website, DNS/TLS/RDAP, crawl pages, check authenticity."""
     evidence_ids: list[str] = []
     limitations: list[str] = []
+    missing_information: list[str] = []
     discovered_url: str | None = None
 
     target_url = normalize_website_url(supplied_website)
+    if not target_url and entity_resolution and entity_resolution.resolved_entity and entity_resolution.resolved_entity.website_url:
+        resolved_site = normalize_website_url(entity_resolution.resolved_entity.website_url)
+        if resolved_site:
+            discovered_url = resolved_site
+            target_url = resolved_site
+
     if not target_url:
-        hits = search_web_public(db, f'"{company_name}" {country} official website', job_id=job_id, max_results=5)
+        country_hint = "" if country.strip().upper() in ("WORLDWIDE", "GLOBAL", "") else f" {country.strip()}"
+        hits = search_web_public(db, f'"{company_name}"{country_hint} official website', job_id=job_id, max_results=5)
         for hit in hits:
             if _is_official_candidate(hit.url):
                 discovered_url = hit.url
@@ -74,10 +159,48 @@ def run_a1_website_investigator(
                 break
         if not target_url:
             limitations.append("No website was supplied and public search did not surface a clear official domain.")
-            return WebsiteReport(supplied_url=supplied_website, limitations=limitations, evidence_ids=evidence_ids), []
+            return (
+                WebsiteReport(
+                    supplied_url=supplied_website,
+                    failure_classification="CONFIRMED_NEGATIVE",
+                    verification_status="UNVERIFIED",
+                    identity_alignment="UNVERIFIED",
+                    missing_information=["Official company website URL"],
+                    limitations=limitations,
+                    evidence_ids=evidence_ids,
+                ),
+                [],
+            )
 
     domain = extract_domain(target_url)
-    domain_intel: DomainIntel | None = inspect_domain(db, domain, job_id=job_id) if domain else None
+    domain_intel: DomainIntel | None = None
+    pages: list[CrawledPage] = []
+
+    if domain and inspect_domain is _DEFAULT_INSPECT_DOMAIN:
+        clean_dom = domain.strip().lower().removeprefix("www.")
+        cached_dom = provider_manager.get_cached(db, "rdap_dns_tls", clean_dom)
+        if cached_dom is not None:
+            provider_manager.finalize_reservation(
+                db, None, provider="rdap_dns_tls", operation="domain_check", job_id=job_id, success=True, cached=True
+            )
+            domain_intel = DomainIntel(**cached_dom)
+            pages = crawl_company_site(db, target_url, job_id=job_id, max_pages=max_pages)
+        else:
+            settings = get_settings()
+            bootstrap = get_cached_rdap_bootstrap(db)
+            with ThreadPoolExecutor(max_workers=1) as dom_pool:
+                dom_fut = dom_pool.submit(
+                    inspect_domain_network,
+                    clean_dom,
+                    settings.provider_timeout_seconds,
+                    bootstrap,
+                )
+                pages = crawl_company_site(db, target_url, job_id=job_id, max_pages=max_pages)
+                raw_intel, dom_lat = dom_fut.result()
+            domain_intel = persist_domain_intel(db, clean_dom, raw_intel, dom_lat, job_id=job_id)
+    else:
+        domain_intel = inspect_domain(db, domain, job_id=job_id) if domain else None
+        pages = crawl_company_site(db, target_url, job_id=job_id, max_pages=max_pages)
 
     if domain_intel:
         ev_dom = create_evidence(
@@ -100,21 +223,30 @@ def run_a1_website_investigator(
         )
         evidence_ids.append(str(ev_dom.id))
 
-    pages = crawl_company_site(db, target_url, job_id=job_id)
     auth = analyze_website_authenticity(pages, domain_intel)
 
     all_emails: list[str] = []
     all_phones: list[str] = []
+    all_addresses: list[str] = []
+    sections_detected: set[str] = set()
     social_links: dict[str, str] = {}
     extracted_names: list[str] = []
+    merged_json_ld: dict[str, Any] = {}
 
     for page in pages:
-        successful = 200 <= page.status_code < 300 and bool(page.text.strip())
+        successful = 200 <= page.status_code < 300 and bool(page.text.strip()) and getattr(page, "page_status", "ACCESSIBLE") != "BLOCKED"
+        page_jld = getattr(page, "json_ld_org", None) or {}
+        if page_jld and not merged_json_ld:
+            merged_json_ld = dict(page_jld)
         if successful and page.title:
             extracted_names.append(page.title.split("|")[0].split("-")[0].strip())
+        if successful and (page_jld.get("legalName") or page_jld.get("name")):
+            extracted_names.append(str(page_jld.get("legalName") or page_jld.get("name")))
         if successful:
             all_emails.extend(page.emails)
             all_phones.extend(page.phones)
+            all_addresses.extend(getattr(page, "addresses", []) or [])
+            sections_detected.update(getattr(page, "sections_detected", []) or [])
             social_links.update(page.social_links)
         ev = create_evidence(
             db,
@@ -122,7 +254,7 @@ def run_a1_website_investigator(
             job_id=job_id,
             agent="A1_WEBSITE",
             title=page.title or f"Crawled page {page.url}",
-            summary=f"HTTP {page.status_code} via {page.provider}; extracted {len(page.text)} chars.",
+            summary=f"HTTP {page.status_code} ({getattr(page, 'page_status', 'ACCESSIBLE')}) via {page.provider}; extracted {len(page.text)} chars.",
             url=page.final_url or page.url,
             source_type="official_website",
             excerpt=page.text[:600],
@@ -130,12 +262,46 @@ def run_a1_website_investigator(
             confidence=0.9 if successful else 0.4,
             related_score_factor="website_content",
             is_primary_source=True,
+            published_at=_parse_iso_dt(getattr(page, "published_at", None)),
         )
         evidence_ids.append(str(ev.id))
 
-    available_pages = [page for page in pages if 200 <= page.status_code < 300 and page.text.strip()]
+    available_pages = [
+        page for page in pages
+        if 200 <= page.status_code < 300 and page.text.strip() and getattr(page, "page_status", "ACCESSIBLE") != "BLOCKED"
+    ]
     reachable = bool(available_pages)
     first_page = pages[0] if pages else None
+    is_js_only = bool(first_page and getattr(first_page, "is_js_only", False) and not reachable)
+
+    historical_summary: str | None = None
+    settings = get_settings()
+    if domain and settings.enable_historical_checks:
+        hist = check_historical_website(db, domain, job_id=job_id)
+        if hist.wayback_available or hist.commoncrawl_available:
+            historical_summary = (
+                f"Wayback available={hist.wayback_available} (earliest={hist.wayback_earliest_timestamp or 'unknown'}, "
+                f"latest={hist.wayback_latest_timestamp or 'unknown'}); CommonCrawl available={hist.commoncrawl_available} "
+                f"(collection={hist.commoncrawl_collection or 'none'}, samples={hist.commoncrawl_sample_count})."
+            )
+            ev_hist = create_evidence(
+                db,
+                company_id=company_id,
+                job_id=job_id,
+                agent="A1_WEBSITE",
+                title=f"Historical archive check for {domain}",
+                summary=historical_summary,
+                url=hist.wayback_snapshot_url or f"https://web.archive.org/web/*/{domain}",
+                source_type="archive_wayback_commoncrawl",
+                excerpt=historical_summary,
+                verification_status="PARTIALLY_VERIFIED",
+                confidence=0.72,
+                related_score_factor="domain_authenticity",
+                is_primary_source=False,
+            )
+            evidence_ids.append(str(ev_hist.id))
+        else:
+            historical_summary = "No historical archive records located or archive check unavailable."
 
     if pages:
         db.add(
@@ -151,19 +317,78 @@ def run_a1_website_investigator(
                 rdap_data=domain_intel.rdap_raw if domain_intel else {},
                 metadata_json={
                     "pages_crawled": [p.final_url for p in pages],
+                    "sections_detected": sorted(sections_detected),
                     "emails": sorted(set(all_emails)),
                     "phones": sorted(set(all_phones)),
+                    "addresses": sorted(set(all_addresses)),
                     "social_links": social_links,
+                    "json_ld_org": merged_json_ld,
+                    "access_status": getattr(first_page, "page_status", "ACCESSIBLE") if first_page else "INACCESSIBLE",
                 },
                 authenticity_flags=auth["authenticity_flags"],
                 content_hash=first_page.content_hash if first_page else "",
             )
         )
         db.flush()
-    if first_page and first_page.status_code in (401, 403, 429):
-        limitations.append(f"Public website access was restricted (HTTP {first_page.status_code}).")
+
+    access_status = "ACCESSIBLE" if reachable else (getattr(first_page, "page_status", "INACCESSIBLE") if first_page else "INACCESSIBLE")
+    failure_classification = "VERIFIED_POSITIVE"
+    if first_page and getattr(first_page, "page_status", "") == "ROBOTS_DISALLOWED":
+        access_status = "ROBOTS_DISALLOWED"
+        failure_classification = "ACCESS_RESTRICTED"
+        limitations.append("Website crawling was skipped because robots.txt disallows automated access.")
+    elif first_page and (first_page.status_code in (401, 403, 429) or getattr(first_page, "page_status", "") == "BLOCKED"):
+        access_status = "BLOCKED"
+        failure_classification = "ACCESS_RESTRICTED"
+        limitations.append(f"Public website access was blocked by site security or rate limits (HTTP {first_page.status_code or 'challenge'}).")
+    elif first_page and first_page.status_code in (404, 410):
+        access_status = "NOT_FOUND"
+        failure_classification = "CONFIRMED_NEGATIVE" if not (domain_intel and domain_intel.dns_resolved) else "TECHNICAL_FAILURE"
+        limitations.append(f"Target path returned HTTP {first_page.status_code} (page unavailable), though domain DNS resolved={domain_intel.dns_resolved if domain_intel else 'unknown'}.")
+    elif is_js_only:
+        access_status = "JS_REQUIRED"
+        failure_classification = "TECHNICAL_FAILURE"
+        limitations.append("Target homepage returned a client-side JavaScript shell with minimal static content.")
+    elif auth["is_parked"]:
+        failure_classification = "CONFIRMED_NEGATIVE"
+        limitations.append("Domain resolved to a parked or domain-for-sale page without operating business content.")
     elif not reachable:
-        limitations.append(f"Target website {target_url} was unreachable or blocked crawling.")
+        if domain_intel and not domain_intel.dns_resolved:
+            failure_classification = "CONFIRMED_NEGATIVE"
+            limitations.append(f"Target domain {domain or target_url} did not resolve via public DNS (website not found).")
+        else:
+            failure_classification = "TECHNICAL_FAILURE"
+            limitations.append(f"Target website {target_url} was temporarily unavailable or failed to return readable content.")
+
+    unique_names = [n for n in dict.fromkeys(extracted_names) if n][:5]
+    id_alignment, id_notes, id_mismatch = _compare_website_with_identity(
+        company_name=company_name,
+        final_url=first_page.final_url if first_page else target_url,
+        extracted_names=unique_names,
+        entity_resolution=entity_resolution,
+    )
+    auth_flags = list(auth["authenticity_flags"])
+    if id_mismatch and "website_identity_mismatch" not in auth_flags:
+        auth_flags.append("website_identity_mismatch")
+
+    if not domain_intel or domain_intel.rdap_created_at is None:
+        missing_information.append("RDAP domain registration date unavailable")
+    if not all_emails and not all_phones:
+        missing_information.append("Public website email/phone contact unavailable")
+    if not all_addresses:
+        missing_information.append("Registered or office address not extracted from website")
+    for expected_sec in ("about", "services", "contact", "team", "portfolio"):
+        if expected_sec not in sections_detected:
+            missing_information.append(f"'{expected_sec}' section page not covered")
+
+    if id_mismatch:
+        w_ver_status = "CONFLICTING"
+    elif reachable and id_alignment in ("ALIGNED", "PARTIAL"):
+        w_ver_status = "VERIFIED" if id_alignment == "ALIGNED" else "PARTIALLY_VERIFIED"
+    elif failure_classification == "ACCESS_RESTRICTED" and domain_intel and domain_intel.dns_resolved:
+        w_ver_status = "PARTIALLY_VERIFIED"
+    else:
+        w_ver_status = "UNVERIFIED"
 
     report = WebsiteReport(
         supplied_url=supplied_website,
@@ -177,19 +402,31 @@ def run_a1_website_investigator(
         domain_age_days=domain_intel.domain_age_days if domain_intel else None,
         rdap_created_at=domain_intel.rdap_created_at if domain_intel else None,
         pages_crawled=[p.final_url for p in available_pages],
-        extracted_company_names=[n for n in dict.fromkeys(extracted_names) if n][:5],
+        sections_detected=sorted(sections_detected),
+        extracted_company_names=unique_names,
+        extracted_addresses=sorted(set(all_addresses))[:5],
         extracted_phones=sorted(set(all_phones))[:5],
         extracted_emails=sorted(set(all_emails))[:5],
         social_links=social_links,
-        authenticity_flags=auth["authenticity_flags"],
+        authenticity_flags=sorted(set(auth_flags)),
         is_parked=auth["is_parked"],
         has_placeholder_text=auth["has_placeholder_text"],
         duplicate_template_signals=auth["duplicate_template_signals"],
+        access_status=access_status,
+        failure_classification=failure_classification,
+        verification_status=w_ver_status,  # type: ignore[arg-type]
+        identity_alignment=id_alignment,  # type: ignore[arg-type]
+        identity_comparison_notes=id_notes,
+        is_js_only=is_js_only,
+        json_ld_org=merged_json_ld,
+        historical_summary=historical_summary,
         summary=(
-            f"Website {domain or target_url} reachable={reachable}, pages={len(pages)}, "
+            f"Website {domain or target_url} status={access_status} ({failure_classification}), reachable={reachable}, "
+            f"identity={id_alignment}, pages={len(pages)}, sections={','.join(sorted(sections_detected)) or 'none'}, "
             f"TLS={domain_intel.tls_valid if domain_intel else None}, age_days={domain_intel.domain_age_days if domain_intel else None}."
         ),
         evidence_ids=evidence_ids,
+        missing_information=missing_information,
         limitations=limitations,
     )
     return report, available_pages
