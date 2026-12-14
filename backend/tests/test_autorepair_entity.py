@@ -393,3 +393,16 @@ def test_a7_uses_canonical_cik_instead_of_name_discovery(monkeypatch):
     )
     assert seen["cik"] == "789019"
     assert any("provider failure" in lim.lower() for lim in rep.limitations)
+
+
+def test_website_ranking_prefers_jurisdiction_and_generic_domains_over_foreign_cctlds(monkeypatch):
+    sites = ("https://www.itesco.cz", "https://www.itesco.sk", "https://www.tesco.com", "https://www.tesco.ie", "https://www.tescoplc.com")
+    k = _knowledge("Tesco", sites=sites, country_iso=("GB",))
+    res, fetched = _resolve(monkeypatch, name="Tesco", country="GB",
+                            discovery=lambda *_a, **_k: {"selected": k, "candidates": [k]},
+                            pages={"tescoplc.com": _page("https://www.tescoplc.com", "Tesco PLC", "Tesco PLC corporate site.")})
+    order = [v.registered_domain for v in res.website_validations]
+    assert order[:2] == ["tesco.com", "tescoplc.com"]
+    assert set(order[-2:]) == {"itesco.cz", "itesco.sk"}  # other countries' ccTLDs ranked last
+    assert all("Not attempted" in v.reason for v in res.website_validations[2:])
+    assert res.canonical_entity.official_domain == "tescoplc.com"  # first candidate unreachable, second validated

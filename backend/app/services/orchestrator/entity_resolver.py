@@ -216,7 +216,25 @@ def _registry_scheme(registry_name: str) -> str:
     return (registry_name or "REGISTRY").upper()
 
 
-def _rank_website_candidate(info: dict, lead_stem_tokens: list[str]) -> float:
+_GENERIC_TLDS = {"com", "org", "net", "io", "co", "ai", "biz", "info", "app", "tech", "global", "group", "inc"}
+
+
+def _tld_alignment(domain: str, jurisdiction: str | None) -> float:
+    """Prefer generic or same-jurisdiction domains over other countries' ccTLDs (e.g. a GB lead and tesco.cz)."""
+    psl = normalize_domain_psl(domain)
+    tld = (psl.get("suffix") or "").split(".")[-1].lower()
+    if not tld:
+        return 0.0
+    if jurisdiction:
+        expected = "uk" if jurisdiction == "GB" else jurisdiction.lower()
+        if tld == expected:
+            return 0.6
+    if tld in _GENERIC_TLDS:
+        return 0.4
+    return -1.0 if jurisdiction else -0.2
+
+
+def _rank_website_candidate(info: dict, lead_stem_tokens: list[str], jurisdiction: str | None = None) -> float:
     sources: set[str] = info["sources"]
     rank = 0.0
     if "wikidata" in sources:
@@ -228,9 +246,12 @@ def _rank_website_candidate(info: dict, lead_stem_tokens: list[str]) -> float:
     if "search" in sources:
         rank += 1.0 + max(0, 4 - (info.get("search_rank") or 0)) * 0.1
     rank += max(0, len(sources) - 1) * 1.0  # independent pointers converging on one domain
-    stem = (info["registered_domain"] or "").split(".")[0]
-    if any(tok in stem for tok in lead_stem_tokens):
+    if info.get("wikidata_order") is not None:
+        rank -= min(info["wikidata_order"], 10) * 0.05  # keep the knowledge base's own listing order
+    stem = (info["registered_domain"] or "").split(".")[0].replace("-", "")
+    if lead_stem_tokens and (stem.startswith(lead_stem_tokens[0]) or stem == "".join(lead_stem_tokens)):
         rank += 0.5
+    rank += _tld_alignment(info["registered_domain"] or "", jurisdiction)
     return round(rank, 3)
 
 
@@ -328,6 +349,8 @@ def resolve_company_entity(
         if not reg or not _is_official_search_host(url):
             return
         info = site_candidates.setdefault(reg, {"url": url, "registered_domain": reg, "sources": set(), "search_rank": None})
+        if source == "wikidata" and info.get("wikidata_order") is None:
+            info["wikidata_order"] = sum(1 for i in site_candidates.values() if i.get("wikidata_order") is not None)
         info["sources"].add(source)
         if source == "lead_input":
             info["url"] = url  # prefer the exact URL the lead supplied
@@ -543,8 +566,9 @@ def resolve_company_entity(
     wikidata_domains = ({normalize_domain_psl(s).get("registered_domain") for s in knowledge["websites"]} - {None}) if knowledge else set()
     registry_ids = [re.sub(r"\s+", "", reg_cand.registration_number)] if reg_cand is not None and reg_cand.registration_number else []
     lead_stem_tokens = [t for t in norm_name.split() if len(t) >= 3]
+    rank_jurisdiction = lead_iso or (knowledge["country_iso"][0] if knowledge and len(knowledge.get("country_iso") or []) == 1 else None)
     for info in site_candidates.values():
-        info["rank"] = _rank_website_candidate(info, lead_stem_tokens)
+        info["rank"] = _rank_website_candidate(info, lead_stem_tokens, rank_jurisdiction)
     ranked_sites = sorted(site_candidates.values(), key=lambda i: (-i["rank"], i["registered_domain"]))
 
     validations: list[WebsiteValidation] = []
@@ -555,6 +579,9 @@ def resolve_company_entity(
         v = WebsiteValidation(url=info["url"], registered_domain=info["registered_domain"], rank=info["rank"],
                               sources=sorted(info["sources"]))
         validations.append(v)
+        if accepted_validation is not None:
+            v.reason = "Not attempted: a higher-ranked candidate was validated"
+            continue
         if not allow_external_discovery:
             v.reason = "External discovery disabled"
             continue
@@ -642,7 +669,6 @@ def resolve_company_entity(
         )
         if v.accepted:
             accepted_validation, accepted_page = v, page
-            break
 
     # 6. Deterministically score all candidates (ranking/persistence only; status comes from consolidation)
     scored = [
