@@ -263,6 +263,8 @@ def test_javascript_only_detection_and_playwright_subresource_guard(monkeypatch:
 
     # Verify optional Playwright adapter triggers for JS_REQUIRED when ENABLE_PLAYWRIGHT=true
     monkeypatch.setenv("ENABLE_PLAYWRIGHT", "true")
+    # Crawl4AI takes precedence over Playwright; pin it off so a local .env cannot launch a real browser.
+    monkeypatch.setenv("ENABLE_CRAWL4AI", "false")
     get_settings.cache_clear()
     monkeypatch.setattr(provider_manager, "get_cached", lambda *_a, **_kw: None)
     monkeypatch.setattr(provider_manager, "put_cached", lambda *_a, **_kw: None)
