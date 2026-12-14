@@ -1,8 +1,8 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Clock, RotateCcw, Square, XCircle } from "lucide-react";
-import { api, ResearchJobDetail, TERMINAL_JOB_STATUSES } from "../lib/api";
+import { API_BASE, api, ResearchJobDetail, TERMINAL_JOB_STATUSES } from "../lib/api";
 import { PageLoader } from "../components/PageLoader";
 import { CompanyReport } from "../components/CompanyReport";
 
@@ -77,6 +77,29 @@ export const ResearchProgressPage: React.FC = () => {
   });
 
   const isWaitingInQueue = Boolean(job && (job.status === "QUEUED" || job.status === "DISPATCHED" || job.status === "RETRYING"));
+  const isLiveJob = Boolean(job && !TERMINAL_JOB_STATUSES.has(job.status));
+
+  useEffect(() => {
+    if (!activeJobId || !isLiveJob || typeof EventSource === "undefined") return;
+    const es = new EventSource(`${API_BASE}/research/${activeJobId}/events`);
+    const refresh = () => {
+      void qc.invalidateQueries({ queryKey: ["research-job", activeJobId] });
+    };
+    es.addEventListener("progress", refresh);
+    es.addEventListener("completed", () => {
+      refresh();
+      void qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
+      es.close();
+    });
+    es.addEventListener("cancelled", () => {
+      refresh();
+      es.close();
+    });
+    es.onerror = () => {
+      es.close();
+    };
+    return () => es.close();
+  }, [activeJobId, isLiveJob, qc]);
   const health = useQuery({
     queryKey: ["health-ready"],
     queryFn: api.getHealthReady,

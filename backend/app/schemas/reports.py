@@ -31,6 +31,16 @@ class ReportDecision(BaseModel):
     override_reason: str | None
 
 
+class ReportMetadata(BaseModel):
+    research_date: datetime
+    duration_seconds: float | None = None
+    completion_status: str = "COMPLETED"
+    providers_used: list[str] = Field(default_factory=list)
+    fact_check_passed: bool = True
+    fact_check_issues: list[str] = Field(default_factory=list)
+    fact_check_retries: int = 0
+
+
 class ReportScores(BaseModel):
     identity_confidence: float
     credibility: float
@@ -80,6 +90,8 @@ class CompanyReport(BaseModel):
     sources: list[ReportSource]
     financial_intelligence: dict[str, Any] | None = None
     regulatory_news_intelligence: dict[str, Any] | None = None
+    validated_claims: list[dict[str, Any]] = Field(default_factory=list)
+    research_metadata: ReportMetadata | None = None
     limitations: list[str]
     disclaimer: str
 

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import enforce_legal_safe_language, sanitize_untrusted_text
 from app.db.models import Evidence
+from app.services.pipeline.curator import is_source_stale, normalize_source_url, rank_source_authority
 
 
 def create_evidence(
@@ -48,6 +49,9 @@ def create_evidence(
         related_score_factor=related_score_factor,
         is_primary_source=is_primary_source,
         content_hash=content_hash,
+        normalized_url=normalize_source_url(url)[:1024],
+        authority_rank=rank_source_authority(claim_type="general", source_type=source_type, url=url, is_primary_source=is_primary_source),
+        is_stale=is_source_stale(published_at),
     )
     db.add(ev)
     db.flush()

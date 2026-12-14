@@ -50,9 +50,23 @@ from app.services.agents.a8_regulatory import run_a8_regulatory_investigator
 from app.services.orchestrator.budget_manager import SharedResearchBudget
 from app.services.orchestrator.entity_resolver import resolve_company_entity
 from app.services.orchestrator.events import job_event_bus
+from app.services.orchestrator.quality_gate import (
+    MAX_RE_RESEARCH_ROUNDS,
+    apply_privacy_filter,
+    evaluate_research_quality_gate,
+    run_targeted_re_research,
+)
 from app.services.orchestrator.research_planner import create_research_plan
+from app.services.pipeline.claim_verifier import persist_claims_and_links, verify_and_extract_claims
 from app.services.pipeline.cross_verifier import ConflictDraft, run_cross_verification
-from app.services.pipeline.curator import CuratedSource, curate_sources, normalize_source_url
+from app.services.pipeline.fact_checker import fact_check_and_repair_report
+from app.services.pipeline.curator import (
+    CuratedSource,
+    collect_and_curate_job_evidence,
+    curate_sources,
+    enrich_curated_sources,
+    normalize_source_url,
+)
 from app.services.pipeline.report_content import build_company_report
 from app.services.pipeline.scoring import compute_deterministic_scores
 from app.services.pipeline.triage import TriageDraft, evaluate_triage
@@ -60,6 +74,14 @@ from app.services.providers.crawl import CrawledPage
 from app.services.providers.search import SearchHit
 
 logger = get_logger(__name__)
+
+def _merge_unique_list(left: list[str] | None, right: list[str] | None) -> list[str]:
+    merged: list[str] = []
+    for item in [*(left or []), *(right or [])]:
+        if item not in merged:
+            merged.append(item)
+    return merged
+
 
 class ResearchState(TypedDict, total=False):
     job_id: str
@@ -73,6 +95,7 @@ class ResearchState(TypedDict, total=False):
     lead_email: str
     lead_industry: str | None
     prior_runs_count: int
+    privacy_scrubbed: bool
     entity_resolution: dict[str, Any]
     research_plan: dict[str, Any]
     budget_snapshot: dict[str, Any]
@@ -82,21 +105,36 @@ class ResearchState(TypedDict, total=False):
     reputation_hits: list[SearchHit]
     legal_report: dict[str, Any]
     curated_sources: list[CuratedSource]
+    evidence_bundle: dict[str, Any]
     business_report: dict[str, Any]
     financial_report: dict[str, Any]
     regulatory_news_report: dict[str, Any]
     conflicts: list[ConflictDraft]
+    claim_summary: dict[str, Any]
+    quality_gate: dict[str, Any]
+    re_research_round: int
     risk_report: dict[str, Any]
     opportunity_report: dict[str, Any]
+    scorecard_draft: dict[str, Any]
+    triage_draft: dict[str, Any]
+    fact_check_passed: bool
     had_failures: Annotated[bool, or_]
     cancelled: Annotated[bool, or_]
+    agent_errors: Annotated[list[str], _merge_unique_list]
+    completed_stages: Annotated[list[str], _merge_unique_list]
+    targeted_queries_tried: Annotated[list[str], _merge_unique_list]
+
+
+def _remaining_budget_seconds(state: ResearchState) -> float:
+    started = state.get("started_monotonic")
+    budget = float(get_settings().research_job_budget_seconds)
+    if started is None:
+        return budget
+    return max(0.0, budget - (time.monotonic() - started))
 
 
 def _budget_exceeded(state: ResearchState) -> bool:
-    started = state.get("started_monotonic")
-    if started is None:
-        return False
-    return (time.monotonic() - started) > get_settings().research_job_budget_seconds
+    return _remaining_budget_seconds(state) <= 0.0
 
 
 def _max_pages_for_depth(depth: str) -> int:
@@ -260,8 +298,12 @@ def execute_research_workflow(
                 "lead_email": lead.contact_email if lead else "",
                 "lead_industry": (lead.industry if lead else company.industry),
                 "prior_runs_count": prior_count,
+                "re_research_round": 0,
                 "had_failures": False,
                 "cancelled": False,
+                "agent_errors": [],
+                "completed_stages": [],
+                "targeted_queries_tried": [],
             }
             attempt_no = job.retry_count + 1
 
@@ -274,6 +316,22 @@ def execute_research_workflow(
 
 
 def _build_langgraph(*, attempt_no: int) -> Any:
+    def node_privacy_filter(state: ResearchState) -> ResearchState:
+        scrubbed = apply_privacy_filter(
+            {
+                "company_name": state.get("company_name"),
+                "country": state.get("country"),
+                "supplied_website": state.get("supplied_website"),
+                "lead_industry": state.get("lead_industry"),
+                "contact_email": state.get("lead_email"),
+            }
+        )
+        return {
+            "privacy_scrubbed": True,
+            "completed_stages": ["privacy_filter"],
+            "company_name": scrubbed.get("company_name") or state["company_name"],
+        }
+
     def node_entity_resolution(state: ResearchState) -> ResearchState:
         job_uuid = uuid.UUID(state["job_id"])
         comp_uuid = uuid.UUID(state["company_id"])
@@ -519,6 +577,41 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     _update_job_progress(db, job, stage="A2_LEGAL_FAILED", progress_pct=50, partial_key="a2_legal", partial_value=fallback.model_dump())
                 return {"legal_report": fallback.model_dump(), "had_failures": True}
 
+    def node_collector(state: ResearchState) -> ResearchState:
+        if state.get("cancelled"):
+            return {}
+        job_uuid = uuid.UUID(state["job_id"])
+        w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
+        with SessionLocal() as db:
+            if _is_cancelled(db, job_uuid):
+                return {"cancelled": True}
+            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+            all_job_ev = list(
+                db.scalars(
+                    select(Evidence).where(
+                        Evidence.job_id == job_uuid,
+                        Evidence.retrieved_at >= ((job.started_at or job.created_at) if job else datetime.min.replace(tzinfo=timezone.utc)),
+                    )
+                ).all()
+            )
+            bundle = collect_and_curate_job_evidence(
+                company_name=state["company_name"],
+                official_domain=w_rep.domain,
+                evidence_rows=all_job_ev,
+            )
+            db.commit()
+            if job:
+                _update_job_progress(db, job, stage="COLLECTOR_DONE", progress_pct=55)
+        return {
+            "evidence_bundle": {
+                "independent_group_count": bundle.independent_group_count,
+                "excluded_irrelevant_ids": bundle.excluded_irrelevant_ids,
+                "syndicated_duplicate_ids": bundle.syndicated_duplicate_ids,
+                "stale_evidence_ids": bundle.stale_evidence_ids,
+            },
+            "completed_stages": ["collector"],
+        }
+
     def node_curator(state: ResearchState) -> ResearchState:
         if state.get("cancelled"):
             return {}
@@ -529,7 +622,10 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             official_domain=w_rep.domain,
             pages=state.get("pages") or [],
             search_hits_by_category={"reputation": state.get("reputation_hits") or []},
+            company_name=state.get("company_name"),
         )
+        if state.get("depth") != "quick":
+            curated = enrich_curated_sources(curated, max_enrich=2)
         lat = int((time.perf_counter() - t0) * 1000)
         with SessionLocal() as db:
             job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
@@ -770,7 +866,187 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             )
             if job:
                 _update_job_progress(db, job, stage="CROSS_VERIFIER_DONE", progress_pct=80)
-        return {"conflicts": conflicts}
+        return {"conflicts": conflicts, "completed_stages": ["cross_verifier"]}
+
+    def node_claim_verification(state: ResearchState) -> ResearchState:
+        if state.get("cancelled"):
+            return {}
+        job_uuid = uuid.UUID(state["job_id"])
+        comp_uuid = uuid.UUID(state["company_id"])
+        w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
+        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": state["country"], "coverage_status": "NOT_COVERED"})
+        r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
+        b_rep = BusinessActivityReport.model_validate(state.get("business_report") or {})
+        f_rep = FinancialReport.model_validate(state["financial_report"]) if state.get("financial_report") else None
+        rn_rep = RegulatoryNewsReport.model_validate(state["regulatory_news_report"]) if state.get("regulatory_news_report") else None
+        conflicts = state.get("conflicts") or []
+
+        with SessionLocal() as db:
+            if _is_cancelled(db, job_uuid):
+                return {"cancelled": True}
+            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+            all_job_ev = list(
+                db.scalars(
+                    select(Evidence).where(
+                        Evidence.job_id == job_uuid,
+                        Evidence.retrieved_at >= ((job.started_at or job.created_at) if job else datetime.min.replace(tzinfo=timezone.utc)),
+                    )
+                ).all()
+            )
+            ev_bundle = collect_and_curate_job_evidence(
+                company_name=state["company_name"],
+                official_domain=w_rep.domain,
+                evidence_rows=all_job_ev,
+            )
+            claim_summary = verify_and_extract_claims(
+                company_name=state["company_name"],
+                country=state["country"],
+                website_report=w_rep,
+                legal_report=l_rep,
+                reputation_report=r_rep,
+                business_report=b_rep,
+                financial_report=f_rep,
+                regulatory_news_report=rn_rep,
+                conflicts=conflicts,
+                bundle=ev_bundle,
+            )
+            persist_claims_and_links(db, company_id=comp_uuid, job_id=job_uuid, summary=claim_summary)
+            if job:
+                partial_now = dict(job.partial_results or {})
+                partial_now["claim_verification"] = {
+                    "total_claims": claim_summary.total_claims,
+                    "status_counts": claim_summary.status_counts,
+                    "contradictions": claim_summary.contradictions,
+                    "follow_up_tasks": [t.model_dump() for t in claim_summary.follow_up_tasks],
+                }
+                job.partial_results = partial_now
+                _update_job_progress(db, job, stage="CLAIM_VERIFICATION_DONE", progress_pct=82)
+            db.commit()
+        return {
+            "claim_summary": claim_summary.model_dump(),
+            "evidence_bundle": {
+                "independent_group_count": ev_bundle.independent_group_count,
+                "excluded_irrelevant_ids": ev_bundle.excluded_irrelevant_ids,
+                "syndicated_duplicate_ids": ev_bundle.syndicated_duplicate_ids,
+                "stale_evidence_ids": ev_bundle.stale_evidence_ids,
+            },
+            "completed_stages": ["claim_verification"],
+        }
+
+    def node_quality_gate(state: ResearchState) -> ResearchState:
+        if state.get("cancelled"):
+            return {}
+        job_uuid = uuid.UUID(state["job_id"])
+        w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
+        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": state["country"], "coverage_status": "NOT_COVERED"})
+        r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
+        b_rep = BusinessActivityReport.model_validate(state.get("business_report") or {})
+        er_res = EntityResolutionResult.model_validate(state["entity_resolution"]) if state.get("entity_resolution") else None
+        from app.schemas.research import ClaimVerificationSummary
+
+        c_sum = ClaimVerificationSummary.model_validate(state["claim_summary"]) if state.get("claim_summary") else None
+        conflicts = state.get("conflicts") or []
+        eb_data = state.get("evidence_bundle") or {}
+        from app.services.pipeline.curator import CollectedEvidenceBundle
+
+        ev_bundle = CollectedEvidenceBundle(
+            evidence_rows=[],
+            independent_group_count=int(eb_data.get("independent_group_count", 0)),
+            excluded_irrelevant_ids=list(eb_data.get("excluded_irrelevant_ids") or []),
+            syndicated_duplicate_ids=list(eb_data.get("syndicated_duplicate_ids") or []),
+            stale_evidence_ids=list(eb_data.get("stale_evidence_ids") or []),
+        )
+        with SessionLocal() as db:
+            if _is_cancelled(db, job_uuid):
+                return {"cancelled": True}
+            qg = evaluate_research_quality_gate(
+                entity_resolution=er_res,
+                website_report=w_rep,
+                legal_report=l_rep,
+                reputation_report=r_rep,
+                business_report=b_rep,
+                claim_summary=c_sum,
+                conflicts=conflicts,
+                bundle=ev_bundle,
+                re_research_round=int(state.get("re_research_round", 0)),
+                remaining_seconds=_remaining_budget_seconds(state),
+                has_provider_quota=not _budget_exceeded(state),
+            )
+            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+            if job:
+                partial_now = dict(job.partial_results or {})
+                partial_now["_checkpoint"] = {
+                    "execution_id": state["execution_id"],
+                    "re_research_round": int(state.get("re_research_round", 0)),
+                    "quality_sufficient": qg.sufficient,
+                    "completed_stages": state.get("completed_stages") or [],
+                }
+                job.partial_results = partial_now
+                _update_job_progress(db, job, stage="QUALITY_GATE_DONE", progress_pct=85)
+        return {
+            "quality_gate": {
+                "sufficient": qg.sufficient,
+                "reasons": qg.reasons,
+                "missing_categories": qg.missing_categories,
+                "missing_critical_claims": qg.missing_critical_claims,
+                "stages_to_retry": qg.stages_to_retry,
+                "reformulated_queries": qg.reformulated_queries,
+                "can_re_research": qg.can_re_research,
+            },
+            "completed_stages": ["quality_gate"],
+        }
+
+    def _route_quality_gate(state: ResearchState) -> str:
+        if state.get("cancelled"):
+            return "cancelled"
+        qg = state.get("quality_gate") or {}
+        if qg.get("can_re_research") and int(state.get("re_research_round", 0)) < MAX_RE_RESEARCH_ROUNDS and not _budget_exceeded(state):
+            return "targeted_re_research"
+        return "proceed"
+
+    def node_targeted_re_research(state: ResearchState) -> ResearchState:
+        if state.get("cancelled"):
+            return {}
+        job_uuid = uuid.UUID(state["job_id"])
+        comp_uuid = uuid.UUID(state["company_id"])
+        w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
+        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": state["country"], "coverage_status": "NOT_COVERED"})
+        r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
+        qg_dict = state.get("quality_gate") or {}
+        from app.services.orchestrator.quality_gate import QualityGateResult
+
+        qg = QualityGateResult(
+            sufficient=bool(qg_dict.get("sufficient", False)),
+            reasons=list(qg_dict.get("reasons") or []),
+            missing_categories=list(qg_dict.get("missing_categories") or []),
+            missing_critical_claims=list(qg_dict.get("missing_critical_claims") or []),
+            stages_to_retry=list(qg_dict.get("stages_to_retry") or []),
+            reformulated_queries=list(qg_dict.get("reformulated_queries") or []),
+            can_re_research=bool(qg_dict.get("can_re_research", False)),
+        )
+        with SessionLocal() as db:
+            if _is_cancelled(db, job_uuid):
+                return {"cancelled": True}
+            updates = run_targeted_re_research(
+                db,
+                company_id=comp_uuid,
+                job_id=job_uuid,
+                company_name=state["company_name"],
+                country=state["country"],
+                supplied_website=state.get("supplied_website"),
+                website_report=w_rep,
+                legal_report=l_rep,
+                reputation_report=r_rep,
+                quality_gate=qg,
+                tried_queries=set(state.get("targeted_queries_tried") or []),
+                depth=state.get("depth", "standard"),
+                re_research_round=int(state.get("re_research_round", 0)),
+            )
+            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+            if job:
+                _update_job_progress(db, job, stage=f"RE_RESEARCH_ROUND_{updates['re_research_round']}", progress_pct=85)
+        updates["completed_stages"] = [f"targeted_re_research_{updates['re_research_round']}"]
+        return updates
 
     def node_a5_a6(state: ResearchState) -> ResearchState:
         if state.get("cancelled"):
@@ -781,6 +1057,9 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": state["country"], "coverage_status": "NOT_COVERED"})
         r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
         b_rep = BusinessActivityReport.model_validate(state.get("business_report") or {})
+        f_rep = FinancialReport.model_validate(state["financial_report"]) if state.get("financial_report") else None
+        rn_rep = RegulatoryNewsReport.model_validate(state["regulatory_news_report"]) if state.get("regulatory_news_report") else None
+        er_res = EntityResolutionResult.model_validate(state["entity_resolution"]) if state.get("entity_resolution") else None
         conflicts = state.get("conflicts") or []
         had_failures = False
 
@@ -803,6 +1082,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     reputation_report=r_rep,
                     business_report=b_rep,
                     valid_evidence_ids=valid_ids,
+                    financial_report=f_rep,
                 )
                 try:
                     risk_rep, r_prov, r_model, r_tok = run_a5_risk_investigator(
@@ -816,6 +1096,9 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                         business_report=b_rep,
                         conflicts=conflicts,
                         valid_evidence_ids=valid_ids,
+                        financial_report=f_rep,
+                        regulatory_news_report=rn_rep,
+                        entity_resolution=er_res,
                     )
                     r_lat = int((time.perf_counter() - t0) * 1000)
                     _record_agent_run(
@@ -881,9 +1164,69 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 _update_job_progress(db, job, stage="A5_A6_DONE", progress_pct=90, partial_key="a5_risk", partial_value=risk_rep.model_dump())
                 _update_job_progress(db, job, stage="A5_A6_DONE", progress_pct=92, partial_key="a6_opportunity", partial_value=opp_rep.model_dump())
 
-        out: ResearchState = {"risk_report": risk_rep.model_dump(), "opportunity_report": opp_rep.model_dump()}
+        out: ResearchState = {
+            "risk_report": risk_rep.model_dump(),
+            "opportunity_report": opp_rep.model_dump(),
+            "completed_stages": ["a5_a6"],
+        }
         if had_failures:
             out["had_failures"] = True
+        return out
+
+    def node_scoring_triage(state: ResearchState) -> ResearchState:
+        if state.get("cancelled"):
+            return {}
+        job_uuid = uuid.UUID(state["job_id"])
+        with SessionLocal() as db:
+            if _is_cancelled(db, job_uuid):
+                return {"cancelled": True}
+            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+            if job:
+                _update_job_progress(db, job, stage="SCORING_TRIAGE_DONE", progress_pct=94)
+        return {"completed_stages": ["scoring_triage"]}
+
+    def node_report_generation(state: ResearchState) -> ResearchState:
+        if state.get("cancelled"):
+            return {}
+        job_uuid = uuid.UUID(state["job_id"])
+        with SessionLocal() as db:
+            if _is_cancelled(db, job_uuid):
+                return {"cancelled": True}
+            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+            if job:
+                _update_job_progress(db, job, stage="REPORT_GENERATION_DONE", progress_pct=96)
+        return {"completed_stages": ["report_generation"]}
+
+    def node_final_fact_check(state: ResearchState) -> ResearchState:
+        if state.get("cancelled"):
+            return {}
+        job_uuid = uuid.UUID(state["job_id"])
+        w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
+        l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": state["country"], "coverage_status": "NOT_COVERED"})
+        r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
+        f_rep = FinancialReport.model_validate(state.get("financial_report") or {})
+        rn_rep = RegulatoryNewsReport.model_validate(state.get("regulatory_news_report") or {})
+        rk_rep = RiskReport.model_validate(state.get("risk_report") or {})
+        op_rep = OpportunityReport.model_validate(state.get("opportunity_report") or {})
+
+        with SessionLocal() as db:
+            if _is_cancelled(db, job_uuid):
+                return {"cancelled": True}
+            valid_ids = {str(eid) for eid in db.scalars(select(Evidence.id).where(Evidence.job_id == job_uuid)).all()}
+            cited_ids = {
+                eid
+                for rep in (w_rep, l_rep, r_rep, f_rep, rn_rep, rk_rep, op_rep)
+                for eid in rep.evidence_ids
+            }
+            invented = [eid for eid in cited_ids if eid not in valid_ids]
+            fact_ok = not bool(invented)
+            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+            if job:
+                _update_job_progress(db, job, stage="FINAL_FACT_CHECK_DONE", progress_pct=98)
+        out: ResearchState = {"fact_check_passed": fact_ok, "completed_stages": ["final_fact_check"]}
+        if not fact_ok:
+            out["had_failures"] = True
+            out["agent_errors"] = [f"Final fact-check detected unpersisted citation(s): {invented[:3]}"]
         return out
 
     def node_finalize(state: ResearchState) -> ResearchState:
@@ -914,6 +1257,41 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             rn_rep = RegulatoryNewsReport.model_validate(state.get("regulatory_news_report") or {})
             current_ids = {uuid.UUID(eid) for report in (w_rep, l_rep, r_rep, f_rep, rn_rep) for eid in report.evidence_ids}
             ev_rows = list(db.scalars(select(Evidence).where(Evidence.job_id == job_uuid, Evidence.id.in_(current_ids))).all())
+            if not state.get("claim_summary"):
+                all_job_ev = list(
+                    db.scalars(
+                        select(Evidence).where(
+                            Evidence.job_id == job_uuid,
+                            Evidence.retrieved_at >= (job.started_at or job.created_at),
+                        )
+                    ).all()
+                )
+                ev_bundle = collect_and_curate_job_evidence(
+                    company_name=state["company_name"],
+                    official_domain=w_rep.domain,
+                    evidence_rows=all_job_ev,
+                )
+                claim_summary = verify_and_extract_claims(
+                    company_name=state["company_name"],
+                    country=state["country"],
+                    website_report=w_rep,
+                    legal_report=l_rep,
+                    reputation_report=r_rep,
+                    business_report=b_rep,
+                    financial_report=f_rep,
+                    regulatory_news_report=rn_rep,
+                    conflicts=conflicts,
+                    bundle=ev_bundle,
+                )
+                persist_claims_and_links(db, company_id=comp_uuid, job_id=job_uuid, summary=claim_summary)
+                partial_now = dict(job.partial_results or {})
+                partial_now["claim_verification"] = {
+                    "total_claims": claim_summary.total_claims,
+                    "status_counts": claim_summary.status_counts,
+                    "contradictions": claim_summary.contradictions,
+                    "follow_up_tasks": [t.model_dump() for t in claim_summary.follow_up_tasks],
+                }
+                job.partial_results = partial_now
             meaningful_evidence = any(
                 ev.source_type == "official_website" and ev.verification_status == "VERIFIED" and ev.excerpt.strip()
                 or ev.source_type.startswith("registry_") and ev.verification_status == "VERIFIED"
@@ -939,8 +1317,16 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 opportunity_report=op_rep,
                 conflicts=conflicts,
                 total_evidence_count=len({normalize_source_url(ev.url) for ev in ev_rows if ev.verification_status != "UNVERIFIED"}),
+                evidence_items=ev_rows,
+                regulatory_news_report=rn_rep,
             )
-            triage_draft = evaluate_triage(score_draft, l_rep, conflicts)
+            triage_draft = evaluate_triage(
+                score_draft,
+                l_rep,
+                conflicts,
+                risk_report=rk_rep,
+                regulatory_news_report=rn_rep,
+            )
             er_state = state.get("entity_resolution")
             if er_state:
                 er_res = EntityResolutionResult.model_validate(er_state)
@@ -1017,19 +1403,41 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             db.expire(sc, ["factors"])
 
             conflict_rows = list(db.scalars(select(Conflict).where(Conflict.job_id == job_uuid, Conflict.created_at >= job.started_at)).all())
-            from app.db.models import RiskFlag
+            from app.db.models import Claim, RiskFlag
 
             rf_rows = list(db.scalars(select(RiskFlag).where(RiskFlag.job_id == job_uuid, RiskFlag.created_at >= job.started_at)).all())
-            report = build_company_report(
-                company=company,
-                job=job,
-                scorecard=sc,
-                triage=td,
+            claim_rows = list(db.scalars(select(Claim).where(Claim.job_id == job_uuid)).all())
+            provs_used = list(db.scalars(select(AgentRun.provider).where(AgentRun.job_id == job_uuid, AgentRun.provider.is_not(None))).all())
+            fc_outcome = fact_check_and_repair_report(
+                lambda do_edit: build_company_report(
+                    company=company,
+                    job=job,
+                    scorecard=sc,
+                    triage=td,
+                    evidence_items=ev_rows,
+                    conflicts=conflict_rows,
+                    risk_flags=rf_rows,
+                    edit=do_edit,
+                    claims=claim_rows,
+                    providers_used=provs_used,
+                ),
                 evidence_items=ev_rows,
-                conflicts=conflict_rows,
-                risk_flags=rf_rows,
-                edit=True,
+                company_id=str(comp_uuid),
+                expected_scores={
+                    "identity_confidence": score_draft.identity_confidence,
+                    "credibility": score_draft.credibility,
+                    "risk": score_draft.risk,
+                    "opportunity": score_draft.opportunity,
+                    "research_coverage": score_draft.research_coverage,
+                },
+                expected_triage=(triage_draft.tier, triage_draft.action),
+                max_retries=1,
             )
+            report = fc_outcome.report
+            if not fc_outcome.passed and job.status == "COMPLETED":
+                job.status = "PARTIAL"
+                job.current_stage = "PARTIAL"
+                job.error_message = job.error_message or "Final fact-check flagged unsupported items; published partial report."
 
             db.add(
                 Report(
@@ -1097,29 +1505,53 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         return state
 
     builder = StateGraph(ResearchState)
+    builder.add_node("privacy_filter", node_privacy_filter)
     builder.add_node("entity_resolution", node_entity_resolution)
     builder.add_node("research_planner", node_research_planner)
     builder.add_node("a1_website", node_a1)
     builder.add_node("a3_reputation", node_a3)
     builder.add_node("a2_legal", node_a2)
+    builder.add_node("collector", node_collector)
     builder.add_node("curator", node_curator)
     builder.add_node("a4_business", node_a4)
     builder.add_node("a7_a8", node_a7_a8)
     builder.add_node("cross_verifier", node_cross_verifier)
+    builder.add_node("claim_verification", node_claim_verification)
+    builder.add_node("quality_gate", node_quality_gate)
+    builder.add_node("targeted_re_research", node_targeted_re_research)
     builder.add_node("a5_a6", node_a5_a6)
+    builder.add_node("scoring_triage", node_scoring_triage)
+    builder.add_node("report_generation", node_report_generation)
+    builder.add_node("final_fact_check", node_final_fact_check)
     builder.add_node("finalize", node_finalize)
 
+    builder.add_edge(START, "privacy_filter")
     builder.add_edge(START, "entity_resolution")
-    builder.add_edge("entity_resolution", "research_planner")
+    builder.add_edge(["privacy_filter", "entity_resolution"], "research_planner")
     builder.add_edge("research_planner", "a1_website")
     builder.add_edge("a1_website", "a3_reputation")
     builder.add_edge("a1_website", "a2_legal")
-    builder.add_edge(["a2_legal", "a3_reputation"], "curator")
+    builder.add_edge(["a2_legal", "a3_reputation"], "collector")
+    builder.add_edge("collector", "curator")
     builder.add_edge("curator", "a4_business")
     builder.add_edge("a4_business", "a7_a8")
     builder.add_edge("a7_a8", "cross_verifier")
-    builder.add_edge("cross_verifier", "a5_a6")
-    builder.add_edge("a5_a6", "finalize")
+    builder.add_edge("cross_verifier", "claim_verification")
+    builder.add_edge("claim_verification", "quality_gate")
+    builder.add_conditional_edges(
+        "quality_gate",
+        _route_quality_gate,
+        {
+            "targeted_re_research": "targeted_re_research",
+            "proceed": "a5_a6",
+            "cancelled": END,
+        },
+    )
+    builder.add_edge("targeted_re_research", "collector")
+    builder.add_edge("a5_a6", "scoring_triage")
+    builder.add_edge("scoring_triage", "report_generation")
+    builder.add_edge("report_generation", "final_fact_check")
+    builder.add_edge("final_fact_check", "finalize")
     builder.add_edge("finalize", END)
 
     return builder.compile()

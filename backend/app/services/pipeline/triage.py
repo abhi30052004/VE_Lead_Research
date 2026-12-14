@@ -3,9 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from app.core.config import get_settings
-from app.schemas.research import LegalReport
+from app.schemas.research import LegalReport, RegulatoryNewsReport, RiskReport
 from app.services.pipeline.cross_verifier import ConflictDraft
 from app.services.pipeline.scoring import ScorecardDraft
+
+TRIAGE_RULE_VERSION = "2026.12.phase9"
 
 
 @dataclass
@@ -14,19 +16,24 @@ class TriageDraft:
     action: str  # PROCEED | REVIEW | ESCALATE
     insufficient_data: bool
     rule_fired: str
+    rule_version: str = TRIAGE_RULE_VERSION
 
 
 def evaluate_triage(
     scorecard: ScorecardDraft,
     legal_report: LegalReport,
     conflicts: list[ConflictDraft],
+    risk_report: RiskReport | None = None,
+    regulatory_news_report: RegulatoryNewsReport | None = None,
 ) -> TriageDraft:
     """
-    Deterministic triage engine evaluating exact configured rules.
-    High opportunity never lowers risk or overrides High risk.
+    Deterministic triage engine evaluating provisional configured rules.
+    High opportunity never lowers risk or overrides High risk / identity uncertainty.
     """
     settings = get_settings()
-    has_official_warning = bool(legal_report.official_warnings)
+    has_official_warning = bool(legal_report.official_warnings) or bool(
+        regulatory_news_report and regulatory_news_report.material_regulatory_actions
+    )
     material_conflicts = [c for c in conflicts if c.severity in ("MEDIUM", "HIGH")]
 
     # Rule 1: Official warning with identity confidence >= 80
@@ -46,6 +53,20 @@ def evaluate_triage(
             insufficient_data=False,
             rule_fired=f"RULE_2_RISK_GE_{settings.triage_high_risk_threshold}",
         )
+
+    # Rule 2B: Serious evidence-backed findings escalated by A5
+    if risk_report is not None and risk_report.escalation_recommended:
+        has_high_escalated = any(
+            f.escalate_for_review and f.severity == "HIGH" and f.status == "PRESENT"
+            for f in risk_report.flags
+        )
+        if has_high_escalated:
+            return TriageDraft(
+                tier="HIGH",
+                action="ESCALATE",
+                insufficient_data=False,
+                rule_fired="RULE_2B_SERIOUS_EVIDENCE_BACKED_RISK",
+            )
 
     # Rule 3: Risk 35-64 or material conflicts
     if scorecard.risk >= settings.triage_medium_risk_threshold or bool(material_conflicts):

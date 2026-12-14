@@ -99,7 +99,7 @@ export const DashboardPage: React.FC = () => {
       {health.data && !queueDegraded && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs text-emerald-900">
           <span>
-            <b>Queue Healthy:</b> Broker connected · Worker: <b>{health.data.worker.detail}</b>
+            <b>System Healthy:</b> Neon DB: <b>{health.data.database ? "Connected" : "Unavailable"}</b> · Broker connected · Worker: <b>{health.data.worker.detail}</b>
           </span>
           <span>
             Active tasks: <b>{health.data.worker.active_tasks}</b> · Pending outbox: <b>{health.data.outbox.pending}</b>

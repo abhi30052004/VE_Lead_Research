@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, Uuid
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, JSONType, utcnow
@@ -166,6 +166,12 @@ class Evidence(Base):
     related_score_factor: Mapped[str | None] = mapped_column(String(96), nullable=True)
     is_primary_source: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    normalized_url: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    dedup_group_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_syndicated_duplicate: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    entity_relevance_score: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+    authority_rank: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
+    is_stale: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     job: Mapped[ResearchJob] = relationship(back_populates="evidence_items")
@@ -281,6 +287,46 @@ class RiskFlag(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     job: Mapped[ResearchJob] = relationship(back_populates="risk_flags")
+
+
+class Claim(Base):
+    __tablename__ = "claims"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    company_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    job_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("research_jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+    claim_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    subject: Mapped[str] = mapped_column(String(255), nullable=False)
+    claim_text: Mapped[str] = mapped_column(Text, nullable=False)
+    normalized_value: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    verification_status: Mapped[str] = mapped_column(String(32), nullable=False, default="UNVERIFIED", index=True)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
+    source_agent: Mapped[str] = mapped_column(String(48), nullable=False, default="SYSTEM")
+    independent_source_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    validation_notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    metadata_json: Mapped[dict[str, Any]] = mapped_column("metadata", JSONType, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    evidence_links: Mapped[list[ClaimEvidence]] = relationship(back_populates="claim", cascade="all, delete-orphan")
+
+
+class ClaimEvidence(Base):
+    __tablename__ = "claim_evidence"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    claim_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("claims.id", ondelete="CASCADE"), nullable=False, index=True)
+    evidence_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("evidence.id", ondelete="CASCADE"), nullable=False, index=True)
+    relationship_type: Mapped[str] = mapped_column(String(32), nullable=False, default="SUPPORTS")
+    authority_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
+    support_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
+    rationale: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    claim: Mapped[Claim] = relationship(back_populates="evidence_links")
+
+    __table_args__ = (
+        UniqueConstraint("claim_id", "evidence_id", name="uq_claim_evidence_pair"),
+    )
 
 
 class Scorecard(Base):

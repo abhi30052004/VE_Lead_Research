@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.deps import get_request_id, require_role
 from app.core.config import get_settings
-from app.db.models import OutboxEvent, ResearchJob, User
+from app.db.models import Claim, Company, Evidence, Lead, OutboxEvent, Report, ResearchJob, SourceFetch, User
 from app.db.session import check_database_readiness, get_db, run_with_db_retry
 from app.schemas.common import ok_response
 from app.services.orchestrator.outbox import check_redis_endpoint
@@ -240,6 +240,37 @@ def admin_diagnostics(
                 "redis": settings.mask_url(settings.redis_url),
                 "celery_broker": settings.mask_url(settings.celery_broker_url),
                 "celery_result_backend": settings.mask_url(settings.celery_result_backend),
+            },
+        },
+        request_id=get_request_id(request),
+    )
+
+
+@router.get("/db-usage")
+def database_usage(
+    request: Request,
+    _user: User = Depends(require_role("viewer")),
+    db: Session = Depends(get_db),
+):
+    """Report Neon PostgreSQL table row counts and retention policy configuration."""
+    settings = get_settings()
+    tables = {
+        "companies": int(db.scalar(select(func.count(Company.id))) or 0),
+        "leads": int(db.scalar(select(func.count(Lead.id))) or 0),
+        "research_jobs": int(db.scalar(select(func.count(ResearchJob.id))) or 0),
+        "evidence": int(db.scalar(select(func.count(Evidence.id))) or 0),
+        "claims": int(db.scalar(select(func.count(Claim.id))) or 0),
+        "reports": int(db.scalar(select(func.count(Report.id))) or 0),
+        "source_fetches": int(db.scalar(select(func.count(SourceFetch.id))) or 0),
+        "outbox_events": int(db.scalar(select(func.count(OutboxEvent.id))) or 0),
+    }
+    return ok_response(
+        {
+            "database_endpoint": settings.mask_url(settings.database_url),
+            "tables": tables,
+            "retention": {
+                "raw_fetch_retention_days": settings.raw_fetch_retention_days,
+                "research_history_retention_days": settings.research_history_retention_days,
             },
         },
         request_id=get_request_id(request),

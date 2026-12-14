@@ -8,10 +8,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.security import enforce_legal_safe_language, wrap_untrusted_content
-from app.db.models import Company, Conflict, Evidence, Report, ResearchJob, RiskFlag, Scorecard, TriageDecision
+from app.db.models import AgentRun, Claim, Company, Conflict, Evidence, Report, ResearchJob, RiskFlag, Scorecard, TriageDecision
 from app.schemas.reports import (
     CompanyReport, ReportCompany, ReportDecision, ReportEditorialSelection, ReportFinding, ReportJob,
-    ReportScores, ReportSection, ReportSource, Verification,
+    ReportMetadata, ReportScores, ReportSection, ReportSource, Verification,
 )
 from app.schemas.research import (
     BusinessActivityReport,
@@ -157,6 +157,7 @@ def _editorial_summary(candidates: list[ReportFinding], *, edit: bool) -> list[R
 def build_company_report(
     *, company: Company, job: ResearchJob, scorecard: Scorecard | None, triage: TriageDecision | None,
     evidence_items: list[Evidence], conflicts: list[Conflict], risk_flags: list[RiskFlag], edit: bool = False,
+    claims: list[Claim] | None = None, providers_used: list[str] | None = None,
 ) -> CompanyReport:
     partial = job.partial_results or {}
     website = WebsiteReport.model_validate(partial.get("a1_website") or {})
@@ -360,6 +361,27 @@ def build_company_report(
         ref for item in highlights + checks + [item for section in sections for item in section.findings]
         for ref in item.references
     ))[:6]
+    duration_sec: float | None = None
+    if job.started_at and job.completed_at:
+        duration_sec = round(max(0.0, (job.completed_at - job.started_at).total_seconds()), 2)
+    validated_claims_out = [
+        {
+            "claim_type": c.claim_type,
+            "subject": c.subject,
+            "claim_text": c.claim_text,
+            "normalized_value": c.normalized_value,
+            "verification_status": c.verification_status,
+            "confidence": c.confidence,
+            "independent_source_count": c.independent_source_count,
+        }
+        for c in (claims or [])
+    ]
+    metadata_out = ReportMetadata(
+        research_date=job.completed_at or job.created_at,
+        duration_seconds=duration_sec,
+        completion_status=job.status,
+        providers_used=list(dict.fromkeys(p for p in (providers_used or []) if p and p != "disabled")),
+    )
     return CompanyReport(
         generated_at=job.completed_at or job.created_at,
         company=ReportCompany(id=str(company.id), name=company.name, domain=company.domain, country=company.country, industry=company.industry),
@@ -369,6 +391,8 @@ def build_company_report(
         score_factors=factors, triage=_decision(triage), important_sources=important, sources=sources,
         financial_intelligence=financial.model_dump(mode="json") if financial is not None else None,
         regulatory_news_intelligence=reg_news.model_dump(mode="json") if reg_news is not None else None,
+        validated_claims=validated_claims_out,
+        research_metadata=metadata_out,
         limitations=list(dict.fromkeys(limitations)), disclaimer=DISCLAIMER,
     )
 
@@ -389,9 +413,13 @@ def load_company_report(db: Session, job: ResearchJob, company: Company) -> Comp
     cutoff = job.started_at or job.created_at
     current = job.status != "QUEUED"
     scorecard = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id)) if finalized else None
+    claims = list(db.scalars(select(Claim).where(Claim.job_id == job.id))) if current else []
+    provs = list(db.scalars(select(AgentRun.provider).where(AgentRun.job_id == job.id, AgentRun.provider.is_not(None)))) if current else []
     return build_company_report(
         company=company, job=job, scorecard=scorecard, triage=decision,
         evidence_items=list(db.scalars(select(Evidence).where(Evidence.job_id == job.id, Evidence.retrieved_at >= cutoff))) if current else [],
         conflicts=list(db.scalars(select(Conflict).where(Conflict.job_id == job.id, Conflict.created_at >= cutoff))) if current else [],
         risk_flags=list(db.scalars(select(RiskFlag).where(RiskFlag.job_id == job.id, RiskFlag.created_at >= cutoff))) if current else [],
+        claims=claims,
+        providers_used=provs,
     )

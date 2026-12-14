@@ -104,7 +104,17 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
       </section>
 
       <section>
-        <h3 className="mb-2 text-base font-semibold text-slate-900">Risk assessment and recommendation</h3>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-base font-semibold text-slate-900">Risk assessment and recommendation</h3>
+          {report.research_metadata && (
+            <span className="text-xs text-slate-500">
+              Completed: {report.research_metadata.completion_status}
+              {report.research_metadata.duration_seconds !== null ? ` · ${report.research_metadata.duration_seconds}s` : ""}
+              {report.research_metadata.providers_used.length > 0 ? ` · Providers: ${report.research_metadata.providers_used.join(", ")}` : ""}
+              {` · Fact-check: ${report.research_metadata.fact_check_passed ? "Passed" : "Partial"}`}
+            </span>
+          )}
+        </div>
         {report.triage ? (
           <div className="space-y-2">
             <TriageBadge tier={report.triage.tier} action={report.triage.action} insufficientData={report.triage.insufficient_data} />

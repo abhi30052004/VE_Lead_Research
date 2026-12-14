@@ -68,9 +68,19 @@ def render_markdown_report(report: CompanyReport) -> str:
             rows.append(f"| **{_md(item.label)}** — {_md(item.detail)} | {_md(_assessment(item))} | {refs or '—'} |")
         return rows + [""]
 
-    lines = [f"# Company Intelligence Report — {_md(report.company.name)}", "", _md(_overview(report)), "",
-             "## Executive summary", "", *table(report.executive_summary),
-             "## Risk assessment and recommendation", "", *(_md(line) + "  " for line in _decision_lines(report)), ""]
+    lines = [f"# Company Intelligence Report — {_md(report.company.name)}", "", _md(_overview(report)), ""]
+    if report.research_metadata:
+        meta = report.research_metadata
+        dur = f"{meta.duration_seconds:g}s" if meta.duration_seconds is not None else "N/A"
+        provs = ", ".join(meta.providers_used) if meta.providers_used else "deterministic"
+        lines.extend([
+            f"*Research date:* {meta.research_date.date().isoformat()} · *Duration:* {dur} · "
+            f"*Status:* {meta.completion_status} · *Providers:* {_md(provs)} · "
+            f"*Fact-check:* {'Passed' if meta.fact_check_passed else 'Partial'}",
+            "",
+        ])
+    lines.extend(["## Executive summary", "", *table(report.executive_summary),
+             "## Risk assessment and recommendation", "", *(_md(line) + "  " for line in _decision_lines(report)), ""])
     if report.scores:
         lines.extend(["| Metric | Score / 100 |", "|---|---:|"])
         for key, label in SCORE_LABELS.items():
@@ -172,6 +182,18 @@ def render_pdf_report(report: CompanyReport) -> bytes:
 
     story.append(paragraph("Company Intelligence Report", title))
     story.append(paragraph(f"{report.company.name} · {_overview(report)}"))
+    if report.research_metadata:
+        meta = report.research_metadata
+        dur = f"{meta.duration_seconds:g}s" if meta.duration_seconds is not None else "N/A"
+        provs = ", ".join(meta.providers_used) if meta.providers_used else "deterministic"
+        story.append(
+            paragraph(
+                f"Research date: {meta.research_date.date().isoformat()} · Duration: {dur} · "
+                f"Status: {meta.completion_status} · Providers: {provs} · "
+                f"Fact-check: {'Passed' if meta.fact_check_passed else 'Partial'}",
+                caption,
+            )
+        )
     findings_table("Executive summary", report.executive_summary)
     story.append(paragraph("Risk assessment and recommendation", heading))
     for line in _decision_lines(report):

@@ -276,6 +276,16 @@ export interface CompanyReportData {
     resolved_matters?: string[];
     absence_caveat?: string;
   } | null;
+  validated_claims?: Record<string, unknown>[];
+  research_metadata?: {
+    research_date: string;
+    duration_seconds: number | null;
+    completion_status: string;
+    providers_used: string[];
+    fact_check_passed: boolean;
+    fact_check_issues: string[];
+    fact_check_retries: number;
+  } | null;
   limitations: string[];
   disclaimer: string;
 }
@@ -337,12 +347,44 @@ export interface EvidenceItem {
   title: string;
   summary: string;
   url: string;
+  normalized_url?: string;
   source_type: string;
   excerpt: string;
   verification_status: string;
   confidence: number;
   is_primary_source: boolean;
+  dedup_group_id?: string | null;
+  is_syndicated_duplicate?: boolean;
+  entity_relevance_score?: number;
+  authority_rank?: number;
+  is_stale?: boolean;
+  published_at?: string | null;
   retrieved_at: string;
+}
+
+export interface ClaimEvidenceLinkItem {
+  evidence_id: string;
+  relationship_type: string;
+  authority_score: number;
+  support_score: number;
+  rationale: string;
+}
+
+export interface ClaimItem {
+  id: string;
+  company_id: string;
+  job_id: string;
+  claim_type: string;
+  subject: string;
+  claim_text: string;
+  normalized_value: string | null;
+  verification_status: string;
+  confidence: number;
+  source_agent: string;
+  independent_source_count: number;
+  validation_notes: string;
+  evidence_links: ClaimEvidenceLinkItem[];
+  created_at: string;
 }
 
 export interface ConflictItem {
@@ -473,7 +515,20 @@ export const api = {
       body: JSON.stringify({ company_id: companyId, depth }),
     }),
   getResearchJob: (jobId: string) => request<ResearchJobDetail>(`/research/${jobId}?include_details=false`),
-  getJobEvidence: (jobId: string) => request<EvidenceItem[]>(`/research/${jobId}/evidence`),
+  getJobEvidence: (
+    jobId: string,
+    params?: { q?: string; agent?: string; verification_status?: string; exclude_duplicates?: boolean }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set("q", params.q);
+    if (params?.agent) qs.set("agent", params.agent);
+    if (params?.verification_status) qs.set("verification_status", params.verification_status);
+    if (params?.exclude_duplicates) qs.set("exclude_duplicates", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<EvidenceItem[]>(`/research/${jobId}/evidence${suffix}`);
+  },
+  getJobClaims: (jobId: string) => request<ClaimItem[]>(`/research/${jobId}/claims`),
+  getJobConflicts: (jobId: string) => request<ConflictItem[]>(`/research/${jobId}/conflicts`),
   retryResearchJob: (jobId: string) =>
     request<{ job_id: string; status: string; retry_count: number }>(`/research/${jobId}/retry`, { method: "POST" }),
   cancelResearchJob: (jobId: string) =>

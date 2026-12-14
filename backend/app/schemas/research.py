@@ -145,11 +145,18 @@ class RiskFlagOut(BaseModel):
     description: str
     evidence_ids: list[str] = Field(default_factory=list)
     confidence: float = 0.5
+    signal_type: Literal["NEGATIVE_EVIDENCE", "TECHNICAL_UNCERTAINTY", "CONFLICT", "UNSUPPORTED_CLAIM"] = "NEGATIVE_EVIDENCE"
+    evidence_strength: Literal["STRONG", "MODERATE", "WEAK", "NONE"] = "MODERATE"
+    escalate_for_review: bool = False
 
 
 class RiskReport(BaseModel):
     flags: list[RiskFlagOut] = Field(default_factory=list)
     unknown_items: list[str] = Field(default_factory=list)
+    technical_uncertainties: list[str] = Field(default_factory=list)
+    unsupported_claims: list[str] = Field(default_factory=list)
+    escalation_recommended: bool = False
+    escalation_reasons: list[str] = Field(default_factory=list)
     summary: str = ""
     evidence_ids: list[str] = Field(default_factory=list)
     model_used: str | None = None
@@ -158,9 +165,14 @@ class RiskReport(BaseModel):
 class OpportunityRecommendation(BaseModel):
     service_area: str
     suitability: Literal["HIGH", "MEDIUM", "LOW"]
-    reasoning: str
-    confidence: float
+    observed_signal: str = ""
+    potential_requirement: str = ""
+    suggested_sales_approach: str = ""
+    reasoning: str = ""
+    confidence: float = 0.5
+    confidence_level: Literal["HIGH", "MEDIUM", "LOW"] = "MEDIUM"
     evidence_ids: list[str] = Field(default_factory=list)
+    assumptions_and_limitations: list[str] = Field(default_factory=list)
 
 
 class OpportunityReport(BaseModel):
@@ -172,6 +184,7 @@ class OpportunityReport(BaseModel):
     hiring_potential: str = "Unknown"
     outsourcing_suitability: Literal["HIGH", "MEDIUM", "LOW", "UNKNOWN"] = "UNKNOWN"
     recommendations: list[OpportunityRecommendation] = Field(default_factory=list)
+    assumptions_and_limitations: list[str] = Field(default_factory=list)
     evidence_ids: list[str] = Field(default_factory=list)
     model_used: str | None = None
 
@@ -386,6 +399,54 @@ class FinancialReport(BaseModel):
     evidence_ids: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     model_used: str | None = None
+
+
+ClaimVerificationStatus = Literal[
+    "VERIFIED",
+    "CORROBORATED",
+    "SELF_REPORTED",
+    "INFERRED",
+    "CONFLICTING",
+    "UNVERIFIED",
+    "NOT_AVAILABLE",
+]
+
+
+class ClaimEvidenceLinkOut(BaseModel):
+    evidence_id: str
+    relationship_type: Literal["SUPPORTS", "CONTRADICTS", "SELF_REPORTS", "MENTIONS"] = "SUPPORTS"
+    authority_score: float = 0.5
+    support_score: float = 0.5
+    rationale: str = ""
+
+
+class ClaimOut(BaseModel):
+    claim_type: str
+    subject: str
+    claim_text: str
+    normalized_value: str | None = None
+    verification_status: ClaimVerificationStatus = "UNVERIFIED"
+    confidence: float = 0.5
+    source_agent: str = "SYSTEM"
+    independent_source_count: int = 0
+    validation_notes: str = ""
+    evidence_links: list[ClaimEvidenceLinkOut] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class FollowUpResearchTask(BaseModel):
+    reason: str
+    target_field: str
+    suggested_query: str
+    priority: int = Field(default=5, ge=1, le=10)
+
+
+class ClaimVerificationSummary(BaseModel):
+    total_claims: int = 0
+    status_counts: dict[str, int] = Field(default_factory=dict)
+    claims: list[ClaimOut] = Field(default_factory=list)
+    contradictions: list[str] = Field(default_factory=list)
+    follow_up_tasks: list[FollowUpResearchTask] = Field(default_factory=list)
 
 
 class RegulatoryNewsItem(BaseModel):

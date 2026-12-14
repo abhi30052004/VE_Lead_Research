@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, defer, load_only
 from sse_starlette.sse import EventSourceResponse
 
@@ -15,6 +15,8 @@ from app.core.config import get_settings
 from app.db.models import (
     AgentRun,
     AuditLog,
+    Claim,
+    ClaimEvidence,
     Company,
     Conflict,
     Evidence,
@@ -481,6 +483,8 @@ def get_job_evidence(
     request: Request,
     agent: str | None = Query(default=None),
     verification_status: str | None = Query(default=None),
+    q: str | None = Query(default=None, max_length=200),
+    exclude_duplicates: bool = Query(default=False),
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     _user: User = Depends(require_role("viewer")),
@@ -491,6 +495,26 @@ def get_job_evidence(
         stmt = stmt.where(Evidence.agent == agent)
     if verification_status:
         stmt = stmt.where(Evidence.verification_status == verification_status)
+    if exclude_duplicates:
+        stmt = stmt.where(Evidence.is_syndicated_duplicate.is_(False))
+    if q and q.strip():
+        term = q.strip()
+        dialect_name = db.bind.dialect.name if db.bind is not None else ""
+        if dialect_name == "postgresql":
+            tsv = func.to_tsvector(
+                "english",
+                func.coalesce(Evidence.title, "") + " " + func.coalesce(Evidence.summary, "") + " " + func.coalesce(Evidence.excerpt, ""),
+            )
+            stmt = stmt.where(tsv.op("@@")(func.plainto_tsquery("english", term)))
+        else:
+            like_term = f"%{term}%"
+            stmt = stmt.where(
+                or_(
+                    Evidence.title.ilike(like_term),
+                    Evidence.summary.ilike(like_term),
+                    Evidence.excerpt.ilike(like_term),
+                )
+            )
     rows = list(db.scalars(stmt.offset(offset).limit(limit)).all())
     return ok_response(
         [
@@ -502,18 +526,80 @@ def get_job_evidence(
                 "title": e.title,
                 "summary": e.summary,
                 "url": e.url,
+                "normalized_url": e.normalized_url,
                 "source_type": e.source_type,
                 "excerpt": e.excerpt,
                 "verification_status": e.verification_status,
                 "confidence": e.confidence,
                 "related_score_factor": e.related_score_factor,
                 "is_primary_source": e.is_primary_source,
+                "dedup_group_id": e.dedup_group_id,
+                "is_syndicated_duplicate": e.is_syndicated_duplicate,
+                "entity_relevance_score": e.entity_relevance_score,
+                "authority_rank": e.authority_rank,
+                "is_stale": e.is_stale,
+                "published_at": e.published_at.isoformat() if e.published_at else None,
                 "retrieved_at": e.retrieved_at.isoformat(),
             }
             for e in rows
         ],
         request_id=get_request_id(request),
         meta={"count": len(rows), "limit": limit, "offset": offset},
+    )
+
+
+@router.get("/{job_id}/claims")
+def get_job_claims(
+    job_id: uuid.UUID,
+    request: Request,
+    claim_type: str | None = Query(default=None),
+    verification_status: str | None = Query(default=None),
+    _user: User = Depends(require_role("viewer")),
+    db: Session = Depends(get_db),
+):
+    stmt = select(Claim).where(Claim.job_id == job_id).order_by(Claim.created_at.asc(), Claim.id.asc())
+    if claim_type:
+        stmt = stmt.where(Claim.claim_type == claim_type)
+    if verification_status:
+        stmt = stmt.where(Claim.verification_status == verification_status)
+    claims = list(db.scalars(stmt).all())
+    claim_ids = [c.id for c in claims]
+    links_by_claim: dict[uuid.UUID, list[ClaimEvidence]] = {}
+    if claim_ids:
+        for link in db.scalars(select(ClaimEvidence).where(ClaimEvidence.claim_id.in_(claim_ids))).all():
+            links_by_claim.setdefault(link.claim_id, []).append(link)
+
+    return ok_response(
+        [
+            {
+                "id": str(c.id),
+                "company_id": str(c.company_id),
+                "job_id": str(c.job_id),
+                "claim_type": c.claim_type,
+                "subject": c.subject,
+                "claim_text": c.claim_text,
+                "normalized_value": c.normalized_value,
+                "verification_status": c.verification_status,
+                "confidence": c.confidence,
+                "source_agent": c.source_agent,
+                "independent_source_count": c.independent_source_count,
+                "validation_notes": c.validation_notes,
+                "evidence_links": [
+                    {
+                        "evidence_id": str(lk.evidence_id),
+                        "relationship_type": lk.relationship_type,
+                        "authority_score": lk.authority_score,
+                        "support_score": lk.support_score,
+                        "rationale": lk.rationale,
+                    }
+                    for lk in links_by_claim.get(c.id, [])
+                ],
+                "created_at": c.created_at.isoformat(),
+            }
+            for c in claims
+        ],
+        request_id=get_request_id(request),
+        meta={"count": len(claims)},
     )
 
 
