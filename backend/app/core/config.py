@@ -132,6 +132,7 @@ class Settings(BaseSettings):
     max_llm_calls_per_job: int = Field(default=12, ge=1, le=50)
     max_provider_calls_per_job: int = Field(default=40, ge=1, le=200)
     max_crawl_depth: int = 2
+    entity_max_website_validations: int = Field(default=3, ge=1, le=6)
     max_curated_sources_per_category: int = 6
     cache_ttl_search_seconds: int = 86400
     cache_ttl_crawl_seconds: int = 86400

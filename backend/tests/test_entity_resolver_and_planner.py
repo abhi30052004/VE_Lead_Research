@@ -42,6 +42,15 @@ class _StubSession:
         return None
 
 
+@pytest.fixture(autouse=True)
+def _no_live_knowledge_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Offline unit tests: Wikidata discovery returns no candidates unless a test overrides it."""
+    monkeypatch.setattr(
+        "app.services.orchestrator.entity_resolver.discover_company",
+        lambda *_a, **_kw: {"selected": None, "candidates": []},
+    )
+
+
 def _reg_none(*_args, **_kwargs) -> RegistryLookupResult:
     return RegistryLookupResult(
         registry_name="SEC_EDGAR",

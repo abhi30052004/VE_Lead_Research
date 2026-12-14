@@ -347,8 +347,50 @@ class EntityCandidate(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class WebsiteValidation(BaseModel):
+    """Outcome of validating one ranked website candidate during entity resolution."""
+
+    url: str
+    registered_domain: str | None = None
+    rank: float = 0.0
+    sources: list[str] = Field(default_factory=list)
+    fetched: bool = False
+    name_present: bool = False
+    ownership_signals: list[str] = Field(default_factory=list)
+    accepted: bool = False
+    reason: str = ""
+    evidence_id: str | None = None
+
+
+class CanonicalEntity(BaseModel):
+    """Evidence-supported consolidated identity. Sources merge only when identity is corroborated."""
+
+    legal_name: str | None = None
+    display_name: str
+    trading_names: list[str] = Field(default_factory=list)
+    official_domain: str | None = None
+    official_website: str | None = None
+    official_domain_validated: bool = False
+    jurisdiction: str | None = None
+    registered_address: str | None = None
+    registration_authority: str | None = None
+    registration_identifier: str | None = None
+    # Identifier scheme -> value (e.g. LEI, SEC_CIK, WIKIDATA_QID, COMPANIES_HOUSE). Schemes are never cross-compared.
+    identifiers: dict[str, str] = Field(default_factory=dict)
+    lei: str | None = None
+    sec_cik: str | None = None
+    wikidata_qid: str | None = None
+    corroborating_sources: list[str] = Field(default_factory=list)
+    supporting_evidence_ids: list[str] = Field(default_factory=list)
+    resolution_status: Literal["RESOLVED", "AMBIGUOUS", "UNRESOLVED"] = "UNRESOLVED"
+    contradictions: list[str] = Field(default_factory=list)
+    merge_notes: list[str] = Field(default_factory=list)
+
+
 class EntityResolutionResult(BaseModel):
     status: Literal["RESOLVED", "AMBIGUOUS", "UNRESOLVED"]
+    canonical_entity: CanonicalEntity | None = None
+    website_validations: list[WebsiteValidation] = Field(default_factory=list)
     resolved_entity: EntityCandidate | None = None
     candidates: list[EntityCandidate] = Field(default_factory=list)
     related_entities: list[EntityCandidate] = Field(default_factory=list)
