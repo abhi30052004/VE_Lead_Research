@@ -72,6 +72,7 @@ export interface UserInfo {
 export interface AuthConfig {
   demo_mode: boolean;
   demo_username: string | null;
+  app_env?: string;
 }
 
 export interface LoginResponse {

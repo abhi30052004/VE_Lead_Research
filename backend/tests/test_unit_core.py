@@ -454,3 +454,27 @@ def test_default_cors_allows_vercel_origins():
         )
         assert r_opt.status_code == 200
         assert r_opt.headers.get("access-control-allow-origin") == origin
+
+
+def test_dev_mode_refuses_production_database_host_when_configured():
+    import pytest
+    from pydantic import ValidationError
+    from app.core.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            app_env="development",
+            database_url="postgresql+psycopg://u:p@ep-prod-123-pooler.us-east-2.aws.neon.tech/ve?sslmode=require",
+            direct_database_url="postgresql+psycopg://u:p@ep-prod-123.us-east-2.aws.neon.tech/ve?sslmode=require",
+            production_database_host="ep-prod-123",
+        )
+
+    dev_settings = Settings(
+        _env_file=None,
+        app_env="development",
+        database_url="postgresql+psycopg://u:p@ep-dev-456-pooler.us-east-2.aws.neon.tech/ve?sslmode=require",
+        direct_database_url="postgresql+psycopg://u:p@ep-dev-456.us-east-2.aws.neon.tech/ve?sslmode=require",
+        production_database_host="ep-prod-123",
+    )
+    assert dev_settings.app_env == "development"

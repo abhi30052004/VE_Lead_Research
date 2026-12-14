@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 class AuthConfigResponse(BaseModel):
     demo_mode: bool
     demo_username: str | None = None
+    app_env: str = "development"
 
 
 class LoginRequest(BaseModel):

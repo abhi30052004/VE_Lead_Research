@@ -93,7 +93,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ sessionNotice, onAuthe
           <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs">
             <ShieldCheck className="h-6 w-6" />
           </div>
-          <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">Virtual Employee</span>
+          <div className="flex items-center justify-center gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">Virtual Employee</span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                (authConfig?.app_env ?? (import.meta.env.DEV ? "development" : "production")) === "production"
+                  ? "bg-emerald-100 text-emerald-700"
+                  : "bg-amber-100 text-amber-800"
+              }`}
+            >
+              {(authConfig?.app_env ?? (import.meta.env.DEV ? "development" : "production")) === "production" ? "PROD" : "DEV"}
+            </span>
+          </div>
           <h1 className="mt-1 text-xl font-bold text-slate-900">AI-Powered Lead Research &amp; Verification</h1>
           <p className="mt-1 text-xs text-slate-500">Sign in to access lead verification, risk triage, and intelligence reports.</p>
         </div>

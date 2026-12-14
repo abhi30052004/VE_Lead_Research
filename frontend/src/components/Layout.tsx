@@ -47,6 +47,15 @@ export const Layout: React.FC = () => {
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [welcome, setWelcome] = useState<"verify" | "show" | null>(null);
 
+  const { data: authConfig } = useQuery({
+    queryKey: ["auth-config"],
+    queryFn: api.getAuthConfig,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const envName = authConfig?.app_env ?? (import.meta.env.DEV ? "development" : "production");
+  const isProdEnv = envName === "production";
+
   const { data: me, isFetching, isError, error } = useQuery({
     queryKey: ["auth-me"],
     queryFn: api.getMe,
@@ -118,7 +127,17 @@ export const Layout: React.FC = () => {
             <ShieldCheck className="h-5 w-5" />
           </div>
           <div className="sidebar-brand min-w-0 overflow-hidden whitespace-nowrap">
-            <div className="text-sm font-bold tracking-tight text-slate-900">VE Lead Intelligence</div>
+            <div className="flex items-center gap-1.5 text-sm font-bold tracking-tight text-slate-900">
+              <span>VE Lead Intelligence</span>
+              <span
+                title={`Environment: ${envName}`}
+                className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${
+                  isProdEnv ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"
+                }`}
+              >
+                {isProdEnv ? "PROD" : "DEV"}
+              </span>
+            </div>
             <div className="text-[11px] text-slate-500">Verification &amp; Triage</div>
           </div>
           <button type="button" className="sidebar-toggle ml-auto lg:hidden" aria-label={menuOpen ? "Close navigation" : "Open navigation"} aria-expanded={menuOpen} aria-controls="sidebar-content" onClick={() => setMenuOpen(v => !v)}>

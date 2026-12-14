@@ -323,7 +323,9 @@ def test_demo_username_password_login_logout_and_brute_force(client, auth_tokens
 
     monkeypatch.setenv("DEMO_MODE", "true")
     get_settings.cache_clear()
-    assert client.get("/api/v1/auth/config").json()["data"] == {"demo_mode": False, "demo_username": None}
+    cfg_off = client.get("/api/v1/auth/config").json()["data"]
+    assert cfg_off["demo_mode"] is False
+    assert cfg_off["demo_username"] is None
 
     # 2. Enable DEMO_MODE=true with Argon2id hash
     test_pw = "TestDemoPass#2026"
@@ -334,7 +336,8 @@ def test_demo_username_password_login_logout_and_brute_force(client, auth_tokens
 
     r_cfg_on = client.get("/api/v1/auth/config")
     assert r_cfg_on.status_code == 200
-    assert r_cfg_on.json()["data"] == {"demo_mode": True, "demo_username": "demo_admin"}
+    assert r_cfg_on.json()["data"]["demo_mode"] is True
+    assert r_cfg_on.json()["data"]["demo_username"] == "demo_admin"
 
     # 3. Missing credentials -> 422
     assert client.post("/api/v1/auth/login", json={"username": "", "password": ""}).status_code == 422
