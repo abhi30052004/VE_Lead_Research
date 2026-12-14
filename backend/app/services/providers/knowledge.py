@@ -9,13 +9,22 @@ import httpx
 
 from app.core.config import get_settings
 from app.core.security import validate_url_ssrf
-from app.services.pipeline.normalization import normalize_company_name, normalize_domain_psl
+from app.services.pipeline.identity import (
+    WIKIDATA_COUNTRY_ISO2,
+    any_name_matches,
+    names_match,
+    normalize_cik,
+    normalize_country,
+    normalize_lei,
+)
+from app.services.pipeline.normalization import normalize_domain_psl
 from app.services.providers.manager import provider_manager
 
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 WIKIPEDIA_API = "https://en.wikipedia.org/w/api.php"
 PROPERTIES = {"P856": "websites", "P452": "industry", "P17": "country", "P159": "headquarters",
-              "P571": "inception", "P1278": "lei", "P5531": "cik", "P31": "instance_of"}
+              "P571": "inception", "P1278": "lei", "P5531": "cik", "P31": "instance_of",
+              "P1448": "official_names"}
 
 
 def public_json(db, provider, url, params=None, *, job_id=None):
@@ -53,18 +62,38 @@ def claim_values(entity, prop):
             continue
         value = claim.get("mainsnak", {}).get("datavalue", {}).get("value")
         if isinstance(value, dict):
-            value = value.get("id") or value.get("time")
+            value = value.get("id") or value.get("time") or value.get("text")
         if value is not None:
             values.append(value)
     return values
 
 
-def discover_company(db, name, *, website=None, job_id=None):
+# Humans, disambiguation pages, cities, countries, software products and brands are not companies.
+_FORBIDDEN_TYPES = {"Q5", "Q4167410", "Q515", "Q6256", "Q7397", "Q431289", "Q167270"}
+_BUSINESS_DESCRIPTION = re.compile(
+    r"\b(company|corporation|business|enterprise|manufacturer|bank|firm|conglomerate|retailer|agency|provider|consultancy|startup)\b", re.I)
+_SELECTION_MARGIN = 2.0
+
+
+def discover_company(db, name, *, website=None, country=None, identifiers=None, job_id=None):
+    """Wikidata discovery: candidate entities ranked by deterministic identity signals.
+
+    Discovery evidence only, never authoritative legal verification. A candidate is eligible only with
+    an exact name/alias/official-name match (legitimate formatting variations allowed), a business type,
+    a safe P856 website, no supplied-domain conflict, no jurisdiction conflict and no identifier conflict.
+    Fuzzy similarity is never used. Selection is withheld unless one eligible candidate clearly leads.
+    """
+    requested_iso = normalize_country(country)
+    known_ids = identifiers or {}
+    want_lei = normalize_lei(known_ids.get("lei"))
+    want_cik = normalize_cik(known_ids.get("cik"))
+    supplied_domain = normalize_domain_psl(website or "").get("registered_domain")
+
     search = public_json(db, "wikidata", WIKIDATA_API,
-                         {"action": "wbsearchentities", "search": name, "language": "en", "type": "item", "limit": 5, "format": "json"}, job_id=job_id)
+                         {"action": "wbsearchentities", "search": name, "language": "en", "type": "item", "limit": 7, "format": "json"}, job_id=job_id)
     ids = [hit["id"] for hit in search.get("search", []) if re.fullmatch(r"Q\d+", hit.get("id", ""))]
     if not ids:
-        return {"selected": None, "candidates": []}
+        return {"selected": None, "candidates": [], "requested_country": requested_iso}
     data = public_json(db, "wikidata", WIKIDATA_API,
                        {"action": "wbgetentities", "ids": "|".join(ids), "props": "labels|aliases|descriptions|claims|sitelinks", "languages": "en", "format": "json"}, job_id=job_id)
     candidates = []
@@ -73,11 +102,13 @@ def discover_company(db, name, *, website=None, job_id=None):
         aliases = [a.get("value", "") for a in entity.get("aliases", {}).get("en", [])]
         description = entity.get("descriptions", {}).get("en", {}).get("value", "")
         fields = {key: claim_values(entity, prop) for prop, key in PROPERTIES.items()}
-        name_match = normalize_company_name(name) in {normalize_company_name(n) for n in [label, *aliases]}
-        # Require business type signals and reject humans, places, disambiguation pages.
-        forbidden = {"Q5", "Q4167410", "Q515", "Q6256"}
-        business = bool(fields["instance_of"]) and not forbidden.intersection(fields["instance_of"]) and bool(
-            fields["industry"] or fields["lei"] or fields["cik"] or re.search(r"\b(company|corporation|business|enterprise|manufacturer|bank|firm)\b", description, re.I))
+        legal_names = [n for n in fields.get("official_names", []) if isinstance(n, str)]
+        country_isos = sorted({WIKIDATA_COUNTRY_ISO2[c] for c in fields["country"] if c in WIKIDATA_COUNTRY_ISO2})
+
+        exact_label = names_match(name, label)
+        name_match = exact_label or any_name_matches(name, [*aliases, *legal_names])
+        business = bool(fields["instance_of"]) and not _FORBIDDEN_TYPES.intersection(fields["instance_of"]) and bool(
+            fields["industry"] or fields["lei"] or fields["cik"] or _BUSINESS_DESCRIPTION.search(description))
         safe_sites = []
         for site in fields["websites"]:
             try:
@@ -86,24 +117,60 @@ def discover_company(db, name, *, website=None, job_id=None):
             except (ValueError, TypeError):
                 continue
         fields["websites"] = safe_sites
-        supplied_domain = normalize_domain_psl(website or "").get("registered_domain")
-        domain_conflict = bool(supplied_domain and not any(normalize_domain_psl(s).get("registered_domain") == supplied_domain for s in safe_sites))
-        accepted = name_match and business and bool(safe_sites) and not domain_conflict
+        site_domains = {normalize_domain_psl(s).get("registered_domain") for s in safe_sites} - {None}
+        domain_conflict = bool(supplied_domain and supplied_domain not in site_domains)
+        domain_match = bool(supplied_domain and supplied_domain in site_domains)
+        jurisdiction_conflict = bool(requested_iso and country_isos and requested_iso not in country_isos)
+        jurisdiction_match = bool(requested_iso and requested_iso in country_isos)
+        cand_leis = {normalize_lei(v) for v in fields["lei"]} - {None}
+        cand_ciks = {normalize_cik(v) for v in fields["cik"]} - {None}
+        identifier_conflict = bool((want_lei and cand_leis and want_lei not in cand_leis)
+                                   or (want_cik and cand_ciks and want_cik not in cand_ciks))
+        identifier_match = bool((want_lei and want_lei in cand_leis) or (want_cik and want_cik in cand_ciks))
+
+        accepted = name_match and business and bool(safe_sites) and not domain_conflict \
+            and not jurisdiction_conflict and not identifier_conflict
         reasons = []
         if not name_match: reasons.append("Name/alias does not match submitted company")
         if not business: reasons.append("Entity type lacks business identity support")
         if not safe_sites: reasons.append("No safe official website property")
         if domain_conflict: reasons.append("Official website conflicts with supplied domain")
-        candidates.append({"qid": qid, "name": label, "description": description, **fields,
+        if jurisdiction_conflict:
+            reasons.append(f"Jurisdiction conflict: requested {requested_iso}, candidate country {', '.join(country_isos)} (possible same-name company or affiliate)")
+        if identifier_conflict: reasons.append("Identifier conflict with known LEI/CIK")
+
+        # Deterministic rank; name signals are prerequisites, corroborating signals break ties.
+        rank = 0.0
+        if accepted:
+            rank = 3.0 if exact_label else 2.0
+            rank += 3.0 if identifier_match else 0.0
+            rank += 3.0 if domain_match else 0.0
+            rank += 2.0 if jurisdiction_match else 0.0
+            rank += 1.0 if (cand_leis or cand_ciks) else 0.0
+            rank += 0.5 if entity.get("sitelinks", {}).get("enwiki") else 0.0
+        positives = [r for r, ok in (("exact label match" if exact_label else "alias/official-name match", name_match),
+                                     ("supplied domain matches P856", domain_match),
+                                     (f"jurisdiction {requested_iso} matches", jurisdiction_match),
+                                     ("known identifier matches", identifier_match)) if ok]
+        candidates.append({"qid": qid, "name": label, "aliases": aliases, "legal_names": legal_names,
+                           "description": description, **fields, "country_iso": country_isos,
                            "wikipedia_title": entity.get("sitelinks", {}).get("enwiki", {}).get("title"),
-                           "eligible": accepted, "reasons": reasons or ["Exact company name/alias and business type with P856 website"],
+                           "eligible": accepted, "rank": rank, "evidence_role": "DISCOVERY",
+                           "reasons": reasons or ["Exact company name/alias and business type with P856 website"],
+                           "match_signals": positives,
                            "source_url": f"https://www.wikidata.org/wiki/{qid}"})
-    eligible = [c for c in candidates if c["eligible"]]
-    selected = eligible[0] if len(eligible) == 1 else None
-    if len(eligible) > 1:
+    eligible = sorted((c for c in candidates if c["eligible"]), key=lambda c: (-c["rank"], c["qid"]))
+    selected = None
+    if len(eligible) == 1:
+        selected = eligible[0]
+    elif len(eligible) > 1 and eligible[0]["rank"] - eligible[1]["rank"] >= _SELECTION_MARGIN:
+        selected = eligible[0]
+        for other in eligible[1:]:
+            other["reasons"].append(f"Ranked below {selected['qid']} on corroborating identity signals")
+    elif eligible:
         for candidate in eligible:
             candidate["reasons"].append("Multiple matching entities; selection withheld")
-    return {"selected": selected, "candidates": candidates}
+    return {"selected": selected, "candidates": candidates, "requested_country": requested_iso}
 
 
 def wikipedia_description(db, candidate, *, job_id=None):
