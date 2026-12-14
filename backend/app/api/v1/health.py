@@ -81,9 +81,14 @@ def _collect_queue_diagnostics(db: Session) -> dict:
             db_details["ok"] = False
 
     settings = get_settings()
-    redis_ok, redis_detail = check_redis_endpoint(settings.redis_url, timeout=0.6)
-    broker_ok, broker_detail = check_redis_endpoint(settings.celery_broker_url, timeout=0.6)
-    backend_ok, backend_detail = check_redis_endpoint(settings.celery_result_backend, timeout=0.6)
+    if settings.celery_task_always_eager:
+        redis_ok, redis_detail = True, "Skipped (eager local mode)"
+        broker_ok, broker_detail = True, "Eager mode (in-process)"
+        backend_ok, backend_detail = True, "Eager mode (in-process)"
+    else:
+        redis_ok, redis_detail = check_redis_endpoint(settings.redis_url, timeout=0.6)
+        broker_ok, broker_detail = check_redis_endpoint(settings.celery_broker_url, timeout=0.6)
+        backend_ok, backend_detail = check_redis_endpoint(settings.celery_result_backend, timeout=0.6)
 
     worker_info: dict = {
         "ok": False,

@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from pydantic import BaseModel, Field
 from rapidfuzz import fuzz
 from sqlalchemy.orm import Session
 
@@ -14,6 +15,7 @@ from app.schemas.research import (
     BusinessActivityReport,
     ClaimEvidenceLinkOut,
     ClaimOut,
+    ClaimVerificationStatus,
     ClaimVerificationSummary,
     FinancialReport,
     FollowUpResearchTask,
@@ -22,6 +24,41 @@ from app.schemas.research import (
     ReputationReport,
     WebsiteReport,
 )
+from app.services.llm import llm_manager
+
+CLAIM_VERIFIER_PROMPT = (
+    "You are an evidence verification specialist.\n"
+    "Evaluate whether the supplied claim is supported by the supplied evidence.\n"
+    "Check:\n"
+    "- Correct company identity.\n"
+    "- Relevance of the source.\n"
+    "- Source authority.\n"
+    "- Exact factual support.\n"
+    "- Date and numerical consistency.\n"
+    "- Independence of corroborating sources.\n"
+    "- Conflicting information.\n"
+    "Do not treat a valid URL as proof.\n"
+    "Do not treat company marketing claims as independently verified facts.\n"
+    "Do not resolve material contradictions without supporting evidence.\n"
+    "Return:\n"
+    "- Claim ID.\n"
+    "- Verification status.\n"
+    "- Supporting evidence IDs.\n"
+    "- Contradicting evidence IDs.\n"
+    "- Verification reasoning.\n"
+    "- Missing information.\n"
+    "- Recommended follow-up research, if necessary."
+)
+
+
+class LLMClaimVerificationOutput(BaseModel):
+    claim_id: str
+    verification_status: ClaimVerificationStatus
+    supporting_evidence_ids: list[str] = Field(default_factory=list)
+    contradicting_evidence_ids: list[str] = Field(default_factory=list)
+    verification_reasoning: str = ""
+    missing_information: list[str] = Field(default_factory=list)
+    recommended_follow_up_research: str | None = None
 from app.services.pipeline.cross_verifier import ConflictDraft
 from app.services.pipeline.curator import (
     CollectedEvidenceBundle,
@@ -107,12 +144,39 @@ def check_textual_evidence_support(claim_text: str, evidence_text: str) -> tuple
     return False, score, f"Evidence text does not substantiate claim ({matched}/{len(claim_tokens)} key tokens, score={score})."
 
 
-def build_safe_verification_prompt_context(claim_text: str, excerpts: list[str]) -> dict[str, Any]:
+def build_safe_verification_prompt_context(
+    claim_text: str,
+    excerpts: list[str],
+    entity_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Wrap all webpage excerpts in untrusted_data delimiters to prevent prompt injection."""
     return {
         "claim": sanitize_untrusted_text(claim_text, max_len=400),
         "evidence_excerpts": [wrap_untrusted_content("evidence", ex, max_len=1200) for ex in excerpts[:5]],
+        "entity_context": entity_context or {},
     }
+
+
+def verify_claim_with_llm(
+    *,
+    claim_id: str,
+    claim_text: str,
+    entity_context: dict[str, Any],
+    excerpts: list[str],
+    valid_evidence_ids: set[str],
+) -> LLMClaimVerificationOutput | None:
+    """Optional LLM-assisted semantic claim check using Runtime prompt 3 and untrusted-data isolation."""
+    ctx = build_safe_verification_prompt_context(claim_text, excerpts, entity_context=entity_context)
+    ctx["claim_id"] = claim_id
+    res = llm_manager.generate_structured(
+        system_prompt=CLAIM_VERIFIER_PROMPT,
+        context_payload=ctx,
+        response_model=LLMClaimVerificationOutput,
+        valid_evidence_ids=valid_evidence_ids,
+    )
+    if res.available and isinstance(res.parsed, LLMClaimVerificationOutput):
+        return res.parsed
+    return None
 
 
 def _evidence_text(ev: Any) -> str:

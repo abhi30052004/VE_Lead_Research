@@ -167,6 +167,7 @@ class OpportunityRecommendation(BaseModel):
     suitability: Literal["HIGH", "MEDIUM", "LOW"]
     observed_signal: str = ""
     potential_requirement: str = ""
+    suggested_discovery_question: str = ""
     suggested_sales_approach: str = ""
     reasoning: str = ""
     confidence: float = 0.5

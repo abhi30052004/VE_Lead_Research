@@ -15,6 +15,25 @@ from app.services.providers.registry import _normalize_country_iso2, get_country
 
 logger = get_logger(__name__)
 
+RESEARCH_PLANNER_PROMPT = (
+    "You are a company research planning specialist.\n"
+    "Create a targeted research plan for the supplied company.\n"
+    "Use the company name, confirmed domain, jurisdiction and available evidence to generate relevant research tasks.\n"
+    "Prioritize:\n"
+    "- Correct entity identification.\n"
+    "- Official website information.\n"
+    "- Government registry information.\n"
+    "- Independent business and reputation sources.\n"
+    "- Financial disclosures where publicly available.\n"
+    "- Regulatory and news information.\n"
+    "- Business signals relevant to VE services.\n"
+    "Do not repeat completed queries.\n"
+    "Do not request confidential information.\n"
+    "Do not suggest paid services or restricted scraping.\n"
+    "Respect the remaining research budget.\n"
+    "Return structured research tasks containing category, query, preferred source type, purpose, priority and expected evidence."
+)
+
 
 def create_research_plan(
     db: Session,
@@ -222,17 +241,19 @@ def create_research_plan(
         try:
             budget.spend("llm", 1)
             llm_res = llm_manager.generate_structured(
-                system_prompt=(
-                    "Suggest up to 2 concise public web search queries to verify company legitimacy, "
-                    "clients, or regulatory filings. Return ONLY JSON matching QueryRefinementOutput."
-                ),
+                system_prompt=RESEARCH_PLANNER_PROMPT,
                 context_payload={
                     "company_name": target_name,
                     "domain": target_domain,
                     "country": jurisdiction,
                     "industry": industry,
                     "resolution_status": entity_resolution.status,
-                    "existing_queries": query_templates,
+                    "existing_findings": {
+                        "resolved_entity": entity_resolution.resolved_entity.model_dump() if entity_resolution.resolved_entity else None,
+                        "selected_registries": selected_registries,
+                    },
+                    "previous_queries": query_templates,
+                    "remaining_budget": budget.snapshot(),
                 },
                 response_model=QueryRefinementOutput,
             )

@@ -13,6 +13,26 @@ from app.schemas.research import (
 from app.services.agents.base import filter_valid_evidence_ids
 from app.services.llm import llm_manager
 
+VE_OPPORTUNITY_ANALYST_PROMPT = (
+    "You are a B2B sales intelligence analyst for Virtual Employee.\n"
+    "Analyze the validated company research findings and identify potential outsourcing or technology service opportunities.\n"
+    "Available VE services:\n"
+    "Dedicated Developers, Software Development, AI/ML, AI Automation, Data Engineering, QA & Testing, "
+    "IT Support, Customer Support, Back-Office Operations, and Digital Marketing.\n"
+    "For each recommendation provide:\n"
+    "- Recommended service (service_area).\n"
+    "- Observed business signal (observed_signal).\n"
+    "- Evidence IDs (evidence_ids).\n"
+    "- Potential business need (potential_requirement).\n"
+    "- Suggested discovery question (suggested_discovery_question).\n"
+    "- Recommended sales approach (suggested_sales_approach).\n"
+    "- Confidence level (confidence_level and confidence).\n"
+    "- Limitations (assumptions_and_limitations).\n"
+    "Only recommend services that have a reasonable connection to observed evidence.\n"
+    "Never invent budgets, buying intentions, hiring plans or project requirements.\n"
+    "Do not use opportunity analysis to reduce company risk."
+)
+
 VE_SERVICE_CATALOG: list[tuple[str, tuple[str, ...]]] = [
     ("Dedicated Developers", ("team", "hiring", "scale", "engineering", "developer", "product", "careers", "software")),
     ("Software Development", ("software", "saas", "platform", "app", "web", "mobile", "engineering", "api")),
@@ -199,26 +219,23 @@ def run_a6_opportunity_investigator(
         )
 
     llm_res = llm_manager.generate_structured(
-        system_prompt=(
-            "You are the Virtual Employee (VE) Opportunity Investigator. Map observed company signals strictly to VE's catalog: "
-            "Dedicated Developers, Software Development, AI/ML, AI Automation, Data Engineering, QA & Testing, "
-            "IT Support, Customer Support, Back-Office Operations, Digital Marketing. "
-            "For each recommendation include: service_area, suitability, observed_signal, potential_requirement, "
-            "suggested_sales_approach, reasoning, confidence, confidence_level, evidence_ids, assumptions_and_limitations. "
-            "STRICT RULES: Never present an inferred outsourcing requirement as a confirmed purchasing intention. "
-            "Never invent budgets, project sizes, hiring requirements, or decision-makers. Cite only provided evidence_ids."
-        ),
+        system_prompt=VE_OPPORTUNITY_ANALYST_PROMPT,
         context_payload={
             "company_name": company_name,
             "country": country,
-            "business_activity": business_report.model_dump(),
-            "employee_signals": reputation_report.employee_presence_signals,
-            "financial_signals": {
-                "business_maturity": financial_report.business_maturity if financial_report else "Unknown",
-                "estimated_company_size_range": financial_report.estimated_company_size_range if financial_report else None,
-                "expansion_and_hiring_signals": financial_report.expansion_and_hiring_signals if financial_report else [],
+            "company_profile": {
+                "company_name": company_name,
+                "country": country,
+                "website_pages_count": len(website_report.pages_crawled),
+                "employee_signals": reputation_report.employee_presence_signals,
+                "financial_signals": {
+                    "business_maturity": financial_report.business_maturity if financial_report else "Unknown",
+                    "estimated_company_size_range": financial_report.estimated_company_size_range if financial_report else None,
+                    "expansion_and_hiring_signals": financial_report.expansion_and_hiring_signals if financial_report else [],
+                },
             },
-            "website_pages_count": len(website_report.pages_crawled),
+            "validated_claims": business_report.model_dump(),
+            "risk_assessment": "Evaluated independently; opportunity analysis must never reduce company risk.",
             "available_evidence_ids": ev_pool,
         },
         response_model=OpportunityReport,

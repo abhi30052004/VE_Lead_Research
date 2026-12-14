@@ -29,6 +29,24 @@ from app.services.pipeline.normalization import extract_domain, normalize_compan
 
 
 DISCLAIMER = "Public-source research for sales decisions. Confirm material gaps and conflicts before acting."
+
+FINAL_REPORT_EDITOR_PROMPT = (
+    "You are the final company intelligence report editor.\n"
+    "Generate a concise, actionable and evidence-grounded report for the Virtual Employee sales team.\n"
+    "Use only validated claims, approved evidence references and deterministic scorecard results.\n"
+    "Include:\n"
+    "- Executive summary, Company identity, Website verification, Legal information,\n"
+    "- Online presence and reputation, Business activities, Financial and maturity information,\n"
+    "- News and regulatory findings, Risk indicators, VE service opportunities,\n"
+    "- Recommended sales approach, Missing information, Source references.\n"
+    "Do not change deterministic scores or triage decisions.\n"
+    "Do not introduce new factual claims.\n"
+    "Do not invent references.\n"
+    "Clearly label AI-generated recommendations as inferences.\n"
+    "State the limitations of the investigation.\n"
+    "If evidence is insufficient, explain that rather than producing a confident unsupported conclusion.\n"
+    "Select and order up to three existing findings by index for the executive briefing."
+)
 FINALIZED = {"COMPLETED", "PARTIAL"}
 CATEGORIES = (
     ("website", "Website and domain"),
@@ -129,19 +147,45 @@ def _source_list(
     return list(groups.values()), index, excluded
 
 
-def _editorial_summary(candidates: list[ReportFinding], *, edit: bool) -> list[ReportFinding]:
+def _editorial_summary(
+    candidates: list[ReportFinding],
+    *,
+    edit: bool,
+    validated_claims: list[dict[str, object]] | None = None,
+    scorecard: Scorecard | None = None,
+    triage: TriageDecision | None = None,
+    opportunities: list[ReportFinding] | None = None,
+    references: list[str] | None = None,
+) -> list[ReportFinding]:
     if edit and len(candidates) > 1:
         try:
             result = llm_manager.generate_structured(
-                system_prompt=(
-                    "Edit the executive briefing by selecting and ordering up to three existing findings. "
-                    "Prioritize material identity findings, unresolved verification and risks. "
-                    "Return only indexes. Preserve the meaning and uncertainty of the source findings."
-                ),
-                context_payload={"findings": [
-                    {"index": idx, "status": item.status, "text": wrap_untrusted_content(item.label, item.detail, 450)}
-                    for idx, item in enumerate(candidates)
-                ]},
+                system_prompt=FINAL_REPORT_EDITOR_PROMPT,
+                context_payload={
+                    "findings": [
+                        {"index": idx, "status": item.status, "text": wrap_untrusted_content(item.label, item.detail, 450)}
+                        for idx, item in enumerate(candidates)
+                    ],
+                    "validated_claims": validated_claims or [],
+                    "scorecard": (
+                        {
+                            "identity_confidence": scorecard.identity_confidence,
+                            "credibility": scorecard.credibility,
+                            "risk": scorecard.risk,
+                            "opportunity": scorecard.opportunity,
+                            "research_coverage": scorecard.research_coverage,
+                        }
+                        if scorecard is not None
+                        else None
+                    ),
+                    "triage_decision": (
+                        {"tier": triage.tier, "action": triage.action, "insufficient_data": triage.insufficient_data}
+                        if triage is not None
+                        else None
+                    ),
+                    "opportunities": [o.label for o in (opportunities or [])],
+                    "references": references or [],
+                },
                 response_model=ReportEditorialSelection,
             )
             if result.available and isinstance(result.parsed, ReportEditorialSelection):
@@ -356,7 +400,18 @@ def build_company_report(
         limitations.append("Some research stages could not be completed.")
     sections = [ReportSection(key=key, title=title, findings=_deduplicate(grouped[key])) for key, title in CATEGORIES]
     candidates = _deduplicate(grouped["registry"] + grouped["website"][:1] + checks[:2] + grouped["business"] + grouped["risk"])[:16]
-    highlights = _editorial_summary(candidates, edit=edit)
+    highlights = _editorial_summary(
+        candidates,
+        edit=edit,
+        validated_claims=[
+            {"claim_type": c.claim_type, "claim_text": c.claim_text, "status": c.verification_status}
+            for c in (claims or [])
+        ],
+        scorecard=scorecard,
+        triage=triage,
+        opportunities=grouped["opportunity"],
+        references=[s.reference for s in sources],
+    )
     important = list(dict.fromkeys(
         ref for item in highlights + checks + [item for section in sections for item in section.findings]
         for ref in item.references
