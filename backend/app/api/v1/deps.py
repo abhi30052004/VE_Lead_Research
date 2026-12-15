@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from fastapi import Depends, Header, HTTPException, Request, status
@@ -12,25 +12,32 @@ from app.db.models import AccessToken, User
 from app.db.session import get_db
 
 
+# Writing last_used_at on every request doubled the database trips of each page.
+LAST_USED_WRITE_INTERVAL = timedelta(minutes=5)
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
 def get_request_id(request: Request) -> str:
     return getattr(request.state, "request_id", "-")
 
 
 def resolve_access_token(db: Session, raw_token: str) -> tuple[AccessToken, User]:
     """Return the live token and its active user, or raise 401. Shared by the HTTP API and stdio MCP."""
-    token_row = db.scalar(select(AccessToken).where(AccessToken.token_hash == hash_token(raw_token)))
-    if token_row is None:
+    row = db.execute(
+        select(AccessToken, User)
+        .outerjoin(User, User.id == AccessToken.user_id)
+        .where(AccessToken.token_hash == hash_token(raw_token))
+    ).one_or_none()
+    if row is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid authentication token")
+    token_row, user = row
     if token_row.revoked_at is not None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication token has been revoked")
-    if token_row.expires_at is not None:
-        exp = token_row.expires_at
-        if exp.tzinfo is None:
-            exp = exp.replace(tzinfo=timezone.utc)
-        if exp < datetime.now(timezone.utc):
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication token has expired")
-
-    user = db.scalar(select(User).where(User.id == token_row.user_id))
+    if token_row.expires_at is not None and _as_utc(token_row.expires_at) < datetime.now(timezone.utc):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication token has expired")
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account inactive")
     return token_row, user
@@ -56,8 +63,13 @@ def authenticate_token(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing authentication token")
 
     token_row, user = resolve_access_token(db, raw_token)
-    token_row.last_used_at = datetime.now(timezone.utc)
-    db.commit()
+    now = datetime.now(timezone.utc)
+    write_last_used = token_row.last_used_at is None or now - _as_utc(token_row.last_used_at) > LAST_USED_WRITE_INTERVAL
+    if write_last_used:
+        token_row.last_used_at = now
+    # On GET this also hands the connection back at no cost, so a long progress stream does not hold one.
+    if write_last_used or request.method in ("GET", "HEAD"):
+        db.commit()
     request.state.auth_user_id = str(user.id)
     request.state.auth_scopes = list(token_row.scopes or [])
     return user

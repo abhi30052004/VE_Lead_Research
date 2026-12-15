@@ -1,6 +1,6 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { Link } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, AlertTriangle, CheckCircle2, Clock, RefreshCw, Sparkles, TrendingUp, Users } from "lucide-react";
 import { api } from "../lib/api";
 import { PageLoader } from "../components/PageLoader";
@@ -22,6 +22,7 @@ const statusBadgeStyle = (status: string) => {
 };
 
 export const DashboardPage: React.FC = () => {
+  const qc = useQueryClient();
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["dashboard-stats"],
     queryFn: api.getDashboardStats,
@@ -34,6 +35,17 @@ export const DashboardPage: React.FC = () => {
     retry: false,
     refetchInterval: 15000,
   });
+
+  // Once the dashboard is up, fetch the next pages so they open without waiting.
+  const loaded = Boolean(data);
+  useEffect(() => {
+    if (!loaded) return;
+    void import("./LeadsPage");
+    void import("./CompanyIntelligencePage");
+    void import("./ReportsPage");
+    void qc.prefetchQuery({ queryKey: ["leads", "", "", ""], queryFn: () => api.listLeads({}) });
+    void qc.prefetchQuery({ queryKey: ["companies"], queryFn: api.listCompanies });
+  }, [loaded, qc]);
 
   if (isLoading) return <PageLoader label="Loading dashboard metrics..." />;
   if (isError) {

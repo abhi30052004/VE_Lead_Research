@@ -95,6 +95,21 @@ def normalize_source_url(url: str) -> str:
     return urlunparse(("https", host, path, "", urlencode(filtered_qs), ""))
 
 
+# Registry pages that are the same for every company, so they prove nothing about one of them.
+_SHARED_REGISTRY_PAGES = {"mca.gov.in/content/mca/global/en/mca/master-data/mds.html"}
+_HOMEPAGE_PATH = re.compile(r"/?(?:(?:index|default|home)(?:\.\w+)?|[a-z]{2}[-_][a-z]{2})?/?", re.I)
+
+
+def is_generic_url(url: str) -> bool:
+    """True for a site's homepage or a shared search page, which cannot support a fact about one company."""
+    parsed = urlparse(normalize_source_url(url))
+    if f"{parsed.netloc}{parsed.path}".lower() in _SHARED_REGISTRY_PAGES:
+        return True
+    # Single-page sites such as GLEIF keep the record address in the fragment.
+    record_fragment = urlparse((url or "").strip()).fragment.startswith(("/", "!/"))
+    return bool(_HOMEPAGE_PATH.fullmatch(parsed.path)) and not parsed.query and not record_fragment
+
+
 def parse_publication_date(raw: str | datetime | None) -> datetime | None:
     if raw is None:
         return None

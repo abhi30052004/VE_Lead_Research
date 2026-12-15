@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { CompanyReport } from "../components/CompanyReport";
 import { SourcesEvidence } from "../components/SourcesEvidence";
 import { api, type CompanyReportData } from "../lib/api";
 
@@ -10,12 +11,13 @@ const source = (reference: string, title: string, category: string) => ({
 });
 
 const report = {
+  company: { id: "c-1", name: "Acme Ltd", domain: "acme.com", country: "GB", industry: null },
   job: { id: "job-1", status: "COMPLETED", completed_at: null },
   sections: [{ key: "website", title: "Website", findings: [{ label: "Public website", detail: "", status: "VERIFIED", confidence: 1, references: ["S1"], severity: null }] }],
   verification: [],
   sources: [source("S1", "Homepage", "Website"), source("S2", "Register entry", "Company registry")],
   source_activity: [
-    { source: "Company website", category: "Website", status: "SUCCESS", attempts: 2, succeeded: 2, from_cache: 1, reason: null },
+    { source: "Company website", category: "Website", status: "SUCCESS", attempts: 2, succeeded: 2, from_cache: 1, reason: null, key: "website", method: "HTML extraction", references: ["S1"] },
     { source: "GDELT news index", category: "News", status: "FAILED", attempts: 1, succeeded: 0, from_cache: 0, reason: "The source did not respond in time." },
     { source: "Tavily search", category: "Web search", status: "DISABLED", attempts: 0, succeeded: 0, from_cache: 0, reason: "Switched off in this system's settings." },
   ],
@@ -34,32 +36,79 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const names = () => within(screen.getByRole("list", { name: "Sources checked" }));
+
 describe("SourcesEvidence", () => {
-  it("shows totals, failure reasons and what each source supports", () => {
+  it("shows totals that match the rows, the failure reason and the exact evidence link", () => {
     vi.spyOn(api, "getJobEvidence").mockResolvedValue([]);
     show(report);
     expect(screen.getByRole("heading", { name: "Research Sources & Evidence" })).toBeInTheDocument();
-    expect(screen.getByText("Attempted").nextSibling).toHaveTextContent("2");
+    expect(screen.getByText("Acme Ltd research report")).toBeInTheDocument();
+    for (const [label, value] of [["Sources attempted", "2"], ["Successful", "1"], ["Partial", "0"], ["Restricted", "0"], ["Failed", "1"], ["Nothing found", "0"]])
+      expect(screen.getByText(label, { selector: "dt" }).nextSibling).toHaveTextContent(value);
+    expect(screen.getAllByText(/collected 2026-12-01 00:00 UTC/)).toHaveLength(2);
+    expect(names().getByText("HTML extraction")).toBeInTheDocument();
     expect(screen.getByText("The source did not respond in time.")).toBeInTheDocument();
     expect(screen.getByText("Supports: Public website")).toBeInTheDocument();
     expect(screen.getByText("S1 — Homepage")).toHaveAttribute("href", "https://example.com/S1");
+    expect(screen.getByText("Not used in this run (1)")).toBeInTheDocument();
   });
 
-  it("filters by category, attempt status and text", () => {
+  it("filters by result, category and text", () => {
     show(report);
-    const attempts = within(screen.getByRole("list", { name: "Sources attempted" }));
-    fireEvent.change(screen.getByLabelText("Attempt status"), { target: { value: "FAILED" } });
-    expect(attempts.getByText("GDELT news index")).toBeInTheDocument();
-    expect(attempts.queryByText("Company website")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Failed" }));
+    expect(names().getByText("GDELT news index")).toBeInTheDocument();
+    expect(names().queryByText("Company website")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
     fireEvent.change(screen.getByLabelText("Category"), { target: { value: "Company registry" } });
     expect(screen.getByText("S2 — Register entry")).toBeInTheDocument();
     expect(screen.queryByText("S1 — Homepage")).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Search evidence"), { target: { value: "nothing like this" } });
-    expect(screen.getByText("No evidence source matches these filters.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Search sources"), { target: { value: "nothing like this" } });
+    expect(screen.getByText("No source matches these filters.")).toBeInTheDocument();
   });
 
-  it("says so when an older report has no attempt record", () => {
+  it("keeps pages that were only linked to out of the totals", () => {
+    const linked = { source: "Glassdoor", category: "Reputation", status: "LINK_ONLY", attempts: 0, succeeded: 0, from_cache: 0, reason: null, key: "glassdoor", references: ["S2"] };
+    show({ ...report, source_activity: [...report.source_activity!, linked] } as CompanyReportData);
+    expect(screen.getByText("Sources attempted").nextSibling).toHaveTextContent("2");
+    expect(names().getByText("Link found, not opened")).toBeInTheDocument();
+  });
+
+  it("does not link to a page that is not the company's own record", () => {
+    show({ ...report, sources: [report.sources[0], { ...report.sources[1], direct_link: false, record_id: "U123" }] });
+    expect(screen.getByText("No direct record link · Record U123")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Register entry/, hidden: true })).not.toBeInTheDocument();
+  });
+
+  it("opens the supporting card and its evidence when a reference is clicked, even if a filter hides it", async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    vi.spyOn(api, "getJobEvidence").mockResolvedValue([{ id: "S1", title: "Homepage", summary: "What the page said", excerpt: "" }] as never);
+    const full = {
+      ...report, executive_summary: [], score_factors: [], important_sources: [], limitations: [], disclaimer: "", triage: null, scores: null,
+      financial_intelligence: { disclosure_status: "NOT_AVAILABLE", business_maturity: "Established", evidence_ids: [] },
+      regulatory_news_intelligence: { items: [{ category: "NEWS", evidence_id: "S2" }], material_regulatory_actions: [] },
+    } as unknown as CompanyReportData;
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <CompanyReport report={full} />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Failed" }));
+    fireEvent.click(screen.getByRole("button", { name: "S1" }));
+    const entry = screen.getByText("S1 — Homepage").closest("li")!;
+    expect(entry.closest("details")).toHaveAttribute("open");
+    expect(entry).toHaveFocus();
+    expect((await screen.findByText("What the page said")).closest("details")).toHaveAttribute("open");
+    expect(screen.getByRole("button", { name: "S2" })).toBeInTheDocument();
+    expect(screen.getByText(/Maturity: Established/)).toHaveTextContent("No source recorded");
+    vi.unstubAllGlobals();
+  });
+
+  it("still lists the evidence of an older report that has no attempt record", () => {
     show({ ...report, source_activity: undefined, source_summary: undefined });
     expect(screen.getByText("Source attempts were not recorded for this run.")).toBeInTheDocument();
+    expect(screen.getByText("Evidence sources (2)")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Success" })).not.toBeInTheDocument();
   });
 });

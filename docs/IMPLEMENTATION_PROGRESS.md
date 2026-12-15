@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-15. Branch: `improve/batch-1`. Checkpoint commit: `ab8bacf` (docs only); last code before this work: `d15b5db`.
 
-**To resume:** read this file, then start at "Next batches". Batch 1 is commit `ad6982e`. Batch 2 is commit `d104e4f`. Batch 3 is commit `6ac05ab`. Batch 4 is commit `b75f722`. Batch 5 is commit `66adf39`. Batch 6 is commit `c5a08c6`. Batch 7 is the commit after it, or uncommitted if there is none. The edits to `frontend/src/components/Layout.tsx` and `frontend/src/index.css` belong to the user and are not part of this work.
+**To resume:** read this file, then start at "Next batches". Batch 1 is commit `ad6982e`. Batch 2 is commit `d104e4f`. Batch 3 is commit `6ac05ab`. Batch 4 is commit `b75f722`. Batch 5 is commit `66adf39`. Batch 6 is commit `c5a08c6`. Batch 7 is commit `ecf3d00`. Batches 8, 9 and 10 are in the commit after it, or uncommitted if there is none. The edits to `frontend/src/components/Layout.tsx` and `frontend/src/index.css` belong to the user and are not part of this work.
 
 Status values: VERIFIED_COMPLETE, PARTIALLY_IMPLEMENTED, PENDING, FAILED, BLOCKED, NOT_APPLICABLE. "Verified" below means covered by offline regression tests. No live research job has been run.
 
@@ -173,7 +173,7 @@ Tests are in `backend/tests/test_improve_batch7.py`, `frontend/src/__tests__/sou
 | REP-1 | Missing report sections | VERIFIED_COMPLETE | `report_sections.py`, `report_content.py`, `reports.py`, `crawl.py`, A1, `CompanyReport.tsx` | Collected facts were not shown | 11 sections; every finding cites a source; empty ones are listed with a reason |
 | REP-2 | Archive evidence in reports | VERIFIED_COMPLETE | `report_content.py` | Always discarded as not attributable | Attributed through the checked domain |
 | SRC-1 | Research Sources & Evidence | PARTIALLY_IMPLEMENTED | `source_activity.py`, `graph.py`, `SourcesEvidence.tsx` | Attempts were logged but never shown | Counts, statuses, reasons, filters and exports. Collection is tested on SQLite; finalisation is not exercised on PostgreSQL |
-| TOOLS-1 | Tool evaluation (Step 7) | PARTIALLY_IMPLEMENTED | `docs/PROVIDER_EVALUATION.md` | | Desk evaluation. Job-board APIs recommended, waiting for approval |
+| TOOLS-1 | Tool evaluation (Step 7) | PARTIALLY_IMPLEMENTED | `docs/PROVIDER_EVALUATION.md` | | Desk evaluation. Job-board APIs approved and added in batch 8 |
 | REVIEW-1 | Human review page | NOT_APPLICABLE | None | | Owner confirmed the removal. Backend kept |
 
 ### Results
@@ -192,13 +192,77 @@ Tests are in `backend/tests/test_improve_batch7.py`, `frontend/src/__tests__/sou
 - A page blocked by robots.txt is now logged as a restricted attempt and counts towards the job's call limit.
 - Reports finished earlier keep their old layout.
 
+## Batch 8: open vacancies from public job boards
+
+Approved by the owner on 2026-12-15. Tests are in `backend/tests/test_improve_batch8.py`.
+
+| ID | Requirement | Status | Files | Defect found | Correction |
+|---|---|---|---|---|---|
+| HIRE-1 | Open vacancies | PARTIALLY_IMPLEMENTED | `job_boards.py`, `crawl.py`, A1, A4, `manager.py`, `report_sections.py`, `report_content.py`, `source_activity.py` | Vacancies were never counted | Count, departments, locations, newest titles and last-30-day count from Greenhouse, Lever and Ashby. Only companies whose page source shows the board link are covered |
+| HIRE-2 | Careers page missed on busy sites | VERIFIED_COMPLETE | `crawl.py` | The page limit ran out before the careers page | The main careers page is visited first. The page limit is unchanged |
+
+### Results
+
+| Check | Before | After |
+|---|---|---|
+| Backend tests | 338 passed, 27 skipped | 374 passed, 27 skipped |
+| Frontend unit tests | 16 passed | 16 passed, no frontend change |
+| Playwright, with the owner's uncommitted sidebar edit | 16 of 18 | 16 of 18, same 2 label failures |
+| 11-archetype benchmark (mocked) | Batch 7 result | No differences |
+| **Live:** read one known board per provider | n/a | 3 of 3 |
+| **Live:** board found by crawling 8 company websites | 2 of 8 before HIRE-2 | 3 of 8 (Monzo, Linear, Figma) |
+
+The live checks used an in-memory database. Of the five sites without a result, GitLab, Ashby and Ramp do not show the link in the page source, Palantir needs JavaScript, and no link was found on Virtual Employee.
+
+### Rules
+
+- A board is read only if the company's website links to it and its name matches the company name or domain. Names are never guessed.
+- A job board counts as the company's own statement, not as independent proof.
+- It costs at most one provider call per company, cached for a day. `ENABLE_PUBLIC_JOB_BOARDS=false` turns it off.
+- Vacancies can add the existing 15-point hiring factor to the opportunity score when the site text alone gave no hiring signal. The weight was not changed.
+
+## Batch 9: sources design and the queue warning
+
+Tests are in `backend/tests/test_improve_batch9.py`, `frontend/src/__tests__/sources-evidence.test.tsx` and `frontend/e2e/ui.spec.ts`.
+
+| ID | Requirement | Status | Files | Defect found | Correction |
+|---|---|---|---|---|---|
+| SRC-2 | Research Sources & Evidence matches the owner's mock-up | VERIFIED_COMPLETE | `SourcesEvidence.tsx`, `source_activity.py`, `report_content.py` | Plain table layout; evidence was not linked to the source that produced it | Expandable cards with icon, method, status and exact links. LinkedIn, Glassdoor and similar sites have their own rows |
+| SRC-3 | Wrong website status | VERIFIED_COMPLETE | `crawl.py`, `source_activity.py` | A blocked site was shown as "Failed"; missing guessed pages made a good site "Partial" | The HTTP status is recorded; guessed pages that do not exist are ignored |
+| OPS-1 | "Background queue unavailable" on the dashboard | VERIFIED_COMPLETE | `backend/scripts/start-local-queue.ps1` | Redis and the worker were not running on the PC | One script starts both. It must be run again after a restart |
+
+Results: backend 381 passed, 27 skipped; frontend unit 16 passed; Playwright 16 of 18 (same label failures). The waiting lead was dispatched and completed in 102 seconds.
+
+Google Search, Google News and the GitHub API appear in the mock-up but are not connected, so they are never shown.
+
+## Batch 10: slow lead submission and slow pages
+
+Cause: the database is in Ohio (US) and each trip to it from the office PC takes about 0.27 seconds. One lead submit made 32 trips. Tests are in `backend/tests/test_improve_batch10.py`.
+
+| ID | Requirement | Status | Files | Defect found | Correction |
+|---|---|---|---|---|---|
+| PERF-1 | Fast lead submission | VERIFIED_COMPLETE (offline) | `leads.py`, `intake.py`, `outbox.py`, `research.py` | The user waited while the job was also sent to the queue, then the lead was read again | The answer is sent once the lead is saved; the queue step follows. If that step is lost, the 15-second sweeper does it. 32 trips became 10 |
+| PERF-2 | Fast pages | VERIFIED_COMPLETE | `session.py`, `deps.py`, `research.py`, `companies.py`, `reports.py`, `report_content.py` | Every request tested the connection, opened a transaction, read the token and user separately and wrote "last used" | Connections are tested only after 30 idle seconds; reads need no transaction; token and user are read together; "last used" is written at most every 5 minutes; page queries are merged |
+| PERF-3 | Fast health check | VERIFIED_COMPLETE | `health.py` | Eight queries, and four worker questions asked one after another | Two queries; the four questions are asked together |
+| PERF-4 | CSV import froze the whole API | VERIFIED_COMPLETE (offline) | `leads.py` | The import ran on the server's main loop, so every other page waited | It runs in a worker thread |
+| PERF-5 | Pages feel instant when reopened | VERIFIED_COMPLETE | `main.tsx`, `DashboardPage.tsx`, `LeadsPage.tsx` | Data was dropped after 5 minutes; each key typed in search sent a request | Data is kept for 30 minutes and refreshed in the background; leads and companies load ahead from the dashboard; search waits 0.3 seconds |
+
+Results: backend 397 passed, 27 skipped; frontend unit 16 passed; Playwright 16 of 18 (same label failures). Timings are in `PERFORMANCE_COMPARISON.md`.
+
+### Behaviour changes to know about
+
+- A new lead, retry or manual start now answers `QUEUED` instead of `DISPATCHED`. The status changes a moment later.
+- A token's "last used" time can be up to 5 minutes old. Revoked, expired and deactivated access still ends at once.
+- A connection dropped within 30 seconds of its last use can fail one request. Pages retry by themselves; a failed submit can be sent again without creating a duplicate.
+- CSV import still makes about 7 trips per row, so roughly 2 seconds per row.
+- Moving the database closer to the users is the largest gain left. It needs the owner's decision.
+
 ## Next batches
 
 | ID | Requirement | Status | Notes |
 |---|---|---|---|
 | CLEAN-1 | Code cleanup (Step 6) | PARTIALLY_IMPLEMENTED | Group A, B1 and C1 done. B2 to B4, C3 and C4 wait for approval |
 | RET-1 | Retention task not scheduled | PENDING | Would delete research older than 365 days. Owner decision |
-| HIRE-1 | Open vacancies from public job boards | PENDING | Greenhouse, Lever and Ashby. New outside services, so approval is needed |
 | REQ-2 | Remaining `improvement.md` gaps (Step 8) | PENDING | Listed in `REQUIREMENTS_COVERAGE.md` |
 | MEAS-1 | Live accuracy comparison (Step 9) | BLOCKED | Needs real companies with hand-checked facts |
 

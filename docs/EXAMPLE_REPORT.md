@@ -10,8 +10,8 @@ acme.com · GB · Completed
 
 | Finding | Assessment | Sources |
 |---|---|---|
-| **Registry match** — Acme Ltd | Verified · 90% confidence | [S3](<https://example.gov/acme>) |
-| **Public website** — Retrieved readable public content from 2 distinct page(s). | Verified · 80% confidence | [S1](<https://acme.com/>), [S4](<https://acme.com/contact>) |
+| **Registry match** — Acme Ltd | Verified · 90% confidence | [S1](<https://example.gov/acme>) |
+| **Public website** — Retrieved readable public content from 2 distinct page(s). | Verified · 80% confidence | [S6](<https://acme.com/>), [S3](<https://acme.com/contact>) |
 | **Cross-verification** — No unresolved conflict was recorded in the available evidence. | Unknown | — |
 
 ## Risk assessment and recommendation
@@ -22,13 +22,13 @@ Decision pending.
 
 | Finding | Assessment | Sources |
 |---|---|---|
-| **Public website** — Retrieved readable public content from 2 distinct page(s). | Verified · 80% confidence | [S1](<https://acme.com/>), [S4](<https://acme.com/contact>) |
+| **Public website** — Retrieved readable public content from 2 distinct page(s). | Verified · 80% confidence | [S6](<https://acme.com/>), [S3](<https://acme.com/contact>) |
 
 ## Company registry
 
 | Finding | Assessment | Sources |
 |---|---|---|
-| **Registry match** — Acme Ltd | Verified · 90% confidence | [S3](<https://example.gov/acme>) |
+| **Registry match** — Acme Ltd | Verified · 90% confidence | [S1](<https://example.gov/acme>) |
 
 ## Online presence and reputation
 
@@ -58,42 +58,42 @@ Decision pending.
 
 | Finding | Assessment | Sources |
 |---|---|---|
-| **Registered name** — Acme Ltd | Verified · 80% confidence | [S3](<https://example.gov/acme>) |
-| **How the company describes itself** — We build software. | Partially verified · 80% confidence | [S1](<https://acme.com/>) |
-| **Founded (company statement)** — 1999 | Partially verified · 80% confidence | [S1](<https://acme.com/>) |
+| **Registered name** — Acme Ltd | Verified · 80% confidence | [S1](<https://example.gov/acme>) |
+| **How the company describes itself** — We build software. | Partially verified · 80% confidence | [S6](<https://acme.com/>) |
+| **Founded (company statement)** — 1999 | Partially verified · 80% confidence | [S6](<https://acme.com/>) |
 
 ## Business model and markets
 
 | Finding | Assessment | Sources |
 |---|---|---|
-| **Likely business model** — B2B Services / Solutions | Inferred · 80% confidence | [S1](<https://acme.com/>) |
-| **Regions named on the website** — Germany | Partially verified · 80% confidence | [S1](<https://acme.com/>) |
+| **Likely business model** — B2B Services / Solutions | Inferred · 80% confidence | [S6](<https://acme.com/>) |
+| **Regions named on the website** — Germany | Partially verified · 80% confidence | [S6](<https://acme.com/>) |
 
 ## Leadership
 
 | Finding | Assessment | Sources |
 |---|---|---|
-| **Sam Active** — Director, as listed in the company registry. | Verified · 80% confidence | [S3](<https://example.gov/acme>) |
-| **Ada Byron** — Named as a founder in the company website's own data. | Partially verified · 80% confidence | [S1](<https://acme.com/>) |
+| **Sam Active** — Director, as listed in the company registry. | Verified · 80% confidence | [S1](<https://example.gov/acme>) |
+| **Ada Byron** — Named as a founder in the company website's own data. | Partially verified · 80% confidence | [S6](<https://acme.com/>) |
 
 ## Official business contacts
 
 | Finding | Assessment | Sources |
 |---|---|---|
-| **Email** — info@acme.com | Partially verified · 80% confidence | [S4](<https://acme.com/contact>) |
-| **Phone** — +44 20 7946 0000 | Partially verified · 80% confidence | [S4](<https://acme.com/contact>) |
+| **Email** — info@acme.com | Partially verified · 80% confidence | [S3](<https://acme.com/contact>) |
+| **Phone** — +44 20 7946 0000 | Partially verified · 80% confidence | [S3](<https://acme.com/contact>) |
 
 ## Hiring intelligence
 
 | Finding | Assessment | Sources |
 |---|---|---|
-| **Hiring language** — The website uses the phrase "join our team". Open vacancies were not confirmed. | Partially verified · 80% confidence | [S1](<https://acme.com/>) |
+| **Hiring language** — The website uses the phrase "join our team". Open vacancies were not confirmed. | Partially verified · 80% confidence | [S6](<https://acme.com/>) |
 
 ## Technology intelligence
 
 | Finding | Assessment | Sources |
 |---|---|---|
-| **Technologies named on the website** — Python | Partially verified · 80% confidence | [S1](<https://acme.com/>) |
+| **Technologies named on the website** — Python | Partially verified · 80% confidence | [S6](<https://acme.com/>) |
 
 ## Customer reputation
 
@@ -111,7 +111,7 @@ Decision pending.
 
 | Finding | Assessment | Sources |
 |---|---|---|
-| **Archived copies** — The Wayback Machine holds copies from 2001. | Partially verified · 80% confidence | [S6](<https://web.archive.org/web/2001/http://acme.com/>) |
+| **Archived copies** — The Wayback Machine holds copies from 2001. | Partially verified · 80% confidence | [S4](<https://web.archive.org/web/2001/http://acme.com/>) |
 
 ## Cross-verification
 
@@ -126,30 +126,32 @@ Decision pending.
 
 ## Important sources
 
-- [S3](<https://example.gov/acme>) — Acme Ltd (Verified)
-- [S1](<https://acme.com/>) — Acme Ltd (Verified)
-- [S4](<https://acme.com/contact>) — Contact Acme (Verified)
+- [S1](<https://example.gov/acme>) — Acme Ltd (Verified)
+- [S6](<https://acme.com/>) — Acme Ltd (Verified)
+- [S3](<https://acme.com/contact>) — Contact Acme (Verified)
 
 ## Research Sources & Evidence
 
-Sources attempted: 7 · Successful: 4 · Partial: 1 · Restricted: 0 · Failed: 1 · Nothing found: 1 · Verified evidence sources: 3
+Sources attempted: 9 · Successful: 5 · Partial: 0 · Restricted: 2 · Failed: 1 · Nothing found: 1 · Verified evidence sources: 3
 
 | Source | Category | Status | Calls | Note |
 |---|---|---|---:|---|
-| Company website (direct fetch) | Website | Partial | 2 | The requested page or record does not exist. |
+| Official website | Website | Success | 2 | — |
 | UK Companies House | Company registry | Success | 1 | — |
 | Domain registration, DNS and TLS | Domain records | Success | 1 | — |
 | Wikidata | Public knowledge base | Not found | 1 | Searched, but nothing could be attributed to this company. |
 | GDELT news index | News | Failed | 1 | The source did not respond in time. |
 | Tavily search | Web search | Success | 1 | — |
 | Wayback Machine | Website history | Success | 1 | — |
+| Glassdoor | Reputation | Restricted | 0 | A page was found, but review sites are not read automatically. Only the search excerpt is used. |
+| Trustpilot | Reputation | Restricted | 0 | A page was found, but review sites are not read automatically. Only the search excerpt is used. |
 | DuckDuckGo search | Web search | Disabled | 0 | Switched off in this system's settings. |
 
-- [S1](<https://acme.com/>) — Acme Ltd (Website · Page fetched directly · via public\_http · 2026-12-01 · Verified · 80% confidence)
+- [S1](<https://example.gov/acme>) — Acme Ltd (Company registry · Public registry API · via companies\_house · 2026-12-01 · Verified · 80% confidence)
 - [S2](<https://www.glassdoor.com/acme>) — Acme Ltd employee reviews (Reputation · Search result excerpt · via tavily · 2026-12-01 · Partially verified · 80% confidence)
-- [S3](<https://example.gov/acme>) — Acme Ltd (Company registry · Public registry API · via companies\_house · 2026-12-01 · Verified · 80% confidence)
-- [S4](<https://acme.com/contact>) — Contact Acme (Website · Page fetched directly · via public\_http · 2026-12-01 · Verified · 80% confidence)
+- [S3](<https://acme.com/contact>) — Contact Acme (Website · Page fetched directly · via public\_http · 2026-12-01 · Verified · 80% confidence)
+- [S4](<https://web.archive.org/web/2001/http://acme.com/>) — Historical archive check for acme.com (Website history · Public web archive lookup · via public\_http · 2026-12-01 · Partially verified · 80% confidence)
 - [S5](<https://www.trustpilot.com/review/acme.com>) — Acme Ltd reviews (Reputation · Search result excerpt · via tavily · 2026-12-01 · Partially verified · 80% confidence)
-- [S6](<https://web.archive.org/web/2001/http://acme.com/>) — Historical archive check for acme.com (Website history · Public web archive lookup · via public\_http · 2026-12-01 · Partially verified · 80% confidence)
+- [S6](<https://acme.com/>) — Acme Ltd (Website · Page fetched directly · via public\_http · 2026-12-01 · Verified · 80% confidence)
 
 > Public-source research for sales decisions. Confirm material gaps and conflicts before acting.

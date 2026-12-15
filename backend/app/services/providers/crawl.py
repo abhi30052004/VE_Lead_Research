@@ -27,6 +27,7 @@ from app.core.security import (
     validate_browser_request_url,
     validate_url_ssrf,
 )
+from app.services.providers.job_boards import find_job_board_links
 from app.services.providers.manager import parse_retry_after, provider_manager
 
 logger = get_logger(__name__)
@@ -40,6 +41,7 @@ _SOCIAL_PATTERNS = {
 }
 
 _IMPORTANT_PAGE_KEYWORDS = ("about", "service", "product", "solution", "contact", "team", "career", "portfolio", "client", "work", "leadership", "case-stud", "investor", "procurement", "supplier")
+_CAREERS_PATH_RE = re.compile(r"/(?:careers?|jobs|vacancies)(?:/|$)", re.IGNORECASE)
 _SECTION_TAGS = {
     "about": ("about", "company", "who-we-are", "story"),
     "services": ("service", "solution", "product", "capabilit", "offering"),
@@ -72,6 +74,7 @@ class CrawledPage:
     emails: list[str] = field(default_factory=list)
     phones: list[str] = field(default_factory=list)
     social_links: dict[str, str] = field(default_factory=dict)
+    job_boards: list[str] = field(default_factory=list)
     content_hash: str = ""
     provider: str = "http_crawler"
     relevant_links: list[str] = field(default_factory=list)
@@ -219,6 +222,11 @@ def _fetch_http_network(safe_url: str, timeout: int, http_client: httpx.Client |
         return None, lat, str(exc)
 
 
+def _failure_text(page: CrawledPage) -> str:
+    blocked = " access blocked" if page.page_status == "BLOCKED" else ""
+    return page.error_detail or f"HTTP {page.status_code}{blocked}"
+
+
 def fetch_page(
     db: Session,
     url: str,
@@ -278,7 +286,7 @@ def fetch_page(
             job_id=job_id,
             success=http_ok,
             latency_ms=http_lat,
-            error=http_page.error_detail or None,
+            error=None if http_ok else _failure_text(http_page),
             affect_health=False,
         )
         # Never attempt bypass on CAPTCHA/auth/rate-limit blocks or 404/410
@@ -627,16 +635,22 @@ def extract_page_signals(url: str, final_url: str, status_code: int, html: str, 
     origin = urlparse(final_url)
     origin_host = origin.netloc.lower().removeprefix("www.")
     relevant_links: list[str] = []
+    careers_link: str | None = None
     for link in soup.select("a[href]"):
         href = str(link.get("href") or "").strip()
         if not href or href.lower().startswith(("javascript:", "mailto:", "tel:", "#")):
             continue
         target = urlparse(urljoin(final_url, href))
         target_host = target.netloc.lower().removeprefix("www.")
-        if target_host == origin_host and target.scheme == origin.scheme and any(
-            keyword in target.path.lower() for keyword in _IMPORTANT_PAGE_KEYWORDS
-        ):
-            relevant_links.append(target._replace(fragment="", query="").geturl())
+        if target_host != origin_host or target.scheme != origin.scheme:
+            continue
+        clean_link = target._replace(fragment="", query="").geturl()
+        if any(keyword in target.path.lower() for keyword in _IMPORTANT_PAGE_KEYWORDS):
+            relevant_links.append(clean_link)
+        if _CAREERS_PATH_RE.search(target.path) and (careers_link is None or len(clean_link) < len(careers_link)):
+            careers_link = clean_link
+    if careers_link:  # visited first: it names the job board, and busy sites use up the page limit before reaching it
+        relevant_links.insert(0, careers_link)
 
     addresses = []
     for addr_el in soup.select("address"):
@@ -672,6 +686,7 @@ def extract_page_signals(url: str, final_url: str, status_code: int, html: str, 
         emails=emails,
         phones=phones,
         social_links=social_links,
+        job_boards=find_job_board_links(f"{final_url}\n{html}"),
         content_hash=content_hash,
         provider=provider,
         relevant_links=list(dict.fromkeys(relevant_links))[:20],
@@ -769,7 +784,8 @@ def crawl_company_site(
             if sub is not None:
                 ok = 200 <= sub.status_code < 400 and sub.page_status != "BLOCKED"
                 provider_manager.finalize_reservation(
-                    db, None, provider="http_crawler", operation="crawl", job_id=job_id, success=ok, latency_ms=lat, affect_health=False
+                    db, None, provider="http_crawler", operation="crawl", job_id=job_id, success=ok, latency_ms=lat,
+                    error=None if ok else _failure_text(sub), affect_health=False,
                 )
                 if ok:
                     provider_manager.put_cached(

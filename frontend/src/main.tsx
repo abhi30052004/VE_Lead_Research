@@ -8,7 +8,8 @@ import "./index.css";
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 10_000,
+      staleTime: 30_000,
+      gcTime: 30 * 60_000, // pages opened earlier show at once while fresh data loads
       refetchOnWindowFocus: false,
     },
   },

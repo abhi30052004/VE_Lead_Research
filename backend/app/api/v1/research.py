@@ -5,8 +5,8 @@ import json
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import func, or_, select
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
+from sqlalchemy import func, or_, select, true
 from sqlalchemy.orm import Session, defer, load_only
 from sse_starlette.sse import EventSourceResponse
 
@@ -34,7 +34,7 @@ from app.schemas.common import ok_response
 from app.schemas.research import FeedbackRequest, ResearchStartRequest, ReviewOverrideRequest
 from app.services.orchestrator.events import job_event_bus
 from app.services.orchestrator.intake import create_manual_research_job
-from app.services.orchestrator.outbox import create_redis_client, dispatch_outbox_events, recover_outbox_events
+from app.services.orchestrator.outbox import create_redis_client, dispatch_after_response, recover_outbox_events
 from app.services.pipeline.report_content import load_company_report
 from app.services.pipeline.run_scope import current_run_cutoff
 
@@ -49,28 +49,28 @@ def dashboard_stats(
     _user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    total_leads, total_companies = db.execute(select(
-        select(func.count(Lead.id)).scalar_subquery(),
-        select(func.count(Company.id)).scalar_subquery(),
-    )).one()
-    completed_only_jobs, partial_jobs, queued_jobs, dispatched_jobs, active_running_jobs, retrying_jobs, failed_jobs = db.execute(select(
-        func.count().filter(ResearchJob.status == "COMPLETED"),
-        func.count().filter(ResearchJob.status == "PARTIAL"),
-        func.count().filter(ResearchJob.status == "QUEUED"),
-        func.count().filter(ResearchJob.status == "DISPATCHED"),
-        func.count().filter(ResearchJob.status == "RUNNING"),
-        func.count().filter(ResearchJob.status == "RETRYING"),
-        func.count().filter(ResearchJob.status == "FAILED"),
-    )).one()
+    # One trip for every total: each subquery returns exactly one row.
+    statuses = ("COMPLETED", "PARTIAL", "QUEUED", "DISPATCHED", "RUNNING", "RETRYING", "FAILED")
+    tiers = ("LOW", "MEDIUM", "HIGH")
+    jobs_q = select(*(func.count().filter(ResearchJob.status == s).label(f"jobs_{s}") for s in statuses)).subquery()
+    triage_q = select(*(func.count().filter(TriageDecision.tier == t).label(f"tier_{t}") for t in tiers)).subquery()
+    score_q = select(
+        func.avg(Scorecard.opportunity).label("avg_opportunity"),
+        func.count().filter(Scorecard.opportunity >= 60.0).label("high_opportunity"),
+    ).subquery()
+    totals = db.execute(
+        select(
+            select(func.count(Lead.id)).scalar_subquery(),
+            select(func.count(Company.id)).scalar_subquery(),
+            *jobs_q.c, *triage_q.c, *score_q.c,
+        ).select_from(jobs_q.join(triage_q, true()).join(score_q, true()))
+    ).one()
+    total_leads, total_companies = totals[:2]
+    completed_only_jobs, partial_jobs, queued_jobs, dispatched_jobs, active_running_jobs, retrying_jobs, failed_jobs = totals[2:9]
+    distribution = dict(zip(tiers, totals[9:12]))
+    avg_opp, high_opp_count = totals[12:]
     completed_jobs = int(completed_only_jobs) + int(partial_jobs)
     running_jobs = int(queued_jobs) + int(dispatched_jobs) + int(active_running_jobs) + int(retrying_jobs)
-    distribution = dict(db.execute(
-        select(TriageDecision.tier, func.count()).group_by(TriageDecision.tier),
-    ).all())
-    avg_opp, high_opp_count = db.execute(select(
-        func.avg(Scorecard.opportunity),
-        func.count().filter(Scorecard.opportunity >= 60.0),
-    )).one()
     recent_jobs = db.execute(
         select(ResearchJob, Company.name, Company.domain, Company.country, TriageDecision.tier,
                TriageDecision.action, Scorecard.risk, Scorecard.opportunity)
@@ -119,7 +119,7 @@ def dashboard_stats(
             "research_queued": int(queued_jobs) + int(dispatched_jobs),
             "research_actively_running": int(active_running_jobs) + int(retrying_jobs),
             "research_failures": int(failed_jobs),
-            "triage_distribution": {tier: distribution.get(tier, 0) for tier in ("LOW", "MEDIUM", "HIGH")},
+            "triage_distribution": distribution,
             "opportunity_overview": {
                 "average_opportunity_score": round(float(avg_opp or 0), 1),
                 "high_opportunity_count": int(high_opp_count),
@@ -134,6 +134,7 @@ def dashboard_stats(
 def start_manual_research(
     body: ResearchStartRequest,
     request: Request,
+    background: BackgroundTasks,
     user: User = Depends(require_role("analyst")),
     _rl: None = Depends(enforce_rate_limit("research_start", get_settings().rate_limit_research_per_min)),
     db: Session = Depends(get_db),
@@ -165,8 +166,7 @@ def start_manual_research(
             detail={"message": "Duplicate idempotency_key", "job_id": str(job.id)},
         )
     db.commit()
-    dispatch_outbox_events(db)
-    db.commit()
+    dispatch_after_response(background, db)
     return ok_response({"job_id": str(job.id), "status": job.status, "execution_id": job.execution_id}, request_id=req_id)
 
 
@@ -178,10 +178,22 @@ def get_research_status(
     _user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
-    if job is None:
+    latest_outbox_id = (
+        select(OutboxEvent.id)
+        .where(OutboxEvent.job_id == job_id, OutboxEvent.event_type == "RESEARCH_JOB_CREATED")
+        .order_by(OutboxEvent.created_at.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    row = db.execute(
+        select(ResearchJob, Company, OutboxEvent)
+        .outerjoin(Company, Company.id == ResearchJob.company_id)
+        .outerjoin(OutboxEvent, OutboxEvent.id == latest_outbox_id)
+        .where(ResearchJob.id == job_id)
+    ).one_or_none()
+    if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
-    company = db.scalar(select(Company).where(Company.id == job.company_id))
+    job, company, latest_outbox = row
     runs_stmt = select(AgentRun).where(AgentRun.job_id == job.id, AgentRun.created_at >= current_run_cutoff(job)).order_by(AgentRun.created_at.asc())
     if not include_details:
         runs_stmt = runs_stmt.options(defer(AgentRun.result))
@@ -190,12 +202,6 @@ def get_research_status(
     sc = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id)) if detailed_finalized else None
     factors = list(db.scalars(select(ScoreFactor).where(ScoreFactor.scorecard_id == sc.id)).all()) if sc else []
     td = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id)) if detailed_finalized else None
-    latest_outbox = db.scalar(
-        select(OutboxEvent)
-        .where(OutboxEvent.job_id == job.id, OutboxEvent.event_type == "RESEARCH_JOB_CREATED")
-        .order_by(OutboxEvent.created_at.desc())
-        .limit(1)
-    )
     lifecycle = dict((job.partial_results or {}).get("_lifecycle") or {})
     dispatched_at_iso = (
         latest_outbox.dispatched_at.isoformat()
@@ -395,6 +401,7 @@ async def stream_research_events(
 def retry_research_job(
     job_id: uuid.UUID,
     request: Request,
+    background: BackgroundTasks,
     user: User = Depends(require_role("analyst")),
     _rl: None = Depends(enforce_rate_limit("research_retry", get_settings().rate_limit_retry_per_min)),
     db: Session = Depends(get_db),
@@ -439,8 +446,7 @@ def retry_research_job(
         )
     )
     db.commit()
-    dispatch_outbox_events(db)
-    db.commit()
+    dispatch_after_response(background, db)
     return ok_response(
         {"job_id": str(job.id), "status": job.status, "retry_count": job.retry_count, "execution_id": job.execution_id},
         request_id=get_request_id(request),

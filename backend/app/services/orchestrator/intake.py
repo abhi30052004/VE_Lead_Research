@@ -5,7 +5,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import select, text
+from sqlalchemy import and_, case, literal, select, text
 from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
@@ -67,16 +67,33 @@ def intake_lead(
         country=country,
         explicit_key=idempotency_key,
     )
+    norm_name = normalize_company_name(company_name)
+    norm_url = normalize_website_url(website)
+    domain = extract_domain(norm_url)
+    country = country.strip().upper()
+    # Locks must be held before the lookup below starts, so they cannot be part of it.
     if db.get_bind().dialect.name == "postgresql":
-        db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"ve-lead:{idem_key}"})
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:lead)), pg_advisory_xact_lock(hashtext(:company))"),
+            {"lead": f"ve-lead:{idem_key}", "company": f"ve-company:{norm_name}:{country}"},
+        )
 
-    # 1. Lead-level idempotency check
-    existing_lead = db.scalar(select(Lead).where(Lead.idempotency_key == idem_key))
+    # 1. Lead-level idempotency check and company lookup in one trip; a company with the same domain wins.
+    one_row = select(literal(1).label("one")).subquery()
+    existing_lead, company = db.execute(
+        select(Lead, Company)
+        .select_from(one_row)
+        .outerjoin(Lead, Lead.idempotency_key == idem_key)
+        .outerjoin(Company, and_(Company.normalized_name == norm_name, Company.country == country))
+        .order_by(case((Company.domain == domain, 0), else_=1), Company.created_at)
+        .limit(1)
+    ).one()
     if existing_lead is not None:
         existing_job = db.scalar(
             select(ResearchJob)
             .where(ResearchJob.lead_id == existing_lead.id)
             .order_by(ResearchJob.created_at.desc())
+            .limit(1)
         )
         if existing_job is not None:
             return IntakeOutcome(
@@ -87,26 +104,7 @@ def intake_lead(
                 deduplicated=True,
             )
 
-    norm_name = normalize_company_name(company_name)
-    norm_url = normalize_website_url(website)
-    domain = extract_domain(norm_url)
-    country = country.strip().upper()
-    if db.get_bind().dialect.name == "postgresql":
-        db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"ve-company:{norm_name}:{country}"})
-
-    # 2. Find or create Company (reuses company to preserve research history!)
-    company: Company | None = None
-    if domain:
-        company = db.scalar(select(Company).where(
-            Company.domain == domain, Company.normalized_name == norm_name, Company.country == country,
-        ))
-    if company is None:
-        company = db.scalar(
-            select(Company).where(
-                Company.normalized_name == norm_name,
-                Company.country == country,
-            )
-        )
+    # 2. Create the company if needed (an existing one is reused to preserve research history)
     if company is None:
         company = Company(
             name=company_name.strip(),

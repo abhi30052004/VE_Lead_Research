@@ -7,6 +7,21 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 
+class JobBoard(BaseModel):
+    """Open vacancies read from the public job board the company's website links to."""
+    provider: str
+    board: str
+    url: str
+    total: int
+    at_least: bool = False  # the list was cut off, so the real total may be higher
+    recent: int = 0  # posted in the last 30 days
+    departments: dict[str, int] = Field(default_factory=dict)
+    locations: dict[str, int] = Field(default_factory=dict)
+    newest_titles: list[str] = Field(default_factory=list)
+    newest_date: str | None = None
+    evidence_id: str | None = None
+
+
 class WebsiteReport(BaseModel):
     supplied_url: str | None = None
     discovered_url: str | None = None
@@ -38,6 +53,7 @@ class WebsiteReport(BaseModel):
     is_js_only: bool = False
     json_ld_org: dict[str, Any] = Field(default_factory=dict)
     historical_summary: str | None = None
+    job_board: JobBoard | None = None
     summary: str = ""
     evidence_ids: list[str] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)

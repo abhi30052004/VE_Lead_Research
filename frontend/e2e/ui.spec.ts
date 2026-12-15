@@ -129,9 +129,15 @@ test('report page shows intelligence sections and filterable sources', async ({ 
   await page.goto('/reports?job_id=job-1');
   await expect(page.getByRole('heading', { name: 'Leadership' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Research Sources & Evidence' })).toBeVisible();
-  await page.getByText(/^Evidence sources \(/).click();
-  await page.getByLabel('Attempt status').selectOption('FAILED');
-  await expect(page.getByRole('list', { name: 'Sources attempted' }).getByRole('listitem')).toHaveCount(1);
+  const list = page.getByRole('list', { name: 'Sources checked' });
+  await list.getByText('Official website', { exact: true }).click();
+  await expect(list.getByRole('link', { name: /^S\d+ — / }).first()).toBeVisible();
+  expect((await new AxeBuilder({ page }).include('article').analyze()).violations).toEqual([]);
+  await page.getByRole('button', { name: 'Failed', exact: true }).click();
+  await expect(list.getByText('GDELT news index')).toBeVisible();
+  await expect(list.getByText('Official website', { exact: true })).toHaveCount(0);
+  await page.getByLabel('Source references').first().getByRole('button').first().click();
+  await expect(list.locator('li[data-reference]:focus')).toBeInViewport();
   expect((await new AxeBuilder({ page }).include('article').analyze()).violations).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

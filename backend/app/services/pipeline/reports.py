@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import os
 import re
+from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
@@ -58,17 +59,30 @@ def _source_counts(report: CompanyReport) -> str:
             f"Verified evidence sources: {totals.verified_evidence}")
 
 
+def _utc(value: datetime) -> str:
+    value = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _no_link(source: ReportSource) -> str:
+    if source.direct_link:
+        return ""
+    return " · No direct record link" + (f" · Record {source.record_id}" if source.record_id else "")
+
+
 def _source_line(source: ReportSource) -> str:
-    return (f"{source.category} · {source.collection_method} · via {source.provider} · {source.retrieved_at.date().isoformat()} · "
-            f"{status_label(source.status)} · {source.confidence:.0%} confidence")
+    return (f"{source.category} · {source.collection_method} · via {source.provider} · {_utc(source.retrieved_at)} · "
+            f"{status_label(source.status)} · {source.confidence:.0%} confidence{_no_link(source)}")
 
 
 def _md(value: str) -> str:
     return re.sub(r"([\\|\[\]_*<>~#])", r"\\\1", " ".join(value.split()))
 
 
-def _md_link(ref: str, url: str) -> str:
-    target = url.replace("<", "%3C").replace(">", "%3E").replace(" ", "%20")
+def _md_link(ref: str, source: ReportSource) -> str:
+    if not source.direct_link:
+        return _md(ref)
+    target = source.url.replace("<", "%3C").replace(">", "%3E").replace(" ", "%20")
     return f"[{_md(ref)}](<{target}>)"
 
 
@@ -78,7 +92,7 @@ def render_markdown_report(report: CompanyReport) -> str:
     def table(findings: list[ReportFinding]) -> list[str]:
         rows = ["| Finding | Assessment | Sources |", "|---|---|---|"]
         for item in findings:
-            refs = ", ".join(_md_link(ref, sources[ref].url) for ref in item.references)
+            refs = ", ".join(_md_link(ref, sources[ref]) for ref in item.references)
             rows.append(f"| **{_md(item.label)}** — {_md(item.detail)} | {_md(_assessment(item))} | {refs or '—'} |")
         return rows + [""]
 
@@ -114,7 +128,7 @@ def render_markdown_report(report: CompanyReport) -> str:
         lines.extend(["## Important sources", ""])
         for ref in report.important_sources:
             source = sources[ref]
-            lines.append(f"- {_md_link(ref, source.url)} — {_md(source.title)} ({status_label(source.status)})")
+            lines.append(f"- {_md_link(ref, source)} — {_md(source.title)} ({status_label(source.status)})")
         lines.append("")
     if report.sources or report.source_activity:
         lines.extend(["## Research Sources & Evidence", "", _md(_source_counts(report)), ""])
@@ -124,7 +138,7 @@ def render_markdown_report(report: CompanyReport) -> str:
                      for row in report.source_activity)
         lines.append("")
     if report.sources:
-        lines.extend([*(f"- {_md_link(s.reference, s.url)} — {_md(s.title)} ({_md(_source_line(s))})" for s in report.sources), ""])
+        lines.extend([*(f"- {_md_link(s.reference, s)} — {_md(s.title)} ({_md(_source_line(s))})" for s in report.sources), ""])
     lines.append(f"> {_md(report.disclaimer)}")
     return "\n".join(lines) + "\n"
 
@@ -183,6 +197,8 @@ def render_pdf_report(report: CompanyReport) -> bytes:
         return Paragraph(plain(text, style.fontName), style)
 
     def link(ref: str) -> str:
+        if not source_index[ref].direct_link:
+            return escape(ref)
         return f"<link href={quoteattr(source_index[ref].url)} color='#24358a'>{escape(ref)}</link>"
 
     def grid(rows: list[list[Paragraph]], widths: list[float]) -> LongTable:

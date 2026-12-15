@@ -7,9 +7,10 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import Any, TypeVar
 
-from sqlalchemy import create_engine, text
+from fastapi import Request
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
+from sqlalchemy.exc import DBAPIError, InterfaceError, InvalidatePoolError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -38,6 +39,9 @@ _TRANSIENT_ERROR_MARKERS = (
     "admin shutdown",
     "too many clients",
 )
+
+# A connection used this recently is trusted; testing it again costs a full trip to the database.
+_PING_AFTER_IDLE_SECONDS = 30.0
 
 _engine_lock = threading.Lock()
 _engine: Engine | None = None
@@ -111,9 +115,8 @@ def _create_engine(database_url: str | None = None, *, direct: bool = False) -> 
             future=True,
         )
 
-    return create_engine(
+    engine = create_engine(
         url,
-        pool_pre_ping=True,
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
         pool_timeout=settings.db_pool_timeout_seconds,
@@ -121,6 +124,26 @@ def _create_engine(database_url: str | None = None, *, direct: bool = False) -> 
         connect_args=connect_args,
         future=True,
     )
+    _ping_idle_connections(engine)
+    return engine
+
+
+def _ping_idle_connections(engine: Engine) -> None:
+    """Like pool_pre_ping, but only for connections that sat unused long enough for Neon to have dropped them."""
+
+    @event.listens_for(engine, "checkin")
+    def _mark_idle(_dbapi_connection: Any, record: Any) -> None:
+        record.info["idle_since"] = time.monotonic()
+
+    @event.listens_for(engine, "checkout")
+    def _ping_if_idle(dbapi_connection: Any, record: Any, _proxy: Any) -> None:
+        idle_since = record.info.get("idle_since")
+        if idle_since is None or time.monotonic() - idle_since < _PING_AFTER_IDLE_SECONDS:
+            return
+        try:
+            engine.dialect.do_ping(dbapi_connection)
+        except Exception as exc:
+            raise InvalidatePoolError("Idle database connection was dropped; reconnecting") from exc
 
 
 def create_direct_engine(database_url: str | None = None) -> Engine:
@@ -239,7 +262,7 @@ def check_database_readiness() -> dict[str, Any]:
     try:
         def _probe() -> int | None:
             eng = get_engine()
-            with eng.connect() as conn:
+            with eng.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
                 return conn.execute(text("SELECT 1")).scalar()
 
         val, attempts = run_with_db_retry(_probe)
@@ -278,8 +301,20 @@ def check_database_readiness() -> dict[str, Any]:
         }
 
 
-def get_db() -> Generator[Session, None, None]:
-    db = SessionLocal()
+def _read_session() -> Session:
+    """
+    Session for GET requests. Autocommit saves the BEGIN and ROLLBACK trips to the database.
+
+    Code that needs a real transaction (the quota ledger) opens one on info["transactional_bind"].
+    """
+    engine = get_engine()
+    return _SessionFactory(
+        bind=engine.execution_options(isolation_level="AUTOCOMMIT"), info={"transactional_bind": engine}
+    )
+
+
+def get_db(request: Request) -> Generator[Session, None, None]:
+    db = _read_session() if request.method in ("GET", "HEAD") else SessionLocal()
     try:
         yield db
     finally:

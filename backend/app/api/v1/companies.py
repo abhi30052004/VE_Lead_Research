@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, load_only
 
 from app.api.v1.deps import get_request_id, require_role
@@ -103,9 +103,19 @@ def get_company_intelligence(
     _user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    company = db.scalar(select(Company).where(Company.id == company_id))
-    if company is None:
+    wanted_job = ResearchJob.company_id == company_id
+    if job_id:
+        wanted_job = and_(wanted_job, ResearchJob.id == job_id)
+    row = db.execute(
+        select(Company, ResearchJob)
+        .outerjoin(ResearchJob, wanted_job)
+        .where(Company.id == company_id)
+        .order_by(ResearchJob.created_at.desc())
+        .limit(1)
+    ).one_or_none()
+    if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
+    company, job = row
     company_data = {
         "id": str(company.id),
         "name": company.name,
@@ -113,13 +123,6 @@ def get_company_intelligence(
         "country": company.country,
         "industry": company.industry,
     }
-
-    if job_id:
-        job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id, ResearchJob.company_id == company_id))
-    else:
-        job = db.scalar(
-            select(ResearchJob).where(ResearchJob.company_id == company_id).order_by(ResearchJob.created_at.desc())
-        )
 
     if job is None:
         if job_id:
@@ -161,9 +164,14 @@ def get_company_intelligence(
     factors = list(db.scalars(select(ScoreFactor).where(ScoreFactor.scorecard_id == scorecard.id)).all()) if scorecard else []
     triage = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id)) if finalized else None
 
+    officers_by_record: dict[uuid.UUID, list[Officer]] = {}
+    if reg_records:
+        for officer in db.scalars(select(Officer).where(Officer.registry_record_id.in_([rr.id for rr in reg_records]))):
+            officers_by_record.setdefault(officer.registry_record_id, []).append(officer)
+
     reg_payload = []
     for rr in reg_records:
-        offs = list(db.scalars(select(Officer).where(Officer.registry_record_id == rr.id)).all())
+        offs = officers_by_record.get(rr.id, [])
         reg_payload.append(
             {
                 "id": str(rr.id),

@@ -174,6 +174,33 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
         default_per_job_limit=4,
         description="GDELT Project Doc 2.0 free public global news index API.",
     ),
+    "greenhouse": ProviderSpec(
+        provider="greenhouse",
+        capability="hiring",
+        cost_policy="free_public",
+        free_verified=True,
+        docs_url="https://developers.greenhouse.io/job-board.html",
+        default_per_job_limit=2,
+        description="Greenhouse public job-board API, read only when the company's website links to the board.",
+    ),
+    "lever": ProviderSpec(
+        provider="lever",
+        capability="hiring",
+        cost_policy="free_public",
+        free_verified=True,
+        docs_url="https://github.com/lever/postings-api",
+        default_per_job_limit=2,
+        description="Lever public job-board API, read only when the company's website links to the board.",
+    ),
+    "ashby": ProviderSpec(
+        provider="ashby",
+        capability="hiring",
+        cost_policy="free_public",
+        free_verified=True,
+        docs_url="https://developers.ashbyhq.com/docs/public-job-posting-api",
+        default_per_job_limit=2,
+        description="Ashby public job-board API, read only when the company's website links to the board.",
+    ),
     "companies_house": ProviderSpec(
         provider="companies_house",
         capability="registry",
@@ -367,6 +394,8 @@ class ProviderManager:
             return bool(settings.enable_ca_orgbook)
         if provider == "gdelt":
             return bool(settings.enable_gdelt_news)
+        if provider in ("greenhouse", "lever", "ashby"):
+            return bool(settings.enable_public_job_boards)
         if provider == "mca_india":
             return bool(settings.data_gov_in_api_key.strip())
         if provider == "fca":
@@ -655,7 +684,8 @@ class ProviderManager:
         if not isinstance(db, Session):
             yield db
             return
-        with Session(bind=db.get_bind(), autoflush=False, expire_on_commit=False) as ledger:
+        bind = db.info.get("transactional_bind") or db.get_bind()  # the advisory lock needs a real transaction
+        with Session(bind=bind, autoflush=False, expire_on_commit=False) as ledger:
             yield ledger
             ledger.commit()
 

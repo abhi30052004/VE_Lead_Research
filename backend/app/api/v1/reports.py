@@ -18,12 +18,14 @@ router = APIRouter(prefix="/reports", tags=["reports"])
 
 
 def load_finalized_report(db: Session, job_id: uuid.UUID) -> tuple[Company, CompanyReport]:
-    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
-    if job is None:
+    row = db.execute(
+        select(ResearchJob, Company).outerjoin(Company, Company.id == ResearchJob.company_id).where(ResearchJob.id == job_id)
+    ).one_or_none()
+    if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
+    job, company = row
     if job.status not in FINALIZED:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Research has no finalized report for the current execution")
-    company = db.scalar(select(Company).where(Company.id == job.company_id))
     if company is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
 

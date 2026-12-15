@@ -80,6 +80,7 @@ class UnavailableSection(BaseModel):
 
 SourceStatus = Literal[
     "SUCCESS", "PARTIAL", "RESTRICTED", "NOT_FOUND", "NOT_CONFIGURED", "DISABLED", "QUOTA_EXCEEDED", "FAILED",
+    "LINK_ONLY",  # a link was found but the page was never opened, so it is not an attempt
 ]
 
 
@@ -93,6 +94,9 @@ class SourceActivity(BaseModel):
     succeeded: int = 0
     from_cache: int = 0
     reason: str | None = None
+    key: str = ""  # stable id, e.g. "gleif" or "linkedin"
+    method: str = ""
+    references: list[str] = Field(default_factory=list)  # report sources this row produced
 
 
 class SourceSummary(BaseModel):
@@ -120,6 +124,8 @@ class ReportSource(BaseModel):
     confidence: float = Field(ge=0, le=1)
     retrieved_at: datetime
     evidence_ids: list[str] = Field(min_length=1)
+    direct_link: bool = True  # False when the url is a shared page, not this company's own record
+    record_id: str | None = None  # how to find the record when there is no direct link
 
 
 class CompanyReport(BaseModel):

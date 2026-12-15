@@ -12,7 +12,9 @@ Date: 2026-12-15. Branch `improve/batch-1`, from `d15b5db`. Nothing has been pus
 | 4 | `b75f722` | Browser tests updated |
 | 5 | `66adf39` | Cleanup inventory |
 | 6 | `c5a08c6` | Unused code, Ollama and SearXNG removed; review sites refused as company websites |
-| 7 | Not committed when written | Optional country, 11 report sections, Research Sources & Evidence, remaining documents |
+| 7 | `ecf3d00` | Optional country, 11 report sections, Research Sources & Evidence, remaining documents |
+| 8 | Not committed when written | Open vacancies from Greenhouse, Lever and Ashby job boards |
+| 9 | Not committed when written | Research Sources & Evidence redesigned to the owner's mock-up; local queue start script |
 
 ## Batch 7 changes
 
@@ -33,7 +35,7 @@ Date: 2026-12-15. Branch `improve/batch-1`, from `d15b5db`. Nothing has been pus
 - **Removed:** no files. Unused code was removed inside files; see `CODE_CLEANUP_REPORT.md`.
 - **Dependencies added or removed:** none.
 - **Database migrations:** none needed.
-- **New outside services:** none.
+- **New outside services:** the public job-board APIs of Greenhouse, Lever and Ashby. Free, no key, approved 2026-12-15.
 
 ## Remaining blockers
 

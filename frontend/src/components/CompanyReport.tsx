@@ -1,5 +1,6 @@
+import { useRef } from "react";
 import { type CompanyReportData, type ReportFinding, type ReportSource } from "../lib/api";
-import { SourceLink, SourcesEvidence, statusStyles } from "./SourcesEvidence";
+import { SourcesEvidence, statusStyles, type SourcesEvidenceHandle } from "./SourcesEvidence";
 import { TriageBadge } from "./TriageBadge";
 
 const scoreLabels = {
@@ -10,7 +11,31 @@ const scoreLabels = {
   research_coverage: "Research coverage",
 } as const;
 
-function Findings({ findings, sources }: { findings: ReportFinding[]; sources: Map<string, ReportSource> }) {
+type Reveal = (reference: string) => void;
+
+function ReferenceButton({ source, label, onReveal }: { source: ReportSource; label?: string; onReveal: Reveal }) {
+  return (
+    <button
+      type="button"
+      title={`Show evidence: ${source.title}`}
+      onClick={() => onReveal(source.reference)}
+      className="break-words text-left text-indigo-700 underline underline-offset-2 hover:text-indigo-900"
+    >
+      {label || source.reference}
+    </button>
+  );
+}
+
+function Citations({ sources, onReveal }: { sources: ReportSource[]; onReveal: Reveal }) {
+  if (!sources.length) return <span className="ml-1.5 text-xs text-slate-600">No source recorded</span>;
+  return (
+    <span className="ml-1.5 inline-flex flex-wrap gap-2 text-xs">
+      {sources.map((source) => <ReferenceButton key={source.reference} source={source} onReveal={onReveal} />)}
+    </span>
+  );
+}
+
+function Findings({ findings, sources, onReveal }: { findings: ReportFinding[]; sources: Map<string, ReportSource>; onReveal: Reveal }) {
   return (
     <table className="block w-full text-left text-sm sm:table sm:table-fixed">
       <thead className="sr-only sm:not-sr-only sm:table-header-group">
@@ -38,7 +63,7 @@ function Findings({ findings, sources }: { findings: ReportFinding[]; sources: M
                   <div aria-label="Source references" className="mt-1 flex flex-wrap gap-2 text-xs">
                     {item.references.map((ref) => {
                       const source = sources.get(ref);
-                      return source && <SourceLink key={ref} source={source} />;
+                      return source && <ReferenceButton key={ref} source={source} onReveal={onReveal} />;
                     })}
                   </div>
                 )}
@@ -53,6 +78,20 @@ function Findings({ findings, sources }: { findings: ReportFinding[]; sources: M
 
 export function CompanyReport({ report }: { report: CompanyReportData }) {
   const sources = new Map(report.sources.map((source) => [source.reference, source]));
+  const evidence = useRef<SourcesEvidenceHandle>(null);
+  const reveal: Reveal = (reference) => evidence.current?.reveal(reference);
+  const cite = (ids: (string | null | undefined)[] = [], type = "") =>
+    report.sources.filter((source) => source.source_type.startsWith(type) && source.evidence_ids.some((id) => ids.includes(id)));
+  const financialIds = report.financial_intelligence?.evidence_ids;
+  const filedFigures = cite(financialIds, "financial_sec");
+  const filings = [...filedFigures, ...cite(financialIds, "financial_companies_house")];
+  const news = report.regulatory_news_intelligence;
+  const notices = news?.material_regulatory_actions ?? [];
+  const newsItems = (news?.items ?? []).filter((item) => !notices.length || ["FINAL_DECISION", "INVESTIGATION"].includes(item.category));
+  const newsSources = [
+    ...cite(newsItems.map((item) => item.evidence_id)),
+    ...(notices.some((notice) => notice.startsWith("Registry official notice:")) ? report.sources.filter((source) => source.source_type.startsWith("registry_")) : []),
+  ];
   const overview = [report.company.domain, report.company.country, report.company.industry].filter(Boolean).join(" · ");
   return (
     <article aria-label="Company Intelligence Report" className="min-w-0 space-y-6 rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
@@ -68,7 +107,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
 
       <section>
         <h3 className="mb-2 text-base font-semibold text-slate-900">Executive summary</h3>
-        <Findings findings={report.executive_summary} sources={sources} />
+        <Findings findings={report.executive_summary} sources={sources} onReveal={reveal} />
       </section>
 
       <section>
@@ -105,7 +144,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
       {[...report.sections, ...(report.intelligence_sections ?? [])].map((section) => (
         <section key={section.key}>
           <h3 className="mb-2 text-base font-semibold text-slate-900">{section.title}</h3>
-          <Findings findings={section.findings} sources={sources} />
+          <Findings findings={section.findings} sources={sources} onReveal={reveal} />
         </section>
       ))}
 
@@ -116,20 +155,24 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
               <h3 className="mb-1.5 font-semibold text-slate-900">Financial Intelligence</h3>
               {report.financial_intelligence.provider_failure && <p className="text-sm text-amber-800">Provider unavailable: {report.financial_intelligence.provider_failure}. Disclosure availability is unknown.</p>}
               {Object.entries(report.financial_intelligence.metrics || {}).map(([name, metric]) => (
-                <p key={name} className="text-sm text-slate-700">{name.replace(/_/g, " ")}: {metric.currency} {metric.value.toLocaleString()} ? Period ended {metric.end || "unknown"} ? Filed {metric.filed || "unknown"}</p>
+                <p key={name} className="text-sm text-slate-700">{name.replace(/_/g, " ")}: {metric.currency} {metric.value.toLocaleString()} ? Period ended {metric.end || "unknown"} ? Filed {metric.filed || "unknown"}<Citations sources={filedFigures} onReveal={reveal} /></p>
               ))}
               <p className="text-slate-700">
                 Disclosure: <span className="font-medium">{report.financial_intelligence.disclosure_status || "NOT_AVAILABLE"}</span>
-                {report.financial_intelligence.business_maturity ? ` · Maturity: ${report.financial_intelligence.business_maturity}` : ""}
+                {(report.financial_intelligence.disclosure_status ?? "NOT_AVAILABLE") !== "NOT_AVAILABLE" && <Citations sources={filings} onReveal={reveal} />}
               </p>
+              {report.financial_intelligence.business_maturity && (
+                <p className="text-slate-700">Maturity: {report.financial_intelligence.business_maturity}<Citations sources={[]} onReveal={reveal} /></p>
+              )}
               {report.financial_intelligence.revenue_display && (
                 <p className="text-slate-700">
                   Reported revenue: {report.financial_intelligence.revenue_display}
                   {report.financial_intelligence.reporting_period ? ` (${report.financial_intelligence.reporting_period})` : ""}
+                  <Citations sources={filedFigures} onReveal={reveal} />
                 </p>
               )}
               {report.financial_intelligence.estimated_company_size_range && (
-                <p className="text-xs text-slate-600">{report.financial_intelligence.estimated_company_size_range}</p>
+                <p className="text-xs text-slate-600">{report.financial_intelligence.estimated_company_size_range}<Citations sources={[]} onReveal={reveal} /></p>
               )}
             </div>
           )}
@@ -140,6 +183,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
                 {(report.regulatory_news_intelligence.material_regulatory_actions?.length || 0) > 0
                   ? `${report.regulatory_news_intelligence.material_regulatory_actions?.length} regulatory notice(s) flagged`
                   : `${report.regulatory_news_intelligence.items?.length ?? 0} news/regulatory item(s) reviewed`}
+                {(notices.length > 0 || newsItems.length > 0) && <Citations sources={newsSources} onReveal={reveal} />}
               </p>
               {report.regulatory_news_intelligence.absence_caveat && (
                 <p className="text-xs text-slate-600">{report.regulatory_news_intelligence.absence_caveat}</p>
@@ -151,12 +195,12 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
 
       <section>
         <h3 className="mb-2 text-base font-semibold text-slate-900">Cross-verification</h3>
-        <Findings findings={report.verification} sources={sources} />
+        <Findings findings={report.verification} sources={sources} onReveal={reveal} />
       </section>
       {report.score_factors.length > 0 && (
         <details className="rounded-lg border border-slate-200 p-3">
           <summary className="cursor-pointer font-medium text-slate-900">Score drivers</summary>
-          <div className="mt-2"><Findings findings={report.score_factors} sources={sources} /></div>
+          <div className="mt-2"><Findings findings={report.score_factors} sources={sources} onReveal={reveal} /></div>
         </details>
       )}
       {!!report.research_metadata?.provider_failures?.length && (
@@ -187,12 +231,12 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
           <ul className="space-y-1 text-sm">
             {report.important_sources.map((ref) => {
               const source = sources.get(ref);
-              return source && <li key={ref}><SourceLink source={source} label={`${ref} — ${source.title}`} /></li>;
+              return source && <li key={ref}><ReferenceButton source={source} label={`${ref} — ${source.title}`} onReveal={reveal} /></li>;
             })}
           </ul>
         </section>
       )}
-      <SourcesEvidence report={report} />
+      <SourcesEvidence ref={evidence} report={report} />
       <p className="text-xs text-slate-500">{report.disclaimer}</p>
     </article>
   );

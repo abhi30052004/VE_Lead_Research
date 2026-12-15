@@ -118,6 +118,7 @@ class Settings(BaseSettings):
     data_gov_in_api_key: str = ""
     enable_ca_orgbook: bool = True
     enable_gdelt_news: bool = True
+    enable_public_job_boards: bool = True
     news_stale_days: int = 365
 
     # --- Research Budgets, Rate Limits, Circuit Breakers & Cache ---

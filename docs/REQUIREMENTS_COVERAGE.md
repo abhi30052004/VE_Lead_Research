@@ -9,7 +9,7 @@ Date: 2026-12-15. Source: `mds/improvement.md`. "Done" means built and covered b
 | 2 Root causes | Partly done | Groq output and browser crawlers need a live check. See `ROOT_CAUSE_ANALYSIS.md` |
 | 3 Cleanup | Partly done | Four small items await a decision (B2 to B4, C3, C4 in `CODE_CLEANUP_REPORT.md`) |
 | 4 Architecture | Done | |
-| 5 Tool evaluation | Partly done | Desk evaluation only. Job-board APIs await approval |
+| 5 Tool evaluation | Partly done | Desk evaluation, except the job-board APIs, which are live-tested and added |
 | 6 Identity resolution | Done | |
 | 7 Data collection | Partly done | Collection stops on budget limits, not on "enough evidence" |
 | 8 Specialised intelligence | Partly done | See below |
@@ -27,7 +27,8 @@ Date: 2026-12-15. Source: `mds/improvement.md`. "Done" means built and covered b
 
 | Item | State |
 |---|---|
-| Open vacancies, departments, skills, trends | Not collected. Only a careers page or hiring wording is reported |
+| Open vacancies | Collected when the website links to a Greenhouse, Lever or Ashby board: count, departments, locations, newest titles. Other systems are not covered |
+| Required skills, hiring trends over time | Not collected. Only the number posted in the last 30 days |
 | Social followers, posts, engagement | Not collected. No authorised source. Profile links only |
 | CMS, analytics, frameworks from page code | Not collected. Technologies named in the text only |
 | GitHub activity | Not collected. Profile link only |

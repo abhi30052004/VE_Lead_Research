@@ -4,7 +4,7 @@ import csv
 import io
 import uuid
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, UploadFile, status
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -15,7 +15,7 @@ from app.db.session import get_db
 from app.schemas.common import ok_response
 from app.schemas.leads import CsvImportErrorItem, CsvImportResult, LeadCreate, LeadResponse, LeadUpdate
 from app.services.orchestrator.intake import intake_lead
-from app.services.orchestrator.outbox import dispatch_outbox_events
+from app.services.orchestrator.outbox import dispatch_after_response
 
 router = APIRouter(prefix="/leads", tags=["leads"])
 
@@ -64,6 +64,7 @@ def _serialize_lead(
 def create_lead(
     body: LeadCreate,
     request: Request,
+    background: BackgroundTasks,
     user: User = Depends(require_role("analyst")),
     _rl: None = Depends(enforce_rate_limit("lead_create", get_settings().rate_limit_research_per_min)),
     db: Session = Depends(get_db),
@@ -94,11 +95,14 @@ def create_lead(
             },
         )
     db.commit()
-    dispatch_outbox_events(db)
-    db.commit()
-    db.expire_all()
-    row = db.execute(_leads_with_research().where(Lead.id == outcome.lead.id)).one()
-    payload = _serialize_lead(*row, include_contact=True)
+    dispatch_after_response(background, db)
+    if outcome.deduplicated or get_settings().celery_task_always_eager:
+        db.expire_all()
+        row = db.execute(_leads_with_research().where(Lead.id == outcome.lead.id)).one()
+        db.commit()  # release the connection before the background dispatch
+        payload = _serialize_lead(*row, include_contact=True)
+    else:
+        payload = _serialize_lead(outcome.lead, outcome.job.id, outcome.job.status, None, None, None, include_contact=True)
     payload["deduplicated"] = outcome.deduplicated
     return ok_response(payload, request_id=req_id)
 
@@ -217,15 +221,16 @@ def delete_lead(
 
 
 @router.post("/import", status_code=status.HTTP_202_ACCEPTED)
-async def import_leads_csv(
+def import_leads_csv(
     request: Request,
+    background: BackgroundTasks,
     file: UploadFile = File(...),
     user: User = Depends(require_role("analyst")),
     _rl: None = Depends(enforce_rate_limit("lead_import", get_settings().rate_limit_import_per_min)),
     db: Session = Depends(get_db),
 ):
     req_id = get_request_id(request)
-    raw_bytes = await file.read()
+    raw_bytes = file.file.read()
     try:
         text = raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -277,9 +282,7 @@ async def import_leads_csv(
             errors.append(CsvImportErrorItem(row=idx, error=str(exc)))
 
     db.commit()
-    dispatch_outbox_events(db)
-    db.commit()
-    db.expire_all()
+    dispatch_after_response(background, db)
 
     res = CsvImportResult(
         total_rows=total_rows,

@@ -20,7 +20,7 @@
    "status": "VERIFIED",
    "confidence": 0.9,
    "references": [
-    "S3"
+    "S1"
    ],
    "severity": null
   },
@@ -30,8 +30,8 @@
    "status": "VERIFIED",
    "confidence": 0.8,
    "references": [
-    "S1",
-    "S4"
+    "S6",
+    "S3"
    ],
    "severity": null
   },
@@ -55,8 +55,8 @@
      "status": "VERIFIED",
      "confidence": 0.8,
      "references": [
-      "S1",
-      "S4"
+      "S6",
+      "S3"
      ],
      "severity": null
     }
@@ -72,7 +72,7 @@
      "status": "VERIFIED",
      "confidence": 0.9,
      "references": [
-      "S3"
+      "S1"
      ],
      "severity": null
     }
@@ -149,28 +149,30 @@
  "score_factors": [],
  "triage": null,
  "important_sources": [
-  "S3",
   "S1",
-  "S4"
+  "S6",
+  "S3"
  ],
  "sources": [
   {
-   "category": "Website",
-   "collection_method": "Page fetched directly",
+   "category": "Company registry",
+   "collection_method": "Public registry API",
    "published_at": null,
-   "excerpt": "Acme builds Python software in Germany. Join our team.",
+   "excerpt": "Acme Ltd 123",
    "source_role": "SUPPORTING_REFERENCE",
-   "provider": "public_http",
+   "provider": "companies_house",
    "reference": "S1",
    "title": "Acme Ltd",
-   "url": "https://acme.com/",
-   "source_type": "official_website",
+   "url": "https://example.gov/acme",
+   "source_type": "registry_companies_house",
    "status": "VERIFIED",
    "confidence": 0.8,
    "retrieved_at": "2026-12-01T00:00:00Z",
    "evidence_ids": [
-    "02bda668-2707-493e-bd92-c27ff7171b92"
-   ]
+    "0aca6261-0337-4399-9552-c9c8e8e648ae"
+   ],
+   "direct_link": true,
+   "record_id": null
   },
   {
    "category": "Reputation",
@@ -187,26 +189,10 @@
    "confidence": 0.8,
    "retrieved_at": "2026-12-01T00:00:00Z",
    "evidence_ids": [
-    "0f28c0e8-3432-417e-b858-5de0bb76549e"
-   ]
-  },
-  {
-   "category": "Company registry",
-   "collection_method": "Public registry API",
-   "published_at": null,
-   "excerpt": "Acme Ltd 123",
-   "source_role": "SUPPORTING_REFERENCE",
-   "provider": "companies_house",
-   "reference": "S3",
-   "title": "Acme Ltd",
-   "url": "https://example.gov/acme",
-   "source_type": "registry_companies_house",
-   "status": "VERIFIED",
-   "confidence": 0.8,
-   "retrieved_at": "2026-12-01T00:00:00Z",
-   "evidence_ids": [
-    "303beffd-9b7d-46c2-b345-b863f68cb5a5"
-   ]
+    "1419dbc4-6219-4a05-870d-e91210731bd8"
+   ],
+   "direct_link": true,
+   "record_id": null
   },
   {
    "category": "Website",
@@ -215,7 +201,7 @@
    "excerpt": "Contact us",
    "source_role": "SUPPORTING_REFERENCE",
    "provider": "public_http",
-   "reference": "S4",
+   "reference": "S3",
    "title": "Contact Acme",
    "url": "https://acme.com/contact",
    "source_type": "official_website",
@@ -223,8 +209,30 @@
    "confidence": 0.8,
    "retrieved_at": "2026-12-01T00:00:00Z",
    "evidence_ids": [
-    "a7b69f26-bf52-4819-9bf6-faa58c43cb0b"
-   ]
+    "4e563d3b-b543-4ad4-badf-78fddce6cbbf"
+   ],
+   "direct_link": true,
+   "record_id": null
+  },
+  {
+   "category": "Website history",
+   "collection_method": "Public web archive lookup",
+   "published_at": null,
+   "excerpt": "The Wayback Machine holds copies from 2001.",
+   "source_role": "SUPPORTING_REFERENCE",
+   "provider": "public_http",
+   "reference": "S4",
+   "title": "Historical archive check for acme.com",
+   "url": "https://web.archive.org/web/2001/http://acme.com/",
+   "source_type": "archive_wayback_commoncrawl",
+   "status": "PARTIALLY_VERIFIED",
+   "confidence": 0.8,
+   "retrieved_at": "2026-12-01T00:00:00Z",
+   "evidence_ids": [
+    "82f74a18-f359-47dd-b021-63ff5a7cf794"
+   ],
+   "direct_link": true,
+   "record_id": null
   },
   {
    "category": "Reputation",
@@ -241,26 +249,30 @@
    "confidence": 0.8,
    "retrieved_at": "2026-12-01T00:00:00Z",
    "evidence_ids": [
-    "c6732ce7-8a95-426f-9cbf-afa5acb61b48"
-   ]
+    "abdd8c55-b6a0-4637-ba59-e2b1687da8de"
+   ],
+   "direct_link": true,
+   "record_id": null
   },
   {
-   "category": "Website history",
-   "collection_method": "Public web archive lookup",
+   "category": "Website",
+   "collection_method": "Page fetched directly",
    "published_at": null,
-   "excerpt": "The Wayback Machine holds copies from 2001.",
+   "excerpt": "Acme builds Python software in Germany. Join our team.",
    "source_role": "SUPPORTING_REFERENCE",
    "provider": "public_http",
    "reference": "S6",
-   "title": "Historical archive check for acme.com",
-   "url": "https://web.archive.org/web/2001/http://acme.com/",
-   "source_type": "archive_wayback_commoncrawl",
-   "status": "PARTIALLY_VERIFIED",
+   "title": "Acme Ltd",
+   "url": "https://acme.com/",
+   "source_type": "official_website",
+   "status": "VERIFIED",
    "confidence": 0.8,
    "retrieved_at": "2026-12-01T00:00:00Z",
    "evidence_ids": [
-    "de4a278e-ccf3-43d4-9d15-fa4d3da2af52"
-   ]
+    "ed5489c5-9b1d-4aa1-88b9-95405fa276ff"
+   ],
+   "direct_link": true,
+   "record_id": null
   }
  ],
  "intelligence_sections": [
@@ -274,7 +286,7 @@
      "status": "VERIFIED",
      "confidence": 0.8,
      "references": [
-      "S3"
+      "S1"
      ],
      "severity": null
     },
@@ -284,7 +296,7 @@
      "status": "PARTIALLY_VERIFIED",
      "confidence": 0.8,
      "references": [
-      "S1"
+      "S6"
      ],
      "severity": null
     },
@@ -294,7 +306,7 @@
      "status": "PARTIALLY_VERIFIED",
      "confidence": 0.8,
      "references": [
-      "S1"
+      "S6"
      ],
      "severity": null
     }
@@ -310,7 +322,7 @@
      "status": "INFERRED",
      "confidence": 0.8,
      "references": [
-      "S1"
+      "S6"
      ],
      "severity": null
     },
@@ -320,7 +332,7 @@
      "status": "PARTIALLY_VERIFIED",
      "confidence": 0.8,
      "references": [
-      "S1"
+      "S6"
      ],
      "severity": null
     }
@@ -336,7 +348,7 @@
      "status": "VERIFIED",
      "confidence": 0.8,
      "references": [
-      "S3"
+      "S1"
      ],
      "severity": null
     },
@@ -346,7 +358,7 @@
      "status": "PARTIALLY_VERIFIED",
      "confidence": 0.8,
      "references": [
-      "S1"
+      "S6"
      ],
      "severity": null
     }
@@ -362,7 +374,7 @@
      "status": "PARTIALLY_VERIFIED",
      "confidence": 0.8,
      "references": [
-      "S4"
+      "S3"
      ],
      "severity": null
     },
@@ -372,7 +384,7 @@
      "status": "PARTIALLY_VERIFIED",
      "confidence": 0.8,
      "references": [
-      "S4"
+      "S3"
      ],
      "severity": null
     }
@@ -388,7 +400,7 @@
      "status": "PARTIALLY_VERIFIED",
      "confidence": 0.8,
      "references": [
-      "S1"
+      "S6"
      ],
      "severity": null
     }
@@ -404,7 +416,7 @@
      "status": "PARTIALLY_VERIFIED",
      "confidence": 0.8,
      "references": [
-      "S1"
+      "S6"
      ],
      "severity": null
     }
@@ -452,7 +464,7 @@
      "status": "PARTIALLY_VERIFIED",
      "confidence": 0.8,
      "references": [
-      "S6"
+      "S4"
      ],
      "severity": null
     }
@@ -473,13 +485,19 @@
  ],
  "source_activity": [
   {
-   "source": "Company website (direct fetch)",
+   "source": "Official website",
    "category": "Website",
-   "status": "PARTIAL",
+   "status": "SUCCESS",
    "attempts": 2,
    "succeeded": 1,
    "from_cache": 0,
-   "reason": "The requested page or record does not exist."
+   "reason": null,
+   "key": "website",
+   "method": "HTML extraction",
+   "references": [
+    "S3",
+    "S6"
+   ]
   },
   {
    "source": "UK Companies House",
@@ -488,7 +506,12 @@
    "attempts": 1,
    "succeeded": 1,
    "from_cache": 0,
-   "reason": null
+   "reason": null,
+   "key": "companies_house",
+   "method": "Public registry API",
+   "references": [
+    "S1"
+   ]
   },
   {
    "source": "Domain registration, DNS and TLS",
@@ -497,7 +520,10 @@
    "attempts": 1,
    "succeeded": 1,
    "from_cache": 0,
-   "reason": null
+   "reason": null,
+   "key": "rdap_dns_tls",
+   "method": "RDAP, DNS and TLS lookup",
+   "references": []
   },
   {
    "source": "Wikidata",
@@ -506,7 +532,10 @@
    "attempts": 1,
    "succeeded": 1,
    "from_cache": 0,
-   "reason": "Searched, but nothing could be attributed to this company."
+   "reason": "Searched, but nothing could be attributed to this company.",
+   "key": "wikidata",
+   "method": "Public API",
+   "references": []
   },
   {
    "source": "GDELT news index",
@@ -515,7 +544,10 @@
    "attempts": 1,
    "succeeded": 0,
    "from_cache": 0,
-   "reason": "The source did not respond in time."
+   "reason": "The source did not respond in time.",
+   "key": "gdelt",
+   "method": "Public news index",
+   "references": []
   },
   {
    "source": "Tavily search",
@@ -524,7 +556,13 @@
    "attempts": 1,
    "succeeded": 1,
    "from_cache": 0,
-   "reason": null
+   "reason": null,
+   "key": "tavily",
+   "method": "Search discovery",
+   "references": [
+    "S2",
+    "S5"
+   ]
   },
   {
    "source": "Wayback Machine",
@@ -533,7 +571,40 @@
    "attempts": 1,
    "succeeded": 1,
    "from_cache": 0,
-   "reason": null
+   "reason": null,
+   "key": "wayback",
+   "method": "Public archive API",
+   "references": [
+    "S4"
+   ]
+  },
+  {
+   "source": "Glassdoor",
+   "category": "Reputation",
+   "status": "LINK_ONLY",
+   "attempts": 0,
+   "succeeded": 0,
+   "from_cache": 0,
+   "reason": "A page was found, but review sites are not read automatically. Only the search excerpt is used.",
+   "key": "glassdoor",
+   "method": "Search discovery",
+   "references": [
+    "S2"
+   ]
+  },
+  {
+   "source": "Trustpilot",
+   "category": "Reputation",
+   "status": "LINK_ONLY",
+   "attempts": 0,
+   "succeeded": 0,
+   "from_cache": 0,
+   "reason": "A page was found, but review sites are not read automatically. Only the search excerpt is used.",
+   "key": "trustpilot",
+   "method": "Search discovery",
+   "references": [
+    "S5"
+   ]
   },
   {
    "source": "DuckDuckGo search",
@@ -542,13 +613,16 @@
    "attempts": 0,
    "succeeded": 0,
    "from_cache": 0,
-   "reason": "Switched off in this system's settings."
+   "reason": "Switched off in this system's settings.",
+   "key": "",
+   "method": "",
+   "references": []
   }
  ],
  "source_summary": {
   "attempted": 7,
-  "successful": 4,
-  "partial": 1,
+  "successful": 5,
+  "partial": 0,
   "restricted": 0,
   "failed": 1,
   "not_found": 1,

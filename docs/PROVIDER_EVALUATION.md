@@ -1,10 +1,10 @@
 # Provider and tool evaluation
 
-Date: 2026-12-15. Versions, release dates and licences were read from PyPI on that date. **No tool was installed in the application, and no accuracy comparison was run**, because there is no hand-checked live dataset yet. Decisions rest on overlap with what the system already does, licence, maintenance and access rules. Where a cell says "not tested", it was not tested.
+Date: 2026-12-15. Versions, release dates and licences were read from PyPI on that date. **No package was installed for this evaluation, and no accuracy comparison was run**, because there is no hand-checked live dataset yet. Decisions rest on overlap with what the system already does, licence, maintenance and access rules. Where a cell says "not tested", it was not tested.
 
 ## Decision summary
 
-- **Worth adding next:** the public job-board APIs from Greenhouse, Lever and Ashby. They fill a real gap (open vacancies), and all three answered without a key. Waiting for approval, because they would be new outside services.
+- **Added in batch 8, with approval:** the public job-board APIs from Greenhouse, Lever and Ashby. In a live check, crawling 8 company websites found the board for 3.
 - **Everything else:** already in use, overlapping, or ruled out by licence or access rules.
 
 ## Already in use: keep
@@ -31,9 +31,9 @@ Historical figures come from the read-only database check in `BASELINE_BENCHMARK
 
 | Tool | Existing alternative | Latest (release) | Licence | Test result | Decision | Reason |
 |---|---|---|---|---|---|---|
-| Greenhouse job board API | None | n/a | Public API | HTTP 200 in 1.2 s, 232 jobs for one public board; unknown board returns 404 | **RECOMMENDED, needs approval** | Titles, locations and posting dates with no key. Covers only companies that use it |
-| Lever postings API | None | n/a | Public API | HTTP 200 in 2.1 s, 10 jobs on the demo board | **RECOMMENDED, needs approval** | Same |
-| Ashby job board API | None | n/a | Public API | HTTP 200 in 1.8 s, 62 jobs | **RECOMMENDED, needs approval** | Same |
+| Greenhouse job board API | None | n/a | Public API | HTTP 200 in 1.2 s, 232 jobs for one public board; unknown board returns 404 | **INTEGRATED (batch 8)** | Titles, locations and posting dates with no key. Covers only companies that use it |
+| Lever postings API | None | n/a | Public API | HTTP 200 in 2.1 s, 10 jobs on the demo board | **INTEGRATED (batch 8)** | Same |
+| Ashby job board API | None | n/a | Public API | HTTP 200 in 1.8 s, 62 jobs | **INTEGRATED (batch 8)** | Same |
 | Wikidata SPARQL | Wikidata API | n/a | Public API | Not tested | REJECT | Same data as the API already used |
 | DDGS | DuckDuckGo adapter (off) | 9.16.1 (2026-10) | MIT | Not tested | REJECT | DuckDuckGo must stay disabled; must remain experimental |
 | googlesearch-python | None | 1.3.0 (2025-01) | MIT | Not tested | REJECT | Scrapes Google results without an authorised API |

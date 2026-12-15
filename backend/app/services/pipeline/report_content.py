@@ -24,11 +24,11 @@ from app.schemas.research import (
 )
 from app.services.agents.a6_opportunity import VE_SERVICE_CATALOG
 from app.services.llm import llm_manager
-from app.services.pipeline.curator import normalize_source_url
+from app.services.pipeline.curator import is_generic_url, normalize_source_url
 from app.services.pipeline.normalization import extract_domain, normalize_company_name
 from app.services.pipeline.report_sections import build_intelligence_sections
 from app.services.pipeline.run_scope import current_run_cutoff
-from app.services.pipeline.source_activity import collect_source_activity
+from app.services.pipeline.source_activity import collect_source_activity, link_sources
 
 
 DISCLAIMER = "Public-source research for sales decisions. Confirm material gaps and conflicts before acting."
@@ -78,6 +78,7 @@ _SOURCE_KINDS = (
     ("archive_", "Website history", "Public web archive lookup"),
     ("financial_search_", "Financial filings", "Search result excerpt"),
     ("financial_", "Financial filings", "Public filing API"),
+    ("job_board_", "Job board", "Public job-board API"),
     ("news_gdelt", "News", "Public news index"),
     ("news_", "News", "Search result excerpt"),
     ("regulatory_official", "Regulatory notice", "Found by search on an official site"),
@@ -102,6 +103,25 @@ def _summarise_sources(activity: list[SourceActivity], sources: list[ReportSourc
         restricted=tried.count("RESTRICTED"), failed=tried.count("FAILED") + tried.count("QUOTA_EXCEEDED"),
         not_found=tried.count("NOT_FOUND"), verified_evidence=sum(source.status == "VERIFIED" for source in sources),
     )
+
+
+def _record_id(excerpt: str) -> str | None:
+    match = re.search(r"Record ID: ([^|]+?)\s*(?:\||$)", excerpt)
+    return match[1] if match and match[1] != "N/A" else None
+
+
+def _update_stored_sources(report: CompanyReport) -> None:
+    """Apply today's link rules to a report saved before they existed. Its findings are left as they were."""
+    domain = (report.company.domain or "").removeprefix("www.").lower()
+    for source in report.sources:
+        host = extract_domain(source.url) or ""
+        own_site = source.source_type == "official_website" or bool(domain and (host == domain or host.endswith(f".{domain}")))
+        if source.direct_link and not own_site and is_generic_url(source.url):
+            source.direct_link, source.record_id = False, _record_id(source.excerpt)
+    for row in report.source_activity:
+        if row.references and not row.attempts:
+            row.status = "LINK_ONLY"
+    report.source_summary = _summarise_sources(report.source_activity, report.sources)
 
 
 def clean(text: str) -> str:
@@ -161,9 +181,14 @@ def _source_list(
         official_link = eid in verified_profile_ids and item.source_type == "official_social_link"
         domain_check = item.source_type == "rdap_dns_tls" and domain in (item.title.casefold() + item.url.casefold()) and bool(domain)
         archive_check = item.source_type == "archive_wayback_commoncrawl" and bool(domain) and domain in (item.title.casefold() + item.url.casefold())
+        job_board = item.source_type.startswith("job_board_") and bool(domain) and domain in item.title.casefold()
         published_page = item.source_type == "official_website" and (official_host or (not domain and named))
+        generic = is_generic_url(item.url) and not official_host and not published_page
+        if generic and not registry_match:
+            excluded += 1
+            continue
         if re.match(r"^(?:404(?:\b|_)|page not found\b)", item.title.strip(), re.I) or not (
-            official_host or domain_check or archive_check or official_link or registry_match or named
+            official_host or domain_check or archive_check or job_board or official_link or registry_match or named
         ):
             excluded += 1
             continue
@@ -184,6 +209,7 @@ def _source_list(
                 excerpt=item.excerpt or "", source_role=getattr(item, "source_role", None) or "SUPPORTING_REFERENCE",
                 provider=getattr(item, "provider", None) or "unknown",
                 category=category, collection_method=method, published_at=item.published_at,
+                direct_link=not generic, record_id=_record_id(item.excerpt or "") if generic else None,
             )
         else:
             groups[key].evidence_ids.append(eid)
@@ -443,12 +469,13 @@ def build_company_report(
     factors = _deduplicate(factors)
     limitations = [clean(item) for item in (scorecard.missing_information if scorecard else []) if item]
     if excluded:
-        limitations.append(f"{excluded} source record(s) were unavailable, invalid, or could not be attributed to this company.")
+        limitations.append(f"{excluded} source record(s) were unavailable, invalid, only a generic homepage, or could not be attributed to this company.")
     if not reputation.search_available:
         limitations.append("One or more public searches were unavailable.")
     if job.status == "PARTIAL":
         limitations.append("Some research stages could not be completed.")
     sections = [ReportSection(key=key, title=title, findings=_deduplicate(grouped[key])) for key, title in CATEGORIES]
+    activity = link_sources(source_activity or [], sources)
     intelligence, unavailable = build_intelligence_sections(
         company=company, website=website, registry=registry, reputation=reputation, business=business,
         financial=financial, reg_news=reg_news, finding=finding, source_index=source_index,
@@ -515,7 +542,7 @@ def build_company_report(
         validated_claims=validated_claims_out,
         research_metadata=metadata_out,
         intelligence_sections=intelligence, unavailable_sections=unavailable,
-        source_activity=source_activity or [], source_summary=_summarise_sources(source_activity or [], sources),
+        source_activity=activity, source_summary=_summarise_sources(activity, sources),
         limitations=list(dict.fromkeys(limitations)), disclaimer=DISCLAIMER,
     )
 
@@ -523,14 +550,29 @@ def build_company_report(
 def load_company_report(db: Session, job: ResearchJob, company: Company) -> CompanyReport:
     """Render old executions from their preserved findings and serve validated snapshots for new runs."""
     finalized = job.status in FINALIZED
-    decision = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id)) if finalized else None
+    decision = None
     if finalized:
-        snapshot = db.scalar(select(Report).where(Report.job_id == job.id, Report.format == "json")
-                             .order_by(Report.created_at.desc()).limit(1))
+        latest_report = (select(Report.id).where(Report.job_id == job.id, Report.format == "json")
+                         .order_by(Report.created_at.desc()).limit(1).scalar_subquery())
+        decision, snapshot = db.execute(
+            select(TriageDecision, Report)
+            .select_from(ResearchJob)
+            .outerjoin(TriageDecision, TriageDecision.job_id == ResearchJob.id)
+            .outerjoin(Report, Report.id == latest_report)
+            .where(ResearchJob.id == job.id)
+        ).one()
         stored = snapshot.summary_json if snapshot else {}
         if stored.get("execution_id") == job.execution_id:
             try:
-                return CompanyReport.model_validate({**stored["report"], "triage": _decision(decision)})
+                report = CompanyReport.model_validate({**stored["report"], "triage": _decision(decision)})
+                if any(not row.key for row in report.source_activity):  # saved before rows carried links and methods
+                    tried = collect_source_activity(
+                        db, job_id=job.id, since=current_run_cutoff(job), country=company.country, include_inactive=False,
+                        evidence=list(db.scalars(select(Evidence).where(Evidence.job_id == job.id))))
+                    unused = [row for row in report.source_activity if not row.attempts]
+                    report.source_activity = link_sources([*tried, *unused], report.sources)
+                _update_stored_sources(report)
+                return report
             except (KeyError, ValidationError):
                 pass
     cutoff = current_run_cutoff(job)

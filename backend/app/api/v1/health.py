@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Request, Response, status
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.v1.deps import get_request_id, require_role
@@ -32,33 +33,20 @@ def _collect_queue_diagnostics(db: Session) -> dict:
     if db_ok:
         try:
             def _query_outbox_metrics() -> tuple[int, int, int, datetime | None, datetime | None, int]:
-                db.execute(text("SELECT 1"))
-                p = int(db.scalar(select(func.count(OutboxEvent.id)).where(OutboxEvent.delivery_status == "PENDING")) or 0)
-                f = int(db.scalar(select(func.count(OutboxEvent.id)).where(OutboxEvent.delivery_status == "FAILED")) or 0)
-                fda = int(
-                    db.scalar(
-                        select(func.coalesce(func.sum(OutboxEvent.attempts), 0)).where(
-                            OutboxEvent.event_type == "RESEARCH_JOB_CREATED",
-                            OutboxEvent.delivery_status.in_(["PENDING", "FAILED"]),
-                        )
-                    )
-                    or 0
-                )
-                op = db.scalar(
-                    select(func.min(OutboxEvent.created_at)).where(OutboxEvent.delivery_status.in_(["PENDING", "FAILED"]))
-                )
-                ld = db.scalar(
-                    select(func.max(OutboxEvent.dispatched_at)).where(
-                        OutboxEvent.delivery_status.in_(["DISPATCHED", "DELIVERED"])
-                    )
-                )
-                wfw = int(
-                    db.scalar(
-                        select(func.count(ResearchJob.id)).where(ResearchJob.status.in_(["QUEUED", "DISPATCHED"]))
-                    )
-                    or 0
-                )
-                return p, f, fda, op, ld, wfw
+                status_is = OutboxEvent.delivery_status
+                undelivered = status_is.in_(["PENDING", "FAILED"])
+                waiting = select(func.count(ResearchJob.id)).where(ResearchJob.status.in_(["QUEUED", "DISPATCHED"]))
+                p, f, fda, op, ld, wfw = db.execute(select(
+                    func.count().filter(status_is == "PENDING"),
+                    func.count().filter(status_is == "FAILED"),
+                    func.coalesce(
+                        func.sum(OutboxEvent.attempts).filter(undelivered, OutboxEvent.event_type == "RESEARCH_JOB_CREATED"), 0
+                    ),
+                    func.min(OutboxEvent.created_at).filter(undelivered),
+                    func.max(OutboxEvent.dispatched_at).filter(status_is.in_(["DISPATCHED", "DELIVERED"])),
+                    waiting.scalar_subquery(),
+                )).one()
+                return int(p), int(f), int(fda), op, ld, int(wfw)
 
             (
                 outbox_pending,
@@ -113,8 +101,12 @@ def _collect_queue_diagnostics(db: Session) -> dict:
         try:
             from app.workers.celery_app import celery_app
 
-            insp = celery_app.control.inspect(timeout=0.6)
-            ping = insp.ping() or {}
+            # Each question waits the full timeout for replies, so ask all four at once.
+            def _ask(question: str) -> dict:
+                return getattr(celery_app.control.inspect(timeout=0.6), question)() or {}
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                ping, active, reserved, registered_map = pool.map(_ask, ("ping", "active", "reserved", "registered"))
             worker_names = sorted(ping.keys())
             active_tasks = 0
             reserved_tasks = 0
@@ -124,12 +116,8 @@ def _collect_queue_diagnostics(db: Session) -> dict:
             detail_msg = f"{len(worker_names)} worker(s) online" if worker_names else "No active Celery workers responding"
 
             if worker_names:
-                active = insp.active() or {}
-                reserved = insp.reserved() or {}
                 active_tasks = sum(len(v or []) for v in active.values())
                 reserved_tasks = sum(len(v or []) for v in reserved.values())
-                registered_fn = getattr(insp, "registered", None)
-                registered_map = (registered_fn() or {}) if callable(registered_fn) else {}
                 if registered_map:
                     seen_tasks: set[str] = set()
                     for task_list in registered_map.values():

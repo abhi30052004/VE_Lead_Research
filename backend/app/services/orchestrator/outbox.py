@@ -10,12 +10,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
+from fastapi import BackgroundTasks
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.db.models import Lead, OutboxEvent, ResearchJob
+from app.db.session import session_scope
 from app.services.orchestrator.events import job_event_bus
 
 logger = get_logger(__name__)
@@ -119,6 +121,28 @@ def _record_dispatch_failure(ev: OutboxEvent, job: ResearchJob | None, exc: Exce
         job.current_stage = "WAITING_FOR_WORKER"
         job.progress_pct = 0
         job.error_message = f"Queue dispatch delayed ({err_text[:200]}). Retained safely for automatic retry."
+
+
+def dispatch_after_response(background: BackgroundTasks, db: Session) -> None:
+    """
+    Queue committed outbox events once the user has their answer.
+
+    The events are already saved, so if this is lost the 15-second sweeper delivers them.
+    Eager mode (tests, no worker) still runs inline because it returns the finished job.
+    """
+    if get_settings().celery_task_always_eager:
+        dispatch_outbox_events(db)
+        db.commit()
+    else:
+        background.add_task(_dispatch_in_own_session)
+
+
+def _dispatch_in_own_session() -> None:
+    try:
+        with session_scope() as db:
+            dispatch_outbox_events(db)
+    except Exception as exc:
+        logger.warning("Dispatch after response failed; the sweeper will retry: %s", exc)
 
 
 def dispatch_outbox_events(db: Session, *, limit: int = 20, respect_backoff: bool = False) -> int:

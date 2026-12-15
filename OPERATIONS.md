@@ -11,7 +11,7 @@
 
 | Symptom | Check / Resolution |
 |---|---|
-| Job stuck in `QUEUED` | Check `outbox_events` table for `PENDING`/`FAILED`, verify Redis connectivity, and confirm Celery worker is running. |
+| Job stuck in `QUEUED` | Check `outbox_events` table for `PENDING`/`FAILED`, verify Redis connectivity, and confirm Celery worker is running. On the Windows development PC, run `backend/scripts/start-local-queue.ps1`. |
 | Retry fails or repeats stale state | Verify `ResearchJob.execution_id` incremented on `/retry` (`thread_id = job_id:execution_id`). |
 | Paid API not being called | Check `TAVILY_MONTHLY_LIMIT` / `FIRECRAWL_MONTHLY_LIMIT`. `0` explicitly disables the provider. |
 | LLM disabled / fallback active | Inspect `/api/v1/providers` (`llm` and `policy` blocks). Groq is the only active LLM; unavailable Groq returns limited deterministic Python analysis; `last_fallback_reason` explains why. |

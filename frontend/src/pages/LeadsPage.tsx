@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -109,6 +109,7 @@ export const LeadsPage: React.FC = () => {
   const initialJobId = routeJobId || searchParams.get("job_id") || null;
 
   const qc = useQueryClient();
+  const [searchText, setSearchText] = useState("");
   const [q, setQ] = useState("");
   const [tierFilter, setTierFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -136,11 +137,17 @@ export const LeadsPage: React.FC = () => {
         triage_tier: tierFilter || undefined,
         status: statusFilter || undefined,
       }),
+    placeholderData: keepPreviousData,
     refetchInterval: (query) => {
       const rows = query.state.data || [];
       return rows.some((l) => l.latest_job_status && ACTIVE_JOB_STATUSES.has(l.latest_job_status)) ? 3000 : false;
     },
   });
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setQ(searchText), 300);
+    return () => window.clearTimeout(timer);
+  }, [searchText]);
 
   const createMutation = useMutation({
     mutationFn: (payload: LeadCreateInput) => api.createLead(payload),
@@ -450,8 +457,8 @@ export const LeadsPage: React.FC = () => {
           <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
           <input
             aria-label="Search leads"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
             placeholder="Search company, website, or industry..."
             className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm"
           />
@@ -499,7 +506,7 @@ export const LeadsPage: React.FC = () => {
             <Search className="mx-auto mb-3 h-7 w-7 text-indigo-500" />
             <h2 className="text-base font-semibold text-slate-900">{q || tierFilter || statusFilter ? "No leads matched your filters." : "Start with your first lead"}</h2>
             <p className="mt-2 text-sm text-slate-500">{q || tierFilter || statusFilter ? "Try a different search or clear your filters." : "Add a company or import a CSV to start researching."}</p>
-            {Boolean(q || tierFilter || statusFilter) && <button type="button" onClick={() => { setQ(""); setTierFilter(""); setStatusFilter(""); }} className="mt-4 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-indigo-700">Clear filters</button>}
+            {Boolean(q || tierFilter || statusFilter) && <button type="button" onClick={() => { setSearchText(""); setTierFilter(""); setStatusFilter(""); }} className="mt-4 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-indigo-700">Clear filters</button>}
           </div>
         ) : (
           <div className="overflow-x-auto">

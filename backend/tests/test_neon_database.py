@@ -67,7 +67,7 @@ def test_neon_engine_pooling_ssl_direct_and_fork_safety(monkeypatch):
     try:
         assert isinstance(pooled_eng.pool, QueuePool)
         assert pooled_eng.pool.size() == get_settings().db_pool_size
-        assert pooled_eng.pool._pre_ping is True
+        assert len(pooled_eng.pool.dispatch.checkout) == 1  # idle connections are pinged
         assert isinstance(direct_eng.pool, NullPool)
     finally:
         pooled_eng.dispose()

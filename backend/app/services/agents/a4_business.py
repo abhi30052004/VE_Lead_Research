@@ -16,6 +16,7 @@ from app.services.pipeline.curator import CuratedSource, normalize_source_url, s
 from app.services.pipeline.normalization import normalize_domain_psl
 from app.services.providers.crawl import CrawledPage
 from app.services.providers.search import SearchUnavailable, search_web_public
+from app.services.providers.job_boards import describe_job_board
 from app.services.providers.source_roles import permitted_search_hit
 
 _CAPABILITY_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -162,6 +163,8 @@ def _extract_deterministic_business_intel(
         hiring_signals.append("Public careers or active hiring references observed on collected pages")
     if any(w in full_lower for w in ("new office", "expanding", "global delivery", "regional hub")):
         hiring_signals.append("Geographic or service expansion messaging noted in public text")
+    if website_report.job_board and website_report.job_board.total:
+        hiring_signals.append(describe_job_board(website_report.job_board))
 
     for raw_addr in [*(website_report.extracted_addresses or []), *( [legal_report.registered_address] if legal_report and legal_report.registered_address else [] )]:
         if raw_addr:

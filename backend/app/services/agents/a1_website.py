@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.models import WebsiteSnapshot
-from app.schemas.research import EntityResolutionResult, WebsiteReport
+from app.schemas.research import EntityResolutionResult, JobBoard, WebsiteReport
 from app.services.agents.base import create_evidence
 from app.services.pipeline.curator import analyze_website_authenticity
 from app.services.pipeline.normalization import (
@@ -28,6 +28,7 @@ from app.services.providers.domain import (
     inspect_domain_network,
     persist_domain_intel,
 )
+from app.services.providers.job_boards import BOARD_NAMES, belongs_to_company, describe_job_board, fetch_job_board, format_counts
 from app.services.providers.manager import provider_manager
 from app.services.providers.search import SearchUnavailable, search_web_public
 
@@ -480,6 +481,37 @@ def run_a1_website_investigator(
     if id_mismatch and "website_identity_mismatch" not in auth_flags:
         auth_flags.append("website_identity_mismatch")
 
+    job_board: JobBoard | None = None
+    linked_boards = list(dict.fromkeys(link for page in available_pages for link in getattr(page, "job_boards", [])))
+    own_boards = [link for link in linked_boards if belongs_to_company(link.partition(":")[2], company_name, domain)]
+    if own_boards and not id_mismatch and not auth["is_parked"]:
+        job_board = fetch_job_board(db, own_boards[0], job_id=job_id)
+        if job_board:
+            parts = [describe_job_board(job_board), f"Departments: {format_counts(job_board.departments)}." if job_board.departments else "",
+                     f"Newest: {'; '.join(job_board.newest_titles)}." if job_board.newest_titles else ""]
+            ev_jobs = create_evidence(
+                db,
+                company_id=company_id,
+                job_id=job_id,
+                agent="A1_WEBSITE",
+                title=f"Open vacancies for {domain} on {BOARD_NAMES[job_board.provider]}",
+                summary=parts[0],
+                url=job_board.url,
+                source_type=f"job_board_{job_board.provider}",
+                excerpt=" ".join(part for part in parts if part),
+                verification_status="PARTIALLY_VERIFIED",
+                confidence=0.85,
+                related_score_factor="hiring",
+                is_primary_source=False,
+                provider=job_board.provider,
+            )
+            job_board.evidence_id = str(ev_jobs.id)
+            evidence_ids.append(job_board.evidence_id)
+        else:
+            limitations.append("The website links to a public job board, but its vacancies could not be read.")
+    elif linked_boards and not own_boards:
+        limitations.append("The website links to a job board whose name does not match this company, so its vacancies were not counted.")
+
     if not domain_intel or domain_intel.rdap_created_at is None:
         missing_information.append("RDAP domain registration date unavailable")
     if not all_emails and not all_phones:
@@ -530,6 +562,7 @@ def run_a1_website_investigator(
         is_js_only=is_js_only,
         json_ld_org=merged_json_ld,
         historical_summary=historical_summary,
+        job_board=job_board,
         summary=(
             f"Website {domain or target_url} status={access_status} ({failure_classification}), reachable={reachable}, "
             f"identity={id_alignment}, pages={len(pages)}, sections={','.join(sorted(sections_detected)) or 'none'}, "

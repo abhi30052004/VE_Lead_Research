@@ -21,6 +21,8 @@ def classify_source(url: str, source_type: str = "", official_domain: str | None
         return "SOCIAL_PROFILE"
     if any(host == h or host.endswith("." + h) for h in ("trustpilot.com", "glassdoor.com", "yelp.com", "bbb.org")):
         return "CUSTOMER_REVIEW"
+    if kind.startswith("job_board_"):
+        return "CAREERS_PAGE"
     official = kind == "official_website" or bool(official_domain and (host == official_domain or host.endswith("." + official_domain)))
     if official:
         if any(p in path for p in ("career", "/jobs")): return "CAREERS_PAGE"

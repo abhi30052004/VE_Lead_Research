@@ -9,6 +9,7 @@ from app.schemas.reports import IntelligenceSection, ReportFinding, ReportSource
 from app.schemas.research import (
     BusinessActivityReport, FinancialReport, LegalReport, RegulatoryNewsReport, ReputationReport, WebsiteReport,
 )
+from app.services.providers.job_boards import describe_job_board, format_counts
 
 TITLES = {
     "overview": "Company overview",
@@ -112,7 +113,15 @@ def build_intelligence_sections(
         eid for eid in website_ids
         if any(word in urlsplit(evidence_by_id[eid].url).path.lower() for word in ("career", "/jobs", "vacanc"))
     ]
-    if career_pages:
+    board = website.job_board
+    board_ids = [board.evidence_id] if board and board.evidence_id in source_index else []
+    if board and board_ids:
+        add("hiring", "Open vacancies", describe_job_board(board), "PARTIALLY_VERIFIED", board_ids)
+        add("hiring", "Departments hiring", format_counts(board.departments), "PARTIALLY_VERIFIED", board_ids)
+        add("hiring", "Hiring locations", format_counts(board.locations), "PARTIALLY_VERIFIED", board_ids)
+        dated_to = f" (newest posted {board.newest_date})" if board.newest_date else ""
+        add("hiring", "Most recent vacancies", board.newest_titles and "; ".join(board.newest_titles) + dated_to, "PARTIALLY_VERIFIED", board_ids)
+    elif career_pages:
         add("hiring", "Careers page", "The company publishes a careers page. Individual vacancies were not counted.",
             "PARTIALLY_VERIFIED", career_pages)
     else:

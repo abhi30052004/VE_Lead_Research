@@ -193,8 +193,8 @@ def test_attempts_are_grouped_and_llm_calls_are_not_sources():
         _log("gleif", "registry_lookup", cached=True), _log("wikidata", "entity_discovery"),
         _log("gdelt", "news", success=False, error="ReadTimeout"), _log("groq", "llm_structured"),
     ], [ev])}
-    assert rows["Company website (direct fetch)"].status == "PARTIAL"
-    assert (rows["GLEIF legal entity register"].status, rows["GLEIF legal entity register"].from_cache) == ("SUCCESS", 1)
+    assert rows["Official website"].status == "PARTIAL"
+    assert (rows["GLEIF"].status, rows["GLEIF"].from_cache) == ("SUCCESS", 1)
     assert rows["Wikidata"].status == "NOT_FOUND"
     assert rows["GDELT news index"].status == "FAILED"
     assert len(rows) == 4
@@ -214,14 +214,14 @@ def test_activity_is_limited_to_this_run_and_shows_switched_off_sources(monkeypa
         live = {r.source: r.status for r in collect_source_activity(db, job_id=job_id, include_inactive=True, **kwargs)}
         later = collect_source_activity(db, job_id=job_id, include_inactive=False, **kwargs)
     get_settings.cache_clear()
-    assert [(r.source, r.attempts) for r in later] == [("Company website (direct fetch)", 1)]
+    assert [(r.source, r.attempts) for r in later] == [("Official website", 1)]
     assert live["Tavily search"] == live["DuckDuckGo search"] == "DISABLED"
     assert live["UK Companies House"] == "NOT_CONFIGURED"
 
 
 def test_summary_counts_and_exports_match():
     report, _, _ = _report([_log("http_crawler", "crawl"), _log("gdelt", "news", success=False, error="ReadTimeout")])
-    assert (report.source_summary.attempted, report.source_summary.successful, report.source_summary.failed) == (2, 1, 1)
+    assert (report.source_summary.attempted, report.source_summary.successful, report.source_summary.failed, report.source_summary.restricted) == (2, 1, 1, 0)
     assert report.source_summary.verified_evidence == 3
     markdown = render_markdown_report(report)
     for text in ("## Research Sources & Evidence", "Sources attempted: 2", "## Leadership", "GDELT news index", "did not respond in time"):

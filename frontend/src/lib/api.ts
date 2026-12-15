@@ -256,16 +256,21 @@ export interface ReportSource {
   confidence: number;
   retrieved_at: string;
   evidence_ids: string[];
+  direct_link?: boolean;
+  record_id?: string | null;
 }
 
 export interface SourceActivity {
   source: string;
   category: string;
-  status: "SUCCESS" | "PARTIAL" | "RESTRICTED" | "NOT_FOUND" | "NOT_CONFIGURED" | "DISABLED" | "QUOTA_EXCEEDED" | "FAILED";
+  status: "SUCCESS" | "PARTIAL" | "RESTRICTED" | "NOT_FOUND" | "NOT_CONFIGURED" | "DISABLED" | "QUOTA_EXCEEDED" | "FAILED" | "LINK_ONLY";
   attempts: number;
   succeeded: number;
   from_cache: number;
   reason: string | null;
+  key?: string;
+  method?: string;
+  references?: string[];
 }
 
 export interface CompanyReportData {
@@ -301,9 +306,10 @@ export interface CompanyReportData {
     reporting_period?: string | null;
     estimated_company_size_range?: string | null;
     business_maturity?: string;
+    evidence_ids?: string[];
   } | null;
   regulatory_news_intelligence?: {
-    items?: unknown[];
+    items?: { category: string; evidence_id?: string | null }[];
     material_regulatory_actions?: string[];
     unresolved_allegations?: string[];
     resolved_matters?: string[];
