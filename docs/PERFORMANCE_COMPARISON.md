@@ -1,21 +1,21 @@
 # Before and after comparison
 
-Date: 2026-12-15. Before is commit `d15b5db`. After is batch 11. **Every figure is mocked or offline, except page speed.** One live lead was run but not checked for accuracy, so live accuracy, real speed and provider success rates are unknown.
+Date: 2026-12-15. Before is commit `d15b5db`. After is batch 13. **Every figure is mocked or offline, except page speed.** One live lead was run but not checked for accuracy, so live accuracy, real speed and provider success rates are unknown.
 
 | Measure | Before | After | Test |
 |---|---|---|---|
 | Official website correct, or correctly absent | 11 of 11 | 11 of 11 | 11 company types |
-| Evidence rows | 70 | 52 | 11 company types |
-| Duplicate evidence rows | 23 | 6 | 11 company types |
+| Evidence rows | 70 | 50 | 11 company types |
+| Duplicate evidence rows | 23 | 4 | 11 company types |
 | Ambiguous company given a guessed website | Yes | No | "Apex Solutions" |
 | Average research coverage | 67.8 | 67.8 | 100 companies |
 | Invented citations, evidence from another company | 0 | 0 | 100 companies |
 | A4, A7 and A8 runs each when a registry stays down | 3 | 1 | Workflow test |
 | A4, A7 and A8 runs each when a registry recovers | 3 | 2 | Workflow test |
 | Report sections with findings or a stated reason | 6 | 17 | Report tests |
-| Backend tests passing | 178 | 413 | Full suite |
+| Backend tests passing | 178 | 456 | Full suite |
 | Frontend unit tests passing | 12 | 19 | Full suite |
-| Browser tests passing | 5 of 12 | 16 of 18 | Mocked API, with the owner's uncommitted sidebar edit |
+| Browser tests passing | 5 of 12 | 18 of 18 | Mocked API, with the owner's uncommitted sidebar edit |
 
 The "before" figures for the 11 company types use the corrected benchmark data. The first published run had a fault in its test data.
 

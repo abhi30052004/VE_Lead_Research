@@ -256,7 +256,7 @@ def verify_and_extract_claims(
             if getattr(ev, "is_stale", False):
                 notes.append(f"Cited source '{getattr(ev, 'title', eid)}' is stale (>730 days old).")
 
-            is_self = source_type == "official_website" or source_type.startswith("job_board_")
+            is_self = source_type in ("official_website", "website_code") or source_type.startswith("job_board_")
             rel_type = "SELF_REPORTS" if is_self else ("SUPPORTS" if supported else "MENTIONS")
             links.append(
                 ClaimEvidenceLinkOut(

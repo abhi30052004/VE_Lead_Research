@@ -16,8 +16,8 @@ button:disabled { cursor: not-allowed; }
 .app-main h1 { letter-spacing: -0.035em; line-height: 1.2; }
 .app-main h1 + p { margin-top: 8px; line-height: 1.6; }
 .app-sidebar nav a { min-height: 44px; }
-.app-sidebar nav a[aria-current="page"] { background: #eef2ff; box-shadow: inset 3px 0 #4f46e5; }
-.sidebar-toggle { align-items: center; justify-content: center; flex-shrink: 0; width: 40px; height: 40px; border-radius: 10px; color: #52627a; transition: background-color 180ms, color 180ms; }
+.app-sidebar nav a[aria-current="page"] { background: #eef2ff; box-shadow: inset 0 0 0 1px rgb(199 210 254 / 80%); }
+.sidebar-toggle { align-items: center; justify-content: center; flex-shrink: 0; width: 40px; height: 40px; border-radius: 10px; color: #52627a; transition: background-color 180ms, border-color 180ms, color 180ms; }
 .sidebar-toggle:hover { background: #eef2ff; color: #4338ca; }
 .hamburger { position: relative; display: block; width: 20px; height: 16px; }
 .hamburger span { position: absolute; left: 0; width: 20px; height: 2px; border-radius: 2px; background: currentColor; transition: transform 280ms ease, opacity 180ms ease; }
@@ -50,7 +50,9 @@ button:disabled { cursor: not-allowed; }
   .app-sidebar[data-collapsed="true"] .sidebar-brand-icon,
   .app-sidebar[data-collapsed="true"] .sidebar-section,
   .app-sidebar[data-collapsed="true"] .sidebar-user { display: none; }
-  .app-sidebar[data-collapsed="true"] .sidebar-header { justify-content: center; }
+  .app-sidebar[data-collapsed="true"] .sidebar-header { justify-content: center; padding-left: 0; padding-right: 0; }
+  .sidebar-toggle { width: 32px; height: 32px; border-radius: 8px; border: 1px solid #e2e8f0; background: #f8fafc; }
+  .sidebar-toggle:hover { border-color: #c7d2fe; background: #eef2ff; color: #4338ca; }
   .app-sidebar[data-collapsed="true"] .sidebar-toggle { margin: 0; }
   .app-sidebar[data-collapsed="true"] nav a { justify-content: center; gap: 0; }
   .app-sidebar[data-collapsed="true"] .sidebar-actions { flex-direction: column; }

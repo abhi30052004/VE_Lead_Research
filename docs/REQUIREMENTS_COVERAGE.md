@@ -27,10 +27,11 @@ Date: 2026-12-15. Source: `mds/improvement.md`. "Done" means built and covered b
 
 | Item | State |
 |---|---|
-| Open vacancies | Collected when the website links to a Greenhouse, Lever or Ashby board: count, departments, locations, newest titles. Other systems are not covered |
-| Required skills, hiring trends over time | Not collected. Only the number posted in the last 30 days |
+| Open vacancies | Collected when the website links to a Greenhouse, Lever or Ashby board: count, departments, locations, newest titles and skills named. Other systems are not covered |
+| Required skills | Counted from about 50 known skills named in the open vacancies. A vacancy can name a skill without requiring it |
+| Hiring trends over time | Not collected. Only the number posted in the last 30 days |
 | Social followers, posts, engagement | Not collected. No authorised source. Profile links only |
-| CMS, analytics, frameworks from page code | Not collected. Technologies named in the text only |
+| CMS, analytics, frameworks from page code | Collected from pages already read, for about 35 known products. Tools loaded later by a tag manager are not seen |
 | GitHub activity | Not collected. Profile link only |
 | Recurring review themes, ratings | Not collected. Links to public review pages only |
 | Rebranding and past services | Not collected. Only whether archived copies exist, and from when |

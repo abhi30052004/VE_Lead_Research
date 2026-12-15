@@ -10,6 +10,7 @@ from app.schemas.research import (
     BusinessActivityReport, FinancialReport, LegalReport, RegulatoryNewsReport, ReputationReport, WebsiteReport,
 )
 from app.services.providers.job_boards import describe_job_board, format_counts
+from app.services.providers.page_technology import group_technologies
 
 TITLES = {
     "overview": "Company overview",
@@ -119,6 +120,7 @@ def build_intelligence_sections(
         add("hiring", "Open vacancies", describe_job_board(board), "PARTIALLY_VERIFIED", board_ids)
         add("hiring", "Departments hiring", format_counts(board.departments), "PARTIALLY_VERIFIED", board_ids)
         add("hiring", "Hiring locations", format_counts(board.locations), "PARTIALLY_VERIFIED", board_ids)
+        add("hiring", "Skills named in open vacancies", format_counts(board.skills), "PARTIALLY_VERIFIED", board_ids)
         dated_to = f" (newest posted {board.newest_date})" if board.newest_date else ""
         add("hiring", "Most recent vacancies", board.newest_titles and "; ".join(board.newest_titles) + dated_to, "PARTIALLY_VERIFIED", board_ids)
     elif career_pages:
@@ -135,6 +137,9 @@ def build_intelligence_sections(
     tech = {name: ids for name, ids in tech.items() if ids}
     add("technology", "Technologies named on the website", ", ".join(tech), "PARTIALLY_VERIFIED",
         [eid for ids in tech.values() for eid in ids])
+    if website.page_technology_evidence_id:
+        for group, names in group_technologies(website.page_technologies).items():
+            add("technology", f"{group} (from page code)", ", ".join(names), "PARTIALLY_VERIFIED", [website.page_technology_evidence_id])
 
     for mention in reputation.mentions:
         if mention.evidence_id not in source_index:

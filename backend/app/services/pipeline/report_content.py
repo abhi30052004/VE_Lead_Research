@@ -71,6 +71,7 @@ SCORE_LABELS = {
 # source_type prefix -> (category, how it was collected). First match wins.
 _SOURCE_KINDS = (
     ("official_website", "Website", "Page fetched directly"),
+    ("website_code", "Website", "Read from the page code"),
     ("official_social_link", "Social profile", "Link found on the company website"),
     ("social_search_", "Social profile", "Search result excerpt"),
     ("registry_", "Company registry", "Public registry API"),

@@ -30,6 +30,7 @@ from app.services.providers.domain import (
 )
 from app.services.providers.job_boards import BOARD_NAMES, belongs_to_company, describe_job_board, fetch_job_board, format_counts
 from app.services.providers.manager import provider_manager
+from app.services.providers.page_technology import group_technologies
 from app.services.providers.search import SearchUnavailable, search_web_public
 
 _DEFAULT_INSPECT_DOMAIN = inspect_domain
@@ -488,7 +489,8 @@ def run_a1_website_investigator(
         job_board = fetch_job_board(db, own_boards[0], job_id=job_id)
         if job_board:
             parts = [describe_job_board(job_board), f"Departments: {format_counts(job_board.departments)}." if job_board.departments else "",
-                     f"Newest: {'; '.join(job_board.newest_titles)}." if job_board.newest_titles else ""]
+                     f"Newest: {'; '.join(job_board.newest_titles)}." if job_board.newest_titles else "",
+                     f"Skills named: {format_counts(job_board.skills)}." if job_board.skills else ""]
             ev_jobs = create_evidence(
                 db,
                 company_id=company_id,
@@ -511,6 +513,34 @@ def run_a1_website_investigator(
             limitations.append("The website links to a public job board, but its vacancies could not be read.")
     elif linked_boards and not own_boards:
         limitations.append("The website links to a job board whose name does not match this company, so its vacancies were not counted.")
+
+    technologies: dict[str, CrawledPage] = {}  # name -> first page it was found on
+    if not id_mismatch and not auth["is_parked"]:
+        for page in available_pages:
+            for name in getattr(page, "technologies", []):
+                technologies.setdefault(name, page)
+    technology_evidence_id: str | None = None
+    if technologies:
+        source_page = next(iter(technologies.values()))
+        places = [f"{name} (on {urlparse(page.final_url).path or '/'})" for name, page in technologies.items()]
+        ev_code = create_evidence(
+            db,
+            company_id=company_id,
+            job_id=job_id,
+            agent="A1_WEBSITE",
+            title=f"Technologies in the page code of {domain}",
+            summary="; ".join(f"{group}: {', '.join(names)}" for group, names in group_technologies(list(technologies)).items()),
+            url=f"{source_page.final_url.partition('#')[0]}#page-code",  # its own source entry, not merged with the page text
+            source_type="website_code",
+            excerpt=f"Found in page code: {'; '.join(places)}.",
+            verification_status="PARTIALLY_VERIFIED",
+            confidence=0.8,
+            related_score_factor="technology",
+            is_primary_source=False,
+            provider=source_page.provider,
+        )
+        technology_evidence_id = str(ev_code.id)
+        evidence_ids.append(technology_evidence_id)
 
     if not domain_intel or domain_intel.rdap_created_at is None:
         missing_information.append("RDAP domain registration date unavailable")
@@ -563,6 +593,8 @@ def run_a1_website_investigator(
         json_ld_org=merged_json_ld,
         historical_summary=historical_summary,
         job_board=job_board,
+        page_technologies=list(technologies),
+        page_technology_evidence_id=technology_evidence_id,
         summary=(
             f"Website {domain or target_url} status={access_status} ({failure_classification}), reachable={reachable}, "
             f"identity={id_alignment}, pages={len(pages)}, sections={','.join(sorted(sections_detected)) or 'none'}, "

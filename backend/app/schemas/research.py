@@ -18,6 +18,7 @@ class JobBoard(BaseModel):
     departments: dict[str, int] = Field(default_factory=dict)
     locations: dict[str, int] = Field(default_factory=dict)
     newest_titles: list[str] = Field(default_factory=list)
+    skills: dict[str, int] = Field(default_factory=dict)  # skill -> vacancies that name it
     newest_date: str | None = None
     evidence_id: str | None = None
 
@@ -54,6 +55,8 @@ class WebsiteReport(BaseModel):
     json_ld_org: dict[str, Any] = Field(default_factory=dict)
     historical_summary: str | None = None
     job_board: JobBoard | None = None
+    page_technologies: list[str] = Field(default_factory=list)  # recognised in page code, not in page text
+    page_technology_evidence_id: str | None = None
     summary: str = ""
     evidence_ids: list[str] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)

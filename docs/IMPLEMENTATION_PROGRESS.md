@@ -287,13 +287,33 @@ Benchmark (11 company types, mocked): 10 unchanged. The ambiguous company fell f
 
 Finished research is not rescored. Run it again to apply the rule.
 
+## Batch 13: page-code technologies, vacancy skills and label contrast
+
+Tests are in `backend/tests/test_improve_batch13.py`.
+
+| ID | Requirement | Status | Files | Defect found | Correction |
+|---|---|---|---|---|---|
+| TECH-1 | Website platform, frameworks, analytics and support tools | VERIFIED_COMPLETE | `page_technology.py`, `crawl.py`, `a1_website.py`, `report_sections.py` | Only technologies named in the page text were reported | Read from the code of pages already fetched, with their own source entry. Page text, ordinary links and files on other companies' sites are ignored |
+| HIRE-1 | Skills named in open vacancies | VERIFIED_COMPLETE | `job_boards.py`, `report_sections.py` | Not collected | Number of vacancies naming each of 56 known skills, top 10 shown |
+| A11Y-1 | "Workspace" label contrast | VERIFIED_COMPLETE | `Layout.tsx` (owner's uncommitted file) | Contrast 2.63, minimum 4.5 | `text-slate-500` |
+
+Results: backend 456 passed, 27 skipped; frontend unit 19 passed; Playwright 18 of 18.
+
+Live, without the database: skills read from 3 public boards (a fourth was empty); technologies found on 7 of 10 websites, 1 blocked, 2 with nothing recognised. The results were not checked by hand.
+
+### Behaviour changes to know about
+
+- No new provider and no extra request, except a Greenhouse board over 10 MB, which needs a second one for the counts.
+- Neither item changes a score.
+- Pages saved in the cache before this batch show no technologies until they expire.
+
 ## Next batches
 
 | ID | Requirement | Status | Notes |
 |---|---|---|---|
 | CLEAN-1 | Code cleanup (Step 6) | PARTIALLY_IMPLEMENTED | Group A, B1 and C1 done. B2 to B4, C3 and C4 wait for approval |
 | RET-1 | Retention task not scheduled | PENDING | Would delete research older than 365 days. Owner decision |
-| REQ-2 | Remaining `improvement.md` gaps (Step 8) | PENDING | Listed in `REQUIREMENTS_COVERAGE.md` |
+| REQ-2 | Remaining `improvement.md` gaps (Step 8) | PENDING | Only gaps that need a new provider, restricted sites or more page reads are left. Listed in `REQUIREMENTS_COVERAGE.md` |
 | MEAS-1 | Live accuracy comparison (Step 9) | BLOCKED | Needs real companies with hand-checked facts |
 
 ## Blockers

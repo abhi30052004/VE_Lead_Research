@@ -25,13 +25,11 @@ from tests.test_improve_batch7 import _details, _evidence, _report
 
 NOW = datetime.now(timezone.utc)
 RECENT, OLD = NOW - timedelta(days=3), NOW - timedelta(days=90)
-GREENHOUSE = {"departments": [
-    {"name": "Engineering", "jobs": [
-        {"id": 1, "title": "Python Developer", "location": {"name": "London"}, "first_published": RECENT.isoformat()},
-        {"id": 2, "title": "QA Engineer", "location": {"name": "Remote"}, "first_published": OLD.isoformat()}]},
-    {"name": "Platform", "jobs": [
-        {"id": 1, "title": "Python Developer", "location": {"name": "London"}, "first_published": RECENT.isoformat()}]},
-    {"name": "Legal", "jobs": []}]}
+GREENHOUSE = {"jobs": [
+    {"id": 1, "title": "Python Developer", "location": {"name": "London"}, "first_published": RECENT.isoformat(),
+     "departments": [{"name": "Engineering"}, {"name": "Platform"}]},
+    {"id": 2, "title": "QA Engineer", "location": {"name": "Remote"}, "first_published": OLD.isoformat(),
+     "departments": [{"name": "Engineering"}]}]}
 LEVER = [{"text": "Account Manager", "categories": {"team": "Sales", "location": "Leeds"}, "createdAt": int(RECENT.timestamp() * 1000)}]
 ASHBY = {"jobs": [
     {"title": "Designer", "department": "Design", "location": "Paris", "publishedAt": OLD.isoformat(), "isListed": True},
@@ -194,7 +192,7 @@ def investigate(Sessions, monkeypatch):  # noqa: F811
 def test_linked_board_becomes_cited_evidence(investigate, api):
     calls = api(GREENHOUSE)
     report, rows = investigate('<a href="https://boards.greenhouse.io/acme">Jobs</a>')
-    assert calls == ["https://boards-api.greenhouse.io/v1/boards/acme/departments"]
+    assert calls == ["https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true"]
     assert report.job_board.total == 2
     assert [str(row.id) for row in rows] == [report.job_board.evidence_id]
     assert (rows[0].provider, rows[0].source_role) == ("greenhouse", "CAREERS_PAGE")

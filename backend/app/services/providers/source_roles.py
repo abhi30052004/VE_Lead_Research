@@ -23,7 +23,7 @@ def classify_source(url: str, source_type: str = "", official_domain: str | None
         return "CUSTOMER_REVIEW"
     if kind.startswith("job_board_"):
         return "CAREERS_PAGE"
-    official = kind == "official_website" or bool(official_domain and (host == official_domain or host.endswith("." + official_domain)))
+    official = kind in ("official_website", "website_code") or bool(official_domain and (host == official_domain or host.endswith("." + official_domain)))
     if official:
         if any(p in path for p in ("career", "/jobs")): return "CAREERS_PAGE"
         if any(p in path for p in ("procurement", "supplier")): return "PROCUREMENT_PAGE"

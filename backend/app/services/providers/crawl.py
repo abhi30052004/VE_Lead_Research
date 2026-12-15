@@ -28,6 +28,7 @@ from app.core.security import (
     validate_url_ssrf,
 )
 from app.services.providers.job_boards import find_job_board_links
+from app.services.providers.page_technology import find_page_technologies
 from app.services.providers.manager import parse_retry_after, provider_manager
 
 logger = get_logger(__name__)
@@ -75,6 +76,7 @@ class CrawledPage:
     phones: list[str] = field(default_factory=list)
     social_links: dict[str, str] = field(default_factory=dict)
     job_boards: list[str] = field(default_factory=list)
+    technologies: list[str] = field(default_factory=list)
     content_hash: str = ""
     provider: str = "http_crawler"
     relevant_links: list[str] = field(default_factory=list)
@@ -687,6 +689,7 @@ def extract_page_signals(url: str, final_url: str, status_code: int, html: str, 
         phones=phones,
         social_links=social_links,
         job_boards=find_job_board_links(f"{final_url}\n{html}"),
+        technologies=[] if is_captcha_or_blocked else find_page_technologies(soup, final_url),
         content_hash=content_hash,
         provider=provider,
         relevant_links=list(dict.fromkeys(relevant_links))[:20],
