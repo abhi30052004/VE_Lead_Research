@@ -158,6 +158,12 @@ class Settings(BaseSettings):
     crm_webhook_secret: str = ""
     crm_auto_push_low_risk: bool = False
 
+    @field_validator("llm_provider", mode="before")
+    @classmethod
+    def retired_provider_means_disabled(cls, v: object) -> object:
+        """A server still set to the removed Ollama must start. AI stays off: another provider is never chosen for the owner."""
+        return "disabled" if isinstance(v, str) and v.strip().lower() == "ollama" else v
+
     @field_validator("tavily_monthly_limit", "firecrawl_monthly_limit", "tavily_daily_limit", "firecrawl_daily_limit", "groq_daily_limit", "groq_monthly_limit")
     @classmethod
     def validate_monthly_limit(cls, v: int) -> int:

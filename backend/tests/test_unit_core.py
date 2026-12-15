@@ -476,3 +476,14 @@ def test_dev_mode_refuses_production_database_host_when_configured():
     )
     assert dev_settings.app_env == "development"
 
+
+def test_server_still_set_to_the_removed_ollama_starts_with_ai_off(monkeypatch):
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    assert Settings(_env_file=None).llm_provider == "disabled"
+    monkeypatch.setenv("LLM_PROVIDER", "something-else")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)

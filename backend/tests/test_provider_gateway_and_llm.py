@@ -316,6 +316,7 @@ def test_removed_providers_cannot_be_reactivated_by_old_settings(monkeypatch, pr
     get_settings.cache_clear()
 
 
-def test_ollama_is_rejected_as_llm_provider():
-    with pytest.raises(ValidationError):
-        Settings(_env_file=None, app_env="test", llm_provider="ollama")
+def test_ollama_turns_ai_off_and_never_selects_another_provider():
+    from app.core.config import Settings
+
+    assert Settings(_env_file=None, llm_provider="ollama").llm_provider == "disabled"
