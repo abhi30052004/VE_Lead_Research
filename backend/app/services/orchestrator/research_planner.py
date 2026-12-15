@@ -256,6 +256,8 @@ def create_research_plan(
                     "remaining_budget": budget.snapshot(),
                 },
                 response_model=QueryRefinementOutput,
+                db=db,
+                job_id=job_id,
             )
             if llm_res.available and isinstance(llm_res.parsed, QueryRefinementOutput):
                 for q in llm_res.parsed.additional_queries[:2]:

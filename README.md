@@ -91,10 +91,10 @@ Or bootstrap a local admin PAT directly by setting `BOOTSTRAP_ADMIN_TOKEN=<your-
 
 1. **Backend on Render (uses root `render.yaml`):**
    - Connect the repository on Render via **New -> Blueprint** (provisions `ve-lead-research-api`, `ve-lead-research-worker`, and `ve-lead-research-redis`).
-   - Supply your Neon pooled `DATABASE_URL` and unpooled `DIRECT_DATABASE_URL`, `GROQ_API_KEY` (plus optional `TAVILY_API_KEY` / `FIRECRAWL_API_KEY` and limits), `BOOTSTRAP_ADMIN_TOKEN`, and `CORS_ALLOWED_ORIGINS` (your Vercel origin, e.g. `https://your-app.vercel.app`, and optionally `CORS_ORIGIN_REGEX=^https://.*\.vercel\.app$` for Vercel preview deployments).
+   - Supply your Neon pooled `DATABASE_URL` and unpooled `DIRECT_DATABASE_URL`, `GROQ_API_KEY` (plus optional `TAVILY_API_KEY` / `FIRECRAWL_API_KEY` and limits), `BOOTSTRAP_ADMIN_TOKEN`, and `CORS_ALLOWED_ORIGINS` (your Vercel origin, e.g. `https://your-app.vercel.app`, and optionally a `CORS_ORIGIN_REGEX` limited to your own project, e.g. `^https://your-app-[a-z0-9-]+-your-team\.vercel\.app$`; never allow all of `*.vercel.app`).
    - Health check path is `/api/v1/health/ready`, and startup automatically runs `alembic upgrade head`.
    - If deploying only the web service on Render Free tier without a separate background worker, set `CELERY_TASK_ALWAYS_EAGER=true`.
-   - Demo sign-in defaults to enabled in backend configuration (`admin` / Argon2id hash of `admin123`) without requiring `DEMO_*` environment variables. For strict non-demo production, set `DEMO_MODE=false` (or generate a custom hash from `backend/` with `python -m app.core.bootstrap --hash-password`). When `DEMO_MODE=false`, the application hides demo credentials and uses Personal Access Token sign-in.
+   - Demo sign-in is off in production. No default password is ever seeded there: sign in with `BOOTSTRAP_ADMIN_TOKEN`, or set `DEMO_ADMIN_PASSWORD_HASH` (generate it from `backend/` with `python -m app.core.bootstrap --hash-password`) to give the admin account a password. An existing admin account is not changed automatically; if it was created with the old default password, rotate it and revoke its tokens.
 
 2. **Frontend on Vercel (uses `frontend/vercel.json`):**
    - Create a Vercel project with **Root Directory** set to `frontend` (Framework Preset: `Vite`, Build Command: `npm run build`, Output Directory: `dist`).

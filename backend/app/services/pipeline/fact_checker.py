@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from app.schemas.reports import CompanyReport, ReportFinding, ReportMetadata
+from app.schemas.reports import CompanyReport, ReportFinding
 from app.services.pipeline.claim_verifier import check_textual_evidence_support, validate_numerical_claim
 from app.services.pipeline.curator import parse_publication_date
 
@@ -229,14 +229,14 @@ def fact_check_and_repair_report(
             dict.fromkeys([*final_report.limitations, *[f"Fact-check note: {i}" for i in outcome.issues[:5]]])
         )
     if final_report.research_metadata is not None:
-        final_report.research_metadata = ReportMetadata(
-            research_date=final_report.research_metadata.research_date,
-            duration_seconds=final_report.research_metadata.duration_seconds,
-            completion_status=final_report.research_metadata.completion_status if outcome.passed else "PARTIAL",
-            providers_used=final_report.research_metadata.providers_used,
-            fact_check_passed=outcome.passed,
-            fact_check_issues=outcome.issues,
-            fact_check_retries=retries,
+        meta = final_report.research_metadata
+        final_report.research_metadata = meta.model_copy(
+            update={
+                "completion_status": meta.completion_status if outcome.passed else "PARTIAL",
+                "fact_check_passed": outcome.passed,
+                "fact_check_issues": outcome.issues,
+                "fact_check_retries": retries,
+            }
         )
     outcome.retries_used = retries
     outcome.report = final_report

@@ -226,12 +226,12 @@ describe("VE Lead Research Frontend", () => {
     }
   });
 
-  it("displays admin/admin123 and supports one-click demo login in deployed production builds", async () => {
+  it("supports one-click demo login outside production", async () => {
     vi.stubEnv("DEV", false);
     vi.stubEnv("VITE_DEMO_USERNAME", "");
     vi.stubEnv("VITE_DEMO_PASSWORD", "");
     try {
-      vi.spyOn(api, "getAuthConfig").mockResolvedValue({ demo_mode: true, demo_username: "admin" });
+      vi.spyOn(api, "getAuthConfig").mockResolvedValue({ demo_mode: true, demo_username: "admin", app_env: "development" });
       const login = vi.spyOn(api, "login").mockResolvedValue({
         token: "ve_pat_prod_demo",
         expires_at: "2026-12-31T00:00:00Z",
@@ -252,16 +252,26 @@ describe("VE Lead Research Frontend", () => {
     }
   });
 
-  it("supports DB login, autofill admin credentials, and token sign-in when demo mode is off", async () => {
+  it("never reveals the default demo password in production, even with demo mode on", async () => {
+    vi.stubEnv("VITE_DEMO_USERNAME", "");
+    vi.stubEnv("VITE_DEMO_PASSWORD", "");
+    try {
+      vi.spyOn(api, "getAuthConfig").mockResolvedValue({ demo_mode: true, demo_username: "admin", app_env: "production" });
+      renderWithProviders(<LoginScreen onAuthenticated={vi.fn()} />);
+      expect(await screen.findByRole("button", { name: "Fill demo username" })).toBeVisible();
+      expect(screen.queryByText("admin123")).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("supports DB login and token sign-in without offering admin credentials when demo mode is off", async () => {
     vi.spyOn(api, "getAuthConfig").mockResolvedValue({ demo_mode: false, demo_username: null });
     renderWithProviders(<LoginScreen onAuthenticated={vi.fn()} />);
-    const autofillBtn = await screen.findByRole("button", { name: "Autofill Admin Credentials" });
+    expect(await screen.findByLabelText("Personal Access Token")).toBeVisible();
     expect(screen.getByRole("button", { name: "Login" })).toBeVisible();
-    fireEvent.click(autofillBtn);
-    expect(screen.getByLabelText("Username or Email")).toHaveValue("admin");
-    expect(screen.getByLabelText("Password")).toHaveValue("admin123");
-    fireEvent.click(screen.getByRole("button", { name: /Sign in with Personal Access Token/i }));
-    expect(screen.getByLabelText("Personal Access Token")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /autofill/i })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Password")).toHaveValue("");
   });
 
   it("supports demo username/password login, dashboard access, and logout without auto-submit", async () => {

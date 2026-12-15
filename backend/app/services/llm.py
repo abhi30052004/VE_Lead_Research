@@ -113,21 +113,36 @@ class LLMManager:
 
     def status_summary(self) -> dict[str, Any]:
         settings = get_settings()
-        groq_configured = bool(settings.groq_free_tier_enabled and settings.groq_api_key.strip())
+        chain = self._build_chain()
+        groq_unavailable_reason = None
+        if not chain:
+            if settings.llm_provider not in ("auto", "groq"):
+                groq_unavailable_reason = f"LLM_PROVIDER={settings.llm_provider}"
+            elif not settings.groq_api_key.strip():
+                groq_unavailable_reason = "GROQ_API_KEY is not set"
+            elif not settings.groq_free_tier_enabled:
+                groq_unavailable_reason = "GROQ_FREE_TIER_ENABLED=false"
+            elif not settings.groq_free_allowance_confirmed:
+                groq_unavailable_reason = "GROQ_FREE_ALLOWANCE_CONFIRMED=false"
+            else:
+                groq_unavailable_reason = provider_manager.is_provider_allowed("groq")[1] or "Blocked by provider policy"
         with self._lock:
             last_reason = self._last_fallback_reason
         return {
             "configured_mode": settings.llm_provider,
             "free_only_mode": settings.free_only_mode,
             "groq_free_tier_enabled": settings.groq_free_tier_enabled,
-            "groq_configured": groq_configured,
+            # True only when Groq can actually be called, not merely when a key is present.
+            "groq_configured": bool(chain),
+            "groq_api_key_present": bool(settings.groq_api_key.strip()),
+            "groq_unavailable_reason": groq_unavailable_reason,
             "groq_primary_model": settings.groq_primary_model,
             "groq_primary_in_catalogue": settings.groq_primary_model in VERIFIED_GROQ_CATALOGUE,
             "groq_secondary_model": settings.groq_secondary_model,
             "groq_secondary_in_catalogue": settings.groq_secondary_model in VERIFIED_GROQ_CATALOGUE,
             "ollama_base_url": settings.ollama_base_url,
             "ollama_model": settings.ollama_model,
-            "fallback_chain": self._build_chain(),
+            "fallback_chain": chain,
             "last_fallback_reason": last_reason,
         }
 

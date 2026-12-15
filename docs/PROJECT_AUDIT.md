@@ -4,6 +4,13 @@
 **Scope:** Complete inspection of backend (`backend/app`, `backend/alembic`, `backend/scripts`, `backend/tests`), frontend (`frontend/src`, `frontend/e2e`), infrastructure (`docker-compose.yml`, `render.yaml`, Dockerfiles, env templates), and historical documentation (`docs/*`, `mds/*`, root `.md` files) prior to any production code changes.  
 **Classification Standard:** Every finding below is explicitly tagged as **[CONFIRMED]** (directly verified in source files/configs) or **[SUSPECTED]** (requires live runtime, network, or concurrency verification).
 
+> **Corrections (2026-12-15, after re-verification; see `IMPLEMENTATION_PROGRESS.md`):**
+> - Section 10 item 2: production does not inherit `DEMO_MODE=True`; `config.py` turns it off. The default admin password was still seeded, both when unset and when false.
+> - Section 12 item 3: token scopes are unenforced, but role checks still apply.
+> - Section 6 item 7: only A5 was affected; the scoring variable was unused.
+> - Section 6 item 2: the planner LLM call is reachable only in deep mode.
+> - Section 6 item 15: charging failed Tavily/Groq calls appears deliberate.
+
 ---
 
 ## 1. Existing Architecture

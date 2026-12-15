@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.config import DEV_DEMO_PASSWORD_HASH, get_settings
 from app.core.logging import get_logger
 from app.core.security import generate_token, hash_token
 from app.db.models import AccessToken, User
@@ -13,20 +13,23 @@ logger = get_logger(__name__)
 
 def ensure_bootstrap_admin(db: Session) -> str | None:
     """
-    Ensure the seeded admin user exists in the database with an Argon2id password_hash,
-    and if BOOTSTRAP_ADMIN_TOKEN is configured in environment and not yet stored,
+    Ensure the seeded admin user exists. A password is set only when one is configured via
+    DEMO_ADMIN_PASSWORD_HASH (or the local demo default in development/test); otherwise the
+    account has no password and is reachable only through BOOTSTRAP_ADMIN_TOKEN. If BOOTSTRAP_ADMIN_TOKEN is configured in environment and not yet stored,
     ensure its hashed PAT exists in the database.
     """
     settings = get_settings()
+    configured_hash = settings.demo_admin_password_hash.strip()
+    if configured_hash == DEV_DEMO_PASSWORD_HASH and not settings.demo_mode:
+        configured_hash = ""
     admin_username = (settings.demo_admin_username or "admin").strip() or "admin"
     admin = db.scalar(select(User).where(User.email == "admin@virtualemployee.local"))
     if admin is None:
-        default_hash = settings.demo_admin_password_hash.strip() or hash_password("admin123")
         admin = User(
             username=admin_username,
             email="admin@virtualemployee.local",
             full_name="VE System Admin",
-            password_hash=default_hash,
+            password_hash=configured_hash or None,
             role="admin",
             is_active=True,
         )
@@ -37,14 +40,23 @@ def ensure_bootstrap_admin(db: Session) -> str | None:
         if not admin.username:
             admin.username = admin_username
             changed = True
-        if not admin.password_hash:
-            admin.password_hash = settings.demo_admin_password_hash.strip() or hash_password("admin123")
+        if not admin.password_hash and configured_hash:
+            admin.password_hash = configured_hash
             changed = True
         if admin.role != "admin":
             admin.role = "admin"
             changed = True
         if changed:
             db.flush()
+
+    if settings.app_env not in ("development", "test"):
+        if admin.password_hash == DEV_DEMO_PASSWORD_HASH:
+            logger.critical(
+                "SECURITY: the stored admin account still uses the public default password. "
+                "Rotate it and revoke its access tokens immediately."
+            )
+        elif not admin.password_hash and not settings.bootstrap_admin_token.strip():
+            logger.error("Admin account has no password and BOOTSTRAP_ADMIN_TOKEN is not set; admin sign-in is unavailable.")
 
     raw = settings.bootstrap_admin_token.strip()
     if raw:

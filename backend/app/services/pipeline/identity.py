@@ -43,6 +43,14 @@ def normalize_country(country: str | None) -> str | None:
     return iso if len(iso) == 2 and iso.isalpha() else None
 
 
+def countries_named_in(text: str | None) -> set[str]:
+    """ISO2 codes of countries written out by name in free text such as a registered address."""
+    from app.services.providers.registry import _COUNTRY_ISO2_ALIASES
+
+    hay = " " + " ".join(re.sub(r"[^A-Z\s]", " ", (text or "").upper()).split()) + " "
+    return {iso for name, iso in {**_COUNTRY_ISO2_ALIASES, **_EXTRA_COUNTRY_ALIASES}.items() if f" {name} " in hay}
+
+
 def name_key(name: str | None) -> str:
     """Canonical comparison key for legitimate variations of one company name."""
     text = (name or "").replace("&", " and ").replace("+", " and ")

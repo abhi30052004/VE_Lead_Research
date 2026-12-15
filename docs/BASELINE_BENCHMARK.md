@@ -4,6 +4,8 @@
 **Baseline Git Head:** `autorepair` (`d15b5db` + uncommitted `Layout.tsx` / `index.css` UI edits)  
 **Isolation Guarantee:** Zero production database writes were performed. Live Neon inspection used strictly read-only `SELECT` queries; live external probes used read-only endpoints (`/models`, `/usage`) with zero paid/search credit expenditure. Mocked tests and benchmarks are strictly separated from live integration observations.
 
+> **Correction (2026-12-15):** the Section 3 fixtures lacked the Wikidata `description` field, so every Wikidata lookup raised `KeyError` and that path was never tested. With corrected fixtures the same code (`d15b5db`) scores 11 of 11 on domain discovery, including Zoho. Use `backend/scripts/archetype_benchmark.py` for future comparisons.
+
 ---
 
 ## 1. Existing Automated Test Suite Results (Baseline)

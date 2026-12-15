@@ -76,9 +76,9 @@ def normalize_company_name(name: str) -> str:
     cleaned = re.sub(r"[^a-z0-9\s]", " ", (name or "").lower())
     tokens = cleaned.split()
     # Strip trailing corporate suffixes iteratively
-    while tokens and tokens[-1] in {"inc", "llc", "llp", "ltd", "limited", "corp", "corporation", "plc", "gmbh", "pvt", "pty", "co", "company", "sa", "ag", "bv"}:
-        tokens.pop()
-    if len(tokens) >= 2 and tokens[-1] in {"pvt", "private"}:
+    while tokens and tokens[-1] in {"private", "inc", "llc", "llp", "ltd", "limited", "corp", "corporation", "plc", "gmbh", "pvt", "pty", "co", "company", "sa", "ag", "bv"}:
+        if tokens[-1] == "private" and len(tokens) == 1:
+            break
         tokens.pop()
     return " ".join(tokens).strip() or re.sub(r"\s+", " ", (name or "").lower()).strip()
 

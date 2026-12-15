@@ -75,7 +75,7 @@ flowchart LR
 
 - **Personal Access Tokens (PATs)**: Generated with prefix `ve_pat_` (`secrets.token_urlsafe(32)`), stored exclusively as SHA-256 hashes in `access_tokens`. Accepted via `Authorization: Bearer <token>` or `X-API-Key: <token>`. Supports expiration (`expires_at`), revocation (`revoked_at`), scopes, and `last_used_at` tracking.
 - **Bootstrap Admin**: On FastAPI startup (`lifespan`), `ensure_bootstrap_admin` ensures `admin@virtualemployee.local` exists and registers `BOOTSTRAP_ADMIN_TOKEN` if set. CLI utilities in `app.core.bootstrap` can provision users/tokens (`create_cli_user_token`) or generate Argon2id password hashes (`--hash-password`).
-- **Demo Login (`POST /api/v1/auth/login`)**: Enabled when `DEMO_MODE=true` and `DEMO_ADMIN_PASSWORD_HASH` is set (defaults to `admin` / Argon2id hash of `admin123` for local/demo convenience). Protected by:
+- **Demo Login (`POST /api/v1/auth/login`)**: Enabled when `DEMO_MODE=true` and `DEMO_ADMIN_PASSWORD_HASH` is set (defaults to `admin` / Argon2id hash of `admin123` in development/test only; the default hash is cleared in every other environment). Protected by:
   - Constant-time username check (`hmac.compare_digest`) + Argon2id password verification (`verify_password`).
   - `LoginBruteForceGuard`: Locks out `client_ip:username` for `300s` after `5` consecutive failed attempts (`HTTP 429`).
   - Sliding-window rate limit (`rate_limit_login_per_min`, default 10/min).

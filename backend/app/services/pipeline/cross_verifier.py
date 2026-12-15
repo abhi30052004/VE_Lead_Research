@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.schemas.research import BusinessActivityReport, LegalReport, ReputationReport, WebsiteReport
+from app.services.pipeline.identity import countries_named_in, normalize_country
 from app.services.pipeline.normalization import analyze_email_domain, extract_domain, normalize_company_name
 
 
@@ -110,18 +111,20 @@ def run_cross_verification(
     # 4. Country comparison (Lead vs Registry)
     if legal_report.match_found and legal_report.registered_address:
         addr_upper = legal_report.registered_address.upper()
-        country_upper = lead_country.strip().upper()
-        country_aliases = {
-            "US": ["UNITED STATES", "USA", ", US"],
-            "USA": ["UNITED STATES", "USA", ", US"],
-            "GB": ["UNITED KINGDOM", "ENGLAND", "SCOTLAND", "WALES", "LONDON", "UK"],
-            "UK": ["UNITED KINGDOM", "ENGLAND", "SCOTLAND", "WALES", "LONDON", "GB"],
-            "IN": ["INDIA", "BENGALURU", "MUMBAI", "DELHI", "NOIDA", "HYDERABAD", "CHENNAI"],
+        lead_iso = normalize_country(lead_country)
+        named = countries_named_in(addr_upper)
+        # City names and a trailing ISO code can only confirm the lead country. They never raise a
+        # conflict, because codes such as "DE" or "IN" are also US states.
+        city_aliases = {
+            "GB": ["LONDON"],
+            "IN": ["BENGALURU", "MUMBAI", "DELHI", "NOIDA", "HYDERABAD", "CHENNAI"],
         }
-        aliases = country_aliases.get(country_upper, [country_upper])
-        if len(addr_upper) > 8 and not any(a in addr_upper for a in aliases) and any(
-            known in addr_upper for known in ("UNITED STATES", "UNITED KINGDOM", "INDIA", "SINGAPORE", "GERMANY", "AUSTRALIA", "CANADA")
-        ):
+        confirms_lead = lead_iso is not None and (
+            lead_iso in named
+            or addr_upper.rstrip(" .").endswith(f", {lead_iso}")
+            or any(city in addr_upper for city in city_aliases.get(lead_iso, []))
+        )
+        if len(addr_upper) > 8 and lead_iso and named and not confirms_lead:
             conflicts.append(
                 ConflictDraft(
                     field="country",

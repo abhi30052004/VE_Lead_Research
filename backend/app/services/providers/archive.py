@@ -83,6 +83,7 @@ def _fetch_commoncrawl_status(clean_domain: str, timeout: int, collinfo: list[di
     out: dict[str, Any] = {"available": False, "collection": None, "sample_count": 0}
     with httpx.Client(timeout=min(8, timeout), follow_redirects=False, trust_env=False, headers=headers) as client:
         collections = collinfo
+        fetched: list[dict[str, Any]] | None = None
         if not collections:
             coll_url = "https://index.commoncrawl.org/collinfo.json"
             validate_url_ssrf(coll_url, resolve_dns=False)
@@ -90,6 +91,8 @@ def _fetch_commoncrawl_status(clean_domain: str, timeout: int, collinfo: list[di
             r_coll.raise_for_status()
             if len(r_coll.content) <= 1_000_000:
                 collections = r_coll.json()
+                if isinstance(collections, list):
+                    fetched = collections[:3]
         if not isinstance(collections, list) or not collections:
             return out
         latest = collections[0]
@@ -100,7 +103,7 @@ def _fetch_commoncrawl_status(clean_domain: str, timeout: int, collinfo: list[di
         validate_url_ssrf(cdx_api, resolve_dns=False)
         resp = client.get(cdx_api, params={"url": f"{clean_domain}/*", "output": "json", "limit": 5})
         if resp.status_code == 404:
-            return {"available": False, "collection": coll_id, "sample_count": 0}
+            return {"available": False, "collection": coll_id, "sample_count": 0, "fetched_collections": fetched}
         resp.raise_for_status()
         lines = [ln for ln in resp.text.splitlines() if ln.strip()]
         parsed_count = 0
@@ -114,6 +117,7 @@ def _fetch_commoncrawl_status(clean_domain: str, timeout: int, collinfo: list[di
             "available": parsed_count > 0,
             "collection": coll_id,
             "sample_count": parsed_count,
+            "fetched_collections": fetched,
         }
 
 
@@ -182,6 +186,15 @@ def check_historical_website(
                 )
                 lat = int((time.perf_counter() - t0) * 1000)
                 provider_manager.finalize_reservation(db, res_cc, provider="commoncrawl", operation="archive", job_id=job_id, success=True, latency_ms=lat)
+                if cc.get("fetched_collections"):
+                    provider_manager.put_cached(
+                        db,
+                        "commoncrawl",
+                        "__collinfo__",
+                        "https://index.commoncrawl.org/collinfo.json",
+                        {"collections": cc["fetched_collections"]},
+                        settings.cache_ttl_archive_seconds,
+                    )
                 result.commoncrawl_available = bool(cc.get("available"))
                 result.commoncrawl_collection = cc.get("collection")
                 result.commoncrawl_sample_count = int(cc.get("sample_count") or 0)

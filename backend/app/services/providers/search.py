@@ -142,7 +142,7 @@ def search_web_public(
                 provider_manager.finalize_reservation(
                     db, res_ddg, provider="duckduckgo", operation="search", job_id=job_id, success=True, latency_ms=lat
                 )
-                if hits:  # don't cache or return an empty DuckDuckGo result
+                if hits:  # a genuine zero-result answer is returned below but never cached
                     provider_manager.put_cached(
                         db,
                         "search",
@@ -151,7 +151,7 @@ def search_web_public(
                         {"provider": "duckduckgo", "hits": [h.__dict__ for h in hits]},
                         settings.cache_ttl_search_seconds,
                     )
-                    return hits
+                return hits
             except Exception as exc:
                 lat = int((time.perf_counter() - t0) * 1000)
                 provider_manager.finalize_reservation(
@@ -222,6 +222,9 @@ def _search_duckduckgo_html(query: str, max_results: int, timeout: int) -> list[
         soup = BeautifulSoup(resp.text, "html.parser")
         if not soup.select_one(".result, .no-results") or soup.select_one("#challenge-form, #anomaly-modal"):
             raise SearchUnavailable("DuckDuckGo did not return a public results page")
+        if not soup.select_one(".no-results, .result a.result__a"):
+            # Result blocks we cannot parse mean a layout change, not "no results".
+            raise SearchUnavailable("DuckDuckGo results page could not be parsed")
 
     hits: list[SearchHit] = []
     for block in soup.select(".result"):

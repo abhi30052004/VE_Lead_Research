@@ -679,7 +679,13 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             company_name=_search_name(state),
         )
         if state.get("depth") != "quick":
-            curated = enrich_curated_sources(curated, max_enrich=2)
+            with SessionLocal() as db:
+                try:
+                    curated = enrich_curated_sources(db, curated, job_id=job_uuid, max_enrich=2)
+                    db.commit()
+                except Exception as exc:
+                    db.rollback()
+                    logger.warning("Source enrichment skipped: %s", type(exc).__name__)
         lat = int((time.perf_counter() - t0) * 1000)
         with SessionLocal() as db:
             job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))

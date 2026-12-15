@@ -424,33 +424,33 @@ def test_www_removeprefix_and_production_security_defaults(monkeypatch):
     assert "redisSecret99" not in masked_redis
 
 
-def test_default_cors_allows_vercel_origins():
+def test_cors_allows_only_configured_origin_not_other_vercel_sites(monkeypatch):
     from fastapi.testclient import TestClient
     from app.core.config import get_settings
     from app.main import create_app
 
+    allowed = "https://frontend-seven-taupe-49.vercel.app"
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", allowed)
+    monkeypatch.setenv("CORS_ORIGIN_REGEX", "")
     get_settings.cache_clear()
-    app = create_app()
-    client = TestClient(app)
-
-    for origin in (
-        "https://frontend-seven-taupe-49.vercel.app",
-        "https://ve-lead-preview-abc123.vercel.app",
-    ):
-        r = client.get("/api/v1/auth/config", headers={"Origin": origin})
-        assert r.status_code == 200
-        assert r.headers.get("access-control-allow-origin") == origin
-
-        r_opt = client.options(
-            "/api/v1/auth/login",
-            headers={
-                "Origin": origin,
-                "Access-Control-Request-Method": "POST",
-                "Access-Control-Request-Headers": "content-type",
-            },
-        )
-        assert r_opt.status_code == 200
-        assert r_opt.headers.get("access-control-allow-origin") == origin
+    try:
+        client = TestClient(create_app())
+        for origin, expected in ((allowed, allowed), ("https://someone-elses-site.vercel.app", None)):
+            r = client.get("/api/v1/auth/config", headers={"Origin": origin})
+            assert r.status_code == 200
+            assert r.headers.get("access-control-allow-origin") == expected
+            r_opt = client.options(
+                "/api/v1/auth/login",
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "content-type",
+                },
+            )
+            assert r_opt.headers.get("access-control-allow-origin") == expected
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
 
 
 def test_dev_mode_refuses_production_database_host_when_configured():

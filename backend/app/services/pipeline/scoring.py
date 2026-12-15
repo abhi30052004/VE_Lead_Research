@@ -366,11 +366,6 @@ def compute_deterministic_scores(
 
     # --- 3. Risk (0-100) — Independent of Opportunity; missing/unavailable data NEVER inflates risk ---
     risk_score = 0.0  # Missing information is coverage, not adverse evidence.
-    is_access_restricted = (
-        website_report.http_status in (401, 403, 429)
-        or website_report.access_status in ("RESTRICTED", "BLOCKED", "RATE_LIMITED", "TIMEOUT")
-        or website_report.failure_classification in ("ACCESS_RESTRICTED", "TECHNICAL_ERROR", "TRANSIENT_FAILURE")
-    )
     if not website_report.reachable:
         missing_info.append("Website availability could not be established; no adverse risk penalty.")
 
@@ -596,7 +591,10 @@ def compute_deterministic_scores(
         cov += 10.0  # registry attempted & explicitly documented as uncovered
     elif legal_report.lookup_outcome == "REGISTRY_UNAVAILABLE":
         missing_info.append(f"Registry provider unavailable for {legal_report.country}.")
-    if reputation_report.profiles or reputation_report.public_reviews_summary:
+    # The summary text is always populated, so it only counts when a search actually completed.
+    if reputation_report.profiles or reputation_report.mentions or (
+        reputation_report.search_available and reputation_report.public_reviews_summary
+    ):
         cov += 15.0
     elif not reputation_report.search_available:
         missing_info.append("Public reputation search unavailable.")

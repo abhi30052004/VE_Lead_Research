@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -9,13 +10,22 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from rapidfuzz import fuzz
+from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.logging import get_logger
 from app.core.security import SSRFError, sanitize_untrusted_text, validate_url_ssrf
 from app.services.pipeline.normalization import extract_domain, normalize_company_name
 from app.services.providers.crawl import CrawledPage, fetch_page
 from app.services.providers.domain import DomainIntel
 from app.services.providers.search import SearchHit
+from app.services.providers.source_roles import classify_source
+
+logger = get_logger(__name__)
+
+# Platforms whose pages are never fetched for enrichment; only their public search snippets are used.
+_NO_FETCH_ROLES = {"SOCIAL_PROFILE", "CUSTOMER_REVIEW"}
+_NO_FETCH_HOSTS = ("google.com", "tiktok.com", "pinterest.com", "indeed.com", "ambitionbox.com", "crunchbase.com")
 
 _TRACKING_PARAMS = {"utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "gclid", "fbclid", "ref"}
 
@@ -387,30 +397,43 @@ def curate_sources(
     return curated
 
 
+def _is_fetch_restricted(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return classify_source(url) in _NO_FETCH_ROLES or any(host == h or host.endswith("." + h) for h in _NO_FETCH_HOSTS)
+
+
 def enrich_curated_sources(
+    db: Session,
     sources: list[CuratedSource],
     *,
+    job_id: uuid.UUID | None = None,
     max_enrich: int = 3,
 ) -> list[CuratedSource]:
     """
     Full-page enrichment for permitted, entity-relevant, non-duplicate sources
-    that only have short search snippets. Respects SSRF & robots.txt via fetch_page.
+    that only have short search snippets. Respects SSRF & robots.txt via fetch_page and
+    never fetches social or review platforms.
     """
     enriched_count = 0
+    attempts = 0
     for src in sources:
-        if enriched_count >= max_enrich:
+        if enriched_count >= max_enrich or attempts >= max_enrich * 2:
             break
         if src.is_syndicated_duplicate or src.source_type == "official_website":
             continue
-        if src.entity_relevance_score < 0.5 or len(src.snippet) >= 450:
+        if src.entity_relevance_score < 0.5 or len(src.snippet) >= 450 or _is_fetch_restricted(src.url):
             continue
         try:
             validate_url_ssrf(src.url)
         except SSRFError:
             continue
+        attempts += 1
         try:
-            page = fetch_page(src.url, respect_robots=True)
-        except Exception:
+            page = fetch_page(db, src.url, job_id=job_id)
+        except Exception as exc:
+            logger.warning("Source enrichment fetch failed: %s", type(exc).__name__)
+            continue
+        if page is None or page.page_status != "ACCESSIBLE" or _is_fetch_restricted(page.final_url or page.url):
             continue
         if page.status_code == 200 and len(page.text.strip()) > len(src.snippet):
             src.snippet = sanitize_untrusted_text(page.text, max_len=2000)

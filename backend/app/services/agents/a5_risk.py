@@ -96,10 +96,15 @@ def run_a5_risk_investigator(
         elif (
             website_report.http_status in (401, 403, 429)
             or website_report.access_status in ("RESTRICTED", "BLOCKED", "RATE_LIMITED", "TIMEOUT")
-            or website_report.failure_classification in ("ACCESS_RESTRICTED", "TECHNICAL_ERROR", "TRANSIENT_FAILURE")
+            or website_report.failure_classification in ("ACCESS_RESTRICTED", "TECHNICAL_FAILURE", "TECHNICAL_ERROR", "TRANSIENT_FAILURE")
         ):
             status_note = f"HTTP {website_report.http_status}" if website_report.http_status else website_report.access_status
-            msg = f"Automated website access was restricted ({status_note}); provider/access block is technical uncertainty, not negative evidence."
+            if website_report.failure_classification == "TECHNICAL_FAILURE":
+                flag_title = f"Public website could not be read ({status_note})"
+                msg = f"Automated website access failed for technical reasons ({status_note}); this is technical uncertainty, not negative evidence."
+            else:
+                flag_title = f"Public website access restricted ({status_note})"
+                msg = f"Automated website access was restricted ({status_note}); provider/access block is technical uncertainty, not negative evidence."
             technical_uncertainties.append(msg)
             add_flag(
                 "website:unreachable",
@@ -107,7 +112,7 @@ def run_a5_risk_investigator(
                     category="website_authenticity",
                     severity="LOW",
                     status="UNKNOWN",
-                    title=f"Public website access restricted ({status_note})",
+                    title=flag_title,
                     description=msg,
                     evidence_ids=web_evs,
                     confidence=0.75,

@@ -8,6 +8,12 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+# Publicly known local-development demo credential. Never valid outside development/test.
+DEV_DEMO_PASSWORD_HASH = (
+    "$argon2id$v=19$m=65536,t=3,p=4$b5AHvJOc322o0J5tedYswA$Wjquk8PMvpevQa5UkLGmQcM6qFouBmARJlRyzUH8BmQ"
+)
+
+
 class Settings(BaseSettings):
     """Centralized application configuration loaded from environment variables."""
 
@@ -47,16 +53,14 @@ class Settings(BaseSettings):
 
     # --- Authentication & Security ---
     cors_allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173,https://frontend-seven-taupe-49.vercel.app"
-    cors_origin_regex: str = r"^https://[a-z0-9-]+\.vercel\.app$"
+    cors_origin_regex: str = ""  # Explicit opt-in; a shared-host wildcard would trust third-party sites
     webhook_hmac_secret: str = "dev-webhook-hmac-secret-change-in-prod"
     webhook_timestamp_tolerance_seconds: int = 300
     access_token_default_ttl_hours: int = 720
     bootstrap_admin_token: str = ""
     demo_mode: bool = True
     demo_admin_username: str = "admin"
-    demo_admin_password_hash: str = (
-        "$argon2id$v=19$m=65536,t=3,p=4$b5AHvJOc322o0J5tedYswA$Wjquk8PMvpevQa5UkLGmQcM6qFouBmARJlRyzUH8BmQ"
-    )
+    demo_admin_password_hash: str = DEV_DEMO_PASSWORD_HASH
 
     # --- Rate Limits (requests per minute) ---
     rate_limit_login_per_min: int = 10
@@ -264,13 +268,11 @@ class Settings(BaseSettings):
             if self.webhook_hmac_secret.strip() in insecure_hmac_defaults:
                 self.webhook_hmac_secret = ""
 
-            dev_demo_hash = (
-                "$argon2id$v=19$m=65536,t=3,p=4$b5AHvJOc322o0J5tedYswA$Wjquk8PMvpevQa5UkLGmQcM6qFouBmARJlRyzUH8BmQ"
-            )
             if "demo_mode" not in self.model_fields_set:
                 self.demo_mode = False
-            elif self.demo_mode and self.demo_admin_password_hash.strip() == dev_demo_hash:
-                self.demo_admin_password_hash = ""
+        if self.app_env not in ("development", "test") and self.demo_admin_password_hash.strip() == DEV_DEMO_PASSWORD_HASH:
+            # Cleared regardless of demo_mode: bootstrap also seeds the admin user from this value.
+            self.demo_admin_password_hash = ""
         return self
 
     @property
