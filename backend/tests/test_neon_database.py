@@ -138,6 +138,42 @@ def test_neon_cold_start_retry_and_readiness_diagnostics(monkeypatch):
     get_settings.cache_clear()
 
 
+def test_guard_knows_the_database_in_the_env_file_and_both_neon_addresses(monkeypatch, tmp_path):
+    from tests.conftest import known_primary_urls, validate_isolated_neon_test_target
+
+    pooled = "postgresql://u:p@ep-app-pooler.c-8.us-east-2.aws.neon.tech/ve?sslmode=require"
+    direct = "postgresql+psycopg://other:p@EP-APP.c-8.us-east-2.aws.neon.tech/ve"
+    branch = "postgresql://u:p@ep-branch-pooler.c-8.us-east-2.aws.neon.tech/ve"
+    monkeypatch.setenv("DATABASE_URL", "")
+    monkeypatch.setenv("DIRECT_DATABASE_URL", "")
+    env_file = tmp_path / ".env"
+    assert known_primary_urls(env_file) == []
+    env_file.write_text(f'DATABASE_URL="{pooled}"\n', encoding="utf-8")
+    assert known_primary_urls(env_file) == [pooled]
+    for target in (pooled, direct):
+        with pytest.raises(RuntimeError, match="application's own database"):
+            validate_isolated_neon_test_target(target, primary_url=pooled)
+    assert validate_isolated_neon_test_target(branch, primary_url=pooled)
+
+
+@pytest.mark.parametrize("pooled_is_safe", [True, False])
+def test_nothing_is_dropped_when_either_test_address_is_the_main_database(monkeypatch, pooled_is_safe):
+    from tests import conftest
+
+    main = "postgresql://u:p@ep-app-pooler.aws.neon.tech/ve"
+    main_direct = "postgresql://u:p@ep-app.aws.neon.tech/ve"
+    branch = "postgresql://u:p@ep-branch.aws.neon.tech/ve"
+    monkeypatch.setattr(conftest, "_PRIMARY_DB_URLS", [main])
+    monkeypatch.setattr(conftest, "_TEST_DB_URL", branch if pooled_is_safe else main_direct)
+    monkeypatch.setattr(conftest, "_TEST_DIRECT_DB_URL", main_direct if pooled_is_safe else branch)
+    touched = []
+    monkeypatch.setattr(conftest.db_module, "reconfigure_engine", lambda *_a: touched.append("engine"))
+    monkeypatch.setattr(conftest.db_module, "create_direct_engine", lambda *_a: touched.append("direct"))
+    with pytest.raises(RuntimeError, match="application's own database"):
+        next(conftest.setup_test_db.__wrapped__())
+    assert touched == []
+
+
 def test_alembic_uses_direct_url_and_isolated_test_guard(monkeypatch):
     from tests.conftest import validate_isolated_neon_test_target
 

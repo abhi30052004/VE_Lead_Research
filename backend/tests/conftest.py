@@ -2,10 +2,30 @@ from __future__ import annotations
 
 import os
 import urllib.parse
+from pathlib import Path
 from typing import Generator
 
 import pytest
+from dotenv import dotenv_values
 from fastapi.testclient import TestClient
+
+
+_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+
+
+def _database_identity(url: str) -> tuple[str, str]:
+    """Host and database name. Neon's pooled and direct hosts differ only by "-pooler" and reach the same data."""
+    parsed = urllib.parse.urlparse(url)
+    endpoint, _, rest = (parsed.hostname or "").lower().partition(".")
+    return f"{endpoint.removesuffix('-pooler')}.{rest}", urllib.parse.unquote(parsed.path).strip("/")
+
+
+def known_primary_urls(env_file: Path = _ENV_FILE) -> list[str]:
+    """The application's own databases. The app reads .env as well as the environment, so both count."""
+    saved = dotenv_values(env_file) if env_file.is_file() else {}
+    names = ("DATABASE_URL", "DIRECT_DATABASE_URL")
+    urls = [(source.get(name) or "").strip() for source in (os.environ, saved) for name in names]
+    return list(dict.fromkeys(url for url in urls if url))
 
 
 def validate_isolated_neon_test_target(
@@ -25,17 +45,15 @@ def validate_isolated_neon_test_target(
 
     normalized_test = normalize_database_url(test_url)
     if primary_url.strip():
-        p_test = urllib.parse.urlparse(normalized_test)
-        p_prim = urllib.parse.urlparse(normalize_database_url(primary_url))
-        if (p_test.hostname or "").lower() == (p_prim.hostname or "").lower() and p_test.path == p_prim.path:
+        if _database_identity(normalized_test) == _database_identity(normalize_database_url(primary_url)):
             raise RuntimeError(
-                "Refusing destructive tests: TEST_DATABASE_URL points to the same host and database as DATABASE_URL. "
+                "Refusing destructive tests: the test database is the application's own database. "
                 "Use a separate Neon test project or isolated Neon branch."
             )
     return normalized_test
 
 
-_ORIG_PRIMARY_DB_URL = os.environ.get("DATABASE_URL", "")
+_PRIMARY_DB_URLS = known_primary_urls()  # read before the lines below replace DATABASE_URL
 _TEST_DB_URL = os.environ.get("TEST_DATABASE_URL", "").strip()
 _TEST_DIRECT_DB_URL = os.environ.get("TEST_DIRECT_DATABASE_URL", "").strip()
 
@@ -58,7 +76,7 @@ else:
 from app.core.config import get_settings
 from app.core.security import generate_token, rate_limiter
 from app.db.base import Base
-from app.db import session as db_session
+from app.db import session as db_module  # not "db_session": the fixture below has that name
 from app.db.models import AccessToken, User
 from app.main import app
 
@@ -69,16 +87,20 @@ def setup_test_db() -> Generator[None, None, None]:
         yield
         return
 
-    safe_url = validate_isolated_neon_test_target(_TEST_DB_URL, primary_url=_ORIG_PRIMARY_DB_URL, app_env=os.environ["APP_ENV"])
+    # Tables are dropped through the direct address, so it needs the same check as the pooled one.
+    for target in filter(None, (_TEST_DB_URL, _TEST_DIRECT_DB_URL)):
+        for primary in _PRIMARY_DB_URLS or [""]:
+            validate_isolated_neon_test_target(target, primary_url=primary, app_env=os.environ["APP_ENV"])
+    safe_url = db_module.normalize_database_url(_TEST_DB_URL)
     get_settings.cache_clear()
-    db_session.reconfigure_engine(safe_url)
-    direct_eng = db_session.create_direct_engine(_TEST_DIRECT_DB_URL or safe_url)
+    db_module.reconfigure_engine(safe_url)
+    direct_eng = db_module.create_direct_engine(_TEST_DIRECT_DB_URL or safe_url)
     try:
         Base.metadata.drop_all(bind=direct_eng)
         Base.metadata.create_all(bind=direct_eng)
         yield
     finally:
-        db_session.dispose_engine(close=True)
+        db_module.dispose_engine(close=True)
         Base.metadata.drop_all(bind=direct_eng)
         direct_eng.dispose()
 
@@ -94,7 +116,7 @@ def _require_neon_test_db() -> None:
 @pytest.fixture()
 def db_session_fixture():
     _require_neon_test_db()
-    with db_session.SessionLocal() as db:
+    with db_module.SessionLocal() as db:
         yield db
 
 
