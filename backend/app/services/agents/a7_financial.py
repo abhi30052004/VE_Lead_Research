@@ -22,6 +22,7 @@ from app.schemas.research import (
 from app.services.agents.base import create_evidence, filter_valid_evidence_ids
 from app.services.llm import llm_manager
 from app.services.orchestrator.budget_manager import SharedResearchBudget
+from app.services.pipeline.curator import is_third_party_homepage
 from app.services.pipeline.normalization import normalize_company_name
 from app.services.providers.manager import provider_manager
 from app.services.providers.search import SearchUnavailable, search_web_public
@@ -277,7 +278,7 @@ def run_a7_financial_investigator(
                     (domain_clean and re.search(rf"(?<![\w.-]){re.escape(domain_clean)}(?![\w.-])", blob))
                     or (norm_target and re.search(rf"(?<![\w]){re.escape(norm_target)}(?![\w])", blob))
                 )
-                if not matches_entity or not _FUNDING_RE.search(blob):
+                if not matches_entity or not _FUNDING_RE.search(blob) or is_third_party_homepage(hit.url, website_report.domain):
                     continue
                 ev_f = create_evidence(
                     db,

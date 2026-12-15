@@ -22,6 +22,7 @@ from app.schemas.research import (
 from app.services.agents.base import create_evidence, filter_valid_evidence_ids
 from app.services.llm import llm_manager
 from app.services.orchestrator.budget_manager import SharedResearchBudget
+from app.services.pipeline.curator import is_third_party_homepage
 from app.services.pipeline.normalization import normalize_company_name
 from app.services.providers.manager import provider_manager
 from app.services.providers.registry import _normalize_country_iso2
@@ -228,7 +229,7 @@ def run_a8_regulatory_investigator(
 
     for art in articles:
         url = str(art.get("url") or "").strip()
-        if not url or url in seen_urls:
+        if not url or url in seen_urls or is_third_party_homepage(url, website_report.domain):
             continue
         try:
             validate_url_ssrf(url, resolve_dns=False)
@@ -295,7 +296,7 @@ def run_a8_regulatory_investigator(
         try:
             hits = search_web_public(db, reg_query, job_id=job_id, max_results=6)
             for hit in hits:
-                if not permitted_search_hit(hit.url, hit.provider):
+                if not permitted_search_hit(hit.url, hit.provider) or is_third_party_homepage(hit.url, website_report.domain):
                     continue
                 if hit.url in seen_urls:
                     continue

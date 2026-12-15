@@ -110,6 +110,12 @@ def is_generic_url(url: str) -> bool:
     return bool(_HOMEPAGE_PATH.fullmatch(parsed.path)) and not parsed.query and not record_fragment
 
 
+def is_third_party_homepage(url: str, own_domain: str | None) -> bool:
+    """A generic page outside the company's own site. Naming the company does not make it evidence."""
+    host, own = extract_domain(url) or "", extract_domain(own_domain)
+    return is_generic_url(url) and not (own and (host == own or host.endswith(f".{own}")))
+
+
 def parse_publication_date(raw: str | datetime | None) -> datetime | None:
     if raw is None:
         return None
@@ -510,6 +516,10 @@ def collect_and_curate_job_evidence(
             text=text_body,
             source_type=getattr(ev, "source_type", ""),
         )
+        # Website discovery records homepages of sites that turned out not to be the company's.
+        # A registry match stays valid even when the registry has no page per company.
+        if not getattr(ev, "source_type", "").startswith(("registry_", "official_website")) and is_third_party_homepage(url, official_domain):
+            ent_score, is_rel = 0.0, False
         auth_rank = rank_source_authority(
             claim_type="general",
             source_type=getattr(ev, "source_type", ""),

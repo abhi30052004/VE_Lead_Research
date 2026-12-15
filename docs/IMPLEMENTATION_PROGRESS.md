@@ -271,7 +271,21 @@ Tests are in `backend/tests/test_improve_batch11.py`, `frontend/src/__tests__/so
 
 Results: backend 413 passed, 27 skipped; frontend unit 19 passed; Playwright 16 of 18 (same label failures).
 
-The homepage rule works when the report is built. Scores are calculated earlier and can still count a homepage. Reports saved before this batch keep their findings; only their links and totals are updated.
+Scores could still count a homepage at this point; batch 12 fixed that. Reports saved before this batch keep their findings; only their links and totals are updated.
+
+## Batch 12: homepage rule before scoring
+
+Tests are in `backend/tests/test_improve_batch12.py`.
+
+| ID | Requirement | Status | Files | Defect found | Correction |
+|---|---|---|---|---|---|
+| SRC-9 | Homepages never affect scores, risk or claims | VERIFIED_COMPLETE (offline) | `curator.py`, `a3_reputation.py`, `a4_business.py`, `a7_financial.py`, `a8_regulatory.py`, `quality_gate.py`, `report_content.py` | The rule ran only when the report was built | Search results and profile links that are third-party homepages are dropped when found. Leftover website candidates are excluded from claims and scoring |
+
+Website discovery still uses homepages, because finding the company's own homepage is its purpose. Registry matches are never dropped.
+
+Benchmark (11 company types, mocked): 10 unchanged. The ambiguous company fell from 25 to 15 coverage because two unrelated firms' homepages no longer count. Its triage stayed MEDIUM.
+
+Finished research is not rescored. Run it again to apply the rule.
 
 ## Next batches
 

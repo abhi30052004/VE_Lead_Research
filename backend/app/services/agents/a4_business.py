@@ -12,7 +12,7 @@ from app.schemas.research import BusinessActivityReport, LegalReport, Reputation
 from app.services.agents.base import create_evidence, filter_valid_evidence_ids
 from app.services.llm import llm_manager
 from app.services.orchestrator.budget_manager import SharedResearchBudget
-from app.services.pipeline.curator import CuratedSource, normalize_source_url, score_entity_relevance
+from app.services.pipeline.curator import CuratedSource, is_third_party_homepage, normalize_source_url, score_entity_relevance
 from app.services.pipeline.normalization import normalize_domain_psl
 from app.services.providers.crawl import CrawledPage
 from app.services.providers.search import SearchUnavailable, search_web_public
@@ -293,7 +293,8 @@ def _run_planned_searches(
                 company_name=company_name, official_domain=official_domain, title=hit.title, url=hit.url, text=hit.snippet
             )
             # 0.9 = full company name or official domain present; a partial name match is not enough.
-            if relevance < 0.9 or not hit.snippet or not permitted_search_hit(hit.url, hit.provider):
+            if (relevance < 0.9 or not hit.snippet or not permitted_search_hit(hit.url, hit.provider)
+                    or is_third_party_homepage(hit.url, official_domain)):
                 continue
             known_urls.add(url_key)
             found.append(

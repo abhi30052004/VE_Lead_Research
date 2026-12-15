@@ -24,7 +24,7 @@ from app.schemas.research import (
 )
 from app.services.agents.a6_opportunity import VE_SERVICE_CATALOG
 from app.services.llm import llm_manager
-from app.services.pipeline.curator import is_generic_url, normalize_source_url
+from app.services.pipeline.curator import is_third_party_homepage, normalize_source_url
 from app.services.pipeline.normalization import extract_domain, normalize_company_name
 from app.services.pipeline.report_sections import build_intelligence_sections
 from app.services.pipeline.run_scope import current_run_cutoff
@@ -112,11 +112,8 @@ def _record_id(excerpt: str) -> str | None:
 
 def _update_stored_sources(report: CompanyReport) -> None:
     """Apply today's link rules to a report saved before they existed. Its findings are left as they were."""
-    domain = (report.company.domain or "").removeprefix("www.").lower()
     for source in report.sources:
-        host = extract_domain(source.url) or ""
-        own_site = source.source_type == "official_website" or bool(domain and (host == domain or host.endswith(f".{domain}")))
-        if source.direct_link and not own_site and is_generic_url(source.url):
+        if source.direct_link and source.source_type != "official_website" and is_third_party_homepage(source.url, report.company.domain):
             source.direct_link, source.record_id = False, _record_id(source.excerpt)
     for row in report.source_activity:
         if row.references and not row.attempts:
@@ -183,7 +180,7 @@ def _source_list(
         archive_check = item.source_type == "archive_wayback_commoncrawl" and bool(domain) and domain in (item.title.casefold() + item.url.casefold())
         job_board = item.source_type.startswith("job_board_") and bool(domain) and domain in item.title.casefold()
         published_page = item.source_type == "official_website" and (official_host or (not domain and named))
-        generic = is_generic_url(item.url) and not official_host and not published_page
+        generic = not published_page and is_third_party_homepage(item.url, domain)
         if generic and not registry_match:
             excluded += 1
             continue

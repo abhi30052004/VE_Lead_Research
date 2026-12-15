@@ -24,7 +24,7 @@ from app.services.agents.a3_reputation import run_a3_reputation_investigator
 from app.services.agents.base import create_evidence
 from app.services.orchestrator.budget_manager import SharedResearchBudget
 from app.services.pipeline.cross_verifier import ConflictDraft
-from app.services.pipeline.curator import CollectedEvidenceBundle
+from app.services.pipeline.curator import CollectedEvidenceBundle, is_third_party_homepage
 from app.services.providers.search import search_web_public
 from app.services.providers.manager import provider_manager
 
@@ -270,7 +270,7 @@ def run_targeted_re_research(
         new_queries.append(q)
         try:
             hits = search_web_public(db, q, max_results=3, job_id=job_id)
-            for h in hits[:2]:
+            for h in [h for h in hits if not is_third_party_homepage(h.url, website_report.domain)][:2]:
                 create_evidence(
                     db,
                     company_id=company_id,

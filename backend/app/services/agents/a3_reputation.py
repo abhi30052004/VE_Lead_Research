@@ -13,6 +13,7 @@ from app.db.models import Evidence, SocialProfile
 from app.schemas.research import ReputationMention, ReputationReport, SocialProfileOut, WebsiteReport
 from app.services.agents.base import create_evidence
 from app.services.orchestrator.budget_manager import SharedResearchBudget
+from app.services.pipeline.curator import is_third_party_homepage
 from app.services.pipeline.normalization import normalize_company_name
 from app.services.providers.search import SearchHit, SearchUnavailable, search_web_public
 
@@ -139,10 +140,12 @@ def run_a3_reputation_investigator(
     reused_urls = {ev.url for ev in existing_evs if getattr(ev, "url", None)}
 
     # 1. Start with social links published directly by the official website + JSON-LD sameAs (verified ownership!)
-    official_social_urls: dict[str, str] = dict(website_report.social_links or {})
+    official_social_urls: dict[str, str] = {
+        platform: url for platform, url in (website_report.social_links or {}).items() if not is_third_party_homepage(url, domain)
+    }
     for sa in (website_report.json_ld_org or {}).get("sameAs") or []:
         plat = _detect_platform(sa)
-        if plat != "other" and plat not in official_social_urls:
+        if plat != "other" and plat not in official_social_urls and not is_third_party_homepage(sa, domain):
             official_social_urls[plat] = sa
 
     for platform, url in official_social_urls.items():
@@ -206,6 +209,7 @@ def run_a3_reputation_investigator(
             search_available = False
             social_hits = []
 
+    social_hits = [hit for hit in social_hits if not is_third_party_homepage(hit.url, domain)]
     for hit in social_hits:
         if hit.url in seen_urls or hit.url in reused_urls:
             continue
@@ -312,6 +316,7 @@ def run_a3_reputation_investigator(
         except SearchUnavailable:
             search_available = False
 
+    rep_hits = [hit for hit in rep_hits if not is_third_party_homepage(hit.url, domain)]
     for hit in rep_hits:
         if hit.url in seen_urls or hit.url in reused_urls:
             continue
