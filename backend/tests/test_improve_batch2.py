@@ -354,6 +354,19 @@ def test_usage_survives_agent_rollback(Sessions, open_quota):
         assert provider_manager.get_cached(db, "gdelt", "k") == {"v": 1}
 
 
+@pytest.mark.parametrize("provider, status, units", [("tavily", "CONSUMED", 1), ("groq", "CONSUMED", 1), ("gdelt", "RELEASED", 0)])
+def test_failed_call_stays_charged_only_where_it_may_be_billed(Sessions, open_quota, provider, status, units):
+    with Sessions() as db:
+        reservation = provider_manager.reserve_quota(db, provider)
+        assert reservation is not None
+        provider_manager.finalize_reservation(
+            db, reservation, provider=provider, operation="call", job_id=None, success=False, error="HTTP 503"
+        )
+    with Sessions() as db:
+        row = db.scalar(select(QuotaReservation).where(QuotaReservation.provider == provider))
+        assert (row.status, row.consumed_units) == (status, units)
+
+
 def test_agent_rows_are_not_committed_by_the_ledger(Sessions, open_quota):
     job_id = _job(Sessions)
     with Sessions() as caller:

@@ -12,14 +12,8 @@ try {
   await page.getByRole('heading', { name: 'Lead Research Dashboard' }).waitFor({ timeout: 60000 });
   console.log('DASHBOARD:', (await page.locator('main').innerText()).slice(0, 1400));
   await page.screenshot({ path: 'artifacts/live-dashboard.png', fullPage: true });
-  await page.getByRole('link', { name: 'Research Progress', exact: true }).click();
-  await page.getByRole('heading', { name: /Research Progress:/ }).waitFor({ timeout: 30000 });
-  console.log('PROGRESS:', (await page.locator('main').innerText()).slice(0, 1200));
-  await page.screenshot({ path: 'artifacts/live-progress.png', fullPage: true });
   for (const [name, heading] of [
-    ['Leads Intake', 'Leads & Auto-Research Intake'], ['Review Queue', 'Human Review Queue'],
-    ['Reports', 'Reports and exports'], ['Evidence Explorer', 'Evidence Explorer'], ['Conflicts', 'Conflict Resolution'],
-    ['VE Opportunities', 'VE Sales Opportunities'], ['Providers & LLM', /Providers/], ['Settings', 'Application Settings'],
+    ['Leads & Research', 'Leads & Research'], ['Evidence Explorer', 'Evidence Explorer'], ['Reports', 'Reports and exports'],
   ]) {
     await page.getByRole('link', { name, exact: true }).click();
     await page.getByRole('heading', { name: heading, level: 1 }).waitFor({ timeout: 60000 });

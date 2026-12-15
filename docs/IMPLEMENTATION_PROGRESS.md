@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-15. Branch: `improve/batch-1`. Checkpoint commit: `ab8bacf` (docs only); last code before this work: `d15b5db`.
 
-**To resume:** read this file, then start at "Next batches". Batch 1 is commit `ad6982e`. Batch 2 is commit `d104e4f`. Batch 3 is the commit after it, or uncommitted if there is none. The edits to `frontend/src/components/Layout.tsx` and `frontend/src/index.css` belong to the user and are not part of this work.
+**To resume:** read this file, then start at "Next batches". Batch 1 is commit `ad6982e`. Batch 2 is commit `d104e4f`. Batch 3 is commit `6ac05ab`. Batch 4 is the commit after it, or uncommitted if there is none. The edits to `frontend/src/components/Layout.tsx` and `frontend/src/index.css` belong to the user and are not part of this work.
 
 Status values: VERIFIED_COMPLETE, PARTIALLY_IMPLEMENTED, PENDING, FAILED, BLOCKED, NOT_APPLICABLE. "Verified" below means covered by offline regression tests. No live research job has been run.
 
@@ -110,12 +110,30 @@ The archetype script now passes the entity result to A1, as the real workflow do
 - Deep research now uses at least one more search per job. Standard research no longer asks Groq for extra queries, which keeps one search for A7.
 - Saving evidence now makes two extra database reads per row. The effect on Neon has not been measured.
 
+## Batch 4: browser tests and quota test
+
+Only tests and test fixtures changed. No application code changed.
+
+| ID | Requirement | Status | Files | Defect found | Correction |
+|---|---|---|---|---|---|
+| E2E-1 | Playwright suite | PARTIALLY_IMPLEMENTED | `e2e/ui.spec.ts`, `e2e/fixtures.ts`, `e2e/live-audit.mjs` | Tests used old menu names and login buttons; the mock returned no job for the progress panel that now opens after a lead is created | Updated to the current UI; one-click demo login has its own test; the lead test also fails on page errors. `live-audit.mjs` updated but **not run**, because it signs in to the real backend |
+| PIPE-16 | Failed Tavily/Groq calls stay charged | VERIFIED_COMPLETE | `test_provider_gateway_and_llm.py`, `test_improve_batch2.py` | Two database tests contradicted each other; both are skipped without a test database | Charging kept, because a failed call may still have been billed. The wrong test was corrected and an offline test added |
+
+### Results
+
+| Check | Before | After |
+|---|---|---|
+| Playwright, committed UI | 5 of 12 (baseline) | 14 of 14 |
+| Playwright, with the owner's uncommitted sidebar edit | 5 of 12 | 12 of 14 |
+| Backend tests | 294 passed, 27 skipped | 297 passed, 27 skipped |
+| Frontend unit tests | 13 passed | 13 passed |
+
+All browser tests use a mocked API. The 2 remaining failures are one issue: the "Workspace" label in the uncommitted `Layout.tsx` uses `text-slate-400`, contrast 2.63 where WCAG AA needs 4.5. The committed `text-slate-500` passes. Left for the owner.
+
 ## Next batches
 
 | ID | Requirement | Status | Notes |
 |---|---|---|---|
-| PIPE-16 | Quota charged for failed Tavily/Groq calls | PENDING | Code comments show this is deliberate; the skipped test expects the opposite. Recommend keeping the code and fixing the test |
-| E2E-1 | Playwright suite | FAILED | 7 of 12 failed in the previous run; not rerun |
 | CLEAN-1 | Code cleanup (Step 6) | PENDING | |
 | TOOLS-1 | Tool evaluation (Step 7) | PENDING | |
 | REQ-1 | Remaining `improvement.md` requirements (Step 8) | PENDING | Optional country/email, Research Sources & Evidence section, missing report sections |

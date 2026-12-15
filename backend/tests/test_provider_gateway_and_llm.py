@@ -282,15 +282,20 @@ def test_atomic_neon_quota_reservation_and_reconciliation(db_session, monkeypatc
     # Daily cap of 1 reached atomically while res1 is RESERVED
     assert provider_manager.reserve_quota(db_session, "tavily") is None
 
-    # Release on failure frees daily quota again
+    # A failed Tavily call may still have been billed, so its unit stays charged.
     provider_manager.finalize_reservation(
         db_session, res1, provider="tavily", operation="search", job_id=None, success=False, error="HTTP 503"
     )
     db_session.commit()
+    assert provider_manager.reserve_quota(db_session, "tavily") is None
+
+    monkeypatch.setenv("TAVILY_DAILY_LIMIT", "2")
+    get_settings.cache_clear()
     res2 = provider_manager.reserve_quota(db_session, "tavily")
     assert res2 is not None
     provider_manager.finalize_reservation(db_session, res2, provider="tavily", operation="search", job_id=None, success=True)
     db_session.commit()
+    # Both units are used: one failed call and one successful call reach the monthly cap of 2.
     assert provider_manager.reserve_quota(db_session, "tavily") is None
 
     monkeypatch.setenv("TAVILY_MONTHLY_LIMIT", "0")
