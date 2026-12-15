@@ -36,6 +36,7 @@ from app.services.orchestrator.events import job_event_bus
 from app.services.orchestrator.intake import create_manual_research_job
 from app.services.orchestrator.outbox import create_redis_client, dispatch_outbox_events, recover_outbox_events
 from app.services.pipeline.report_content import load_company_report
+from app.services.pipeline.run_scope import current_run_cutoff
 
 router = APIRouter(prefix="/research", tags=["research"])
 
@@ -181,7 +182,7 @@ def get_research_status(
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
     company = db.scalar(select(Company).where(Company.id == job.company_id))
-    runs_stmt = select(AgentRun).where(AgentRun.job_id == job.id).order_by(AgentRun.created_at.asc())
+    runs_stmt = select(AgentRun).where(AgentRun.job_id == job.id, AgentRun.created_at >= current_run_cutoff(job)).order_by(AgentRun.created_at.asc())
     if not include_details:
         runs_stmt = runs_stmt.options(defer(AgentRun.result))
     runs = list(db.scalars(runs_stmt))
@@ -490,7 +491,11 @@ def get_job_evidence(
     _user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    stmt = select(Evidence).where(Evidence.job_id == job_id).order_by(Evidence.retrieved_at.asc(), Evidence.id.asc())
+    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
+    stmt = (select(Evidence).where(Evidence.job_id == job_id, Evidence.retrieved_at >= current_run_cutoff(job))
+            .order_by(Evidence.retrieved_at.asc(), Evidence.id.asc()))
     if agent:
         stmt = stmt.where(Evidence.agent == agent)
     if verification_status:
@@ -561,7 +566,7 @@ def get_job_claims(
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
     # Current execution only; earlier retries' claims stay in the DB for audit.
-    cutoff = job.started_at or job.created_at
+    cutoff = current_run_cutoff(job)
     stmt = (select(Claim).where(Claim.job_id == job_id, Claim.created_at >= cutoff)
             .order_by(Claim.created_at.asc(), Claim.id.asc()))
     if claim_type:
@@ -616,7 +621,10 @@ def get_job_conflicts(
     _user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    rows = list(db.scalars(select(Conflict).where(Conflict.job_id == job_id)).all())
+    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
+    rows = list(db.scalars(select(Conflict).where(Conflict.job_id == job_id, Conflict.created_at >= current_run_cutoff(job))).all())
     return ok_response(
         [
             {
@@ -642,7 +650,12 @@ def get_job_triage(
     _user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    td = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job_id))
+    # A retried job keeps the previous run's decision until it finishes; do not present it as current.
+    td = db.scalar(
+        select(TriageDecision)
+        .join(ResearchJob, ResearchJob.id == TriageDecision.job_id)
+        .where(TriageDecision.job_id == job_id, ResearchJob.status.in_(["COMPLETED", "PARTIAL"]))
+    )
     if td is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Triage decision not found for job")
     return ok_response(
@@ -740,7 +753,12 @@ def submit_sales_feedback(
     user: User = Depends(require_role("analyst")),
     db: Session = Depends(get_db),
 ):
-    td = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job_id))
+    # A retried job keeps the previous run's decision until it finishes; do not present it as current.
+    td = db.scalar(
+        select(TriageDecision)
+        .join(ResearchJob, ResearchJob.id == TriageDecision.job_id)
+        .where(TriageDecision.job_id == job_id, ResearchJob.status.in_(["COMPLETED", "PARTIAL"]))
+    )
     if td is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Triage decision not found")
 

@@ -15,6 +15,8 @@ All JSON responses follow the standard envelope:
 
 - Pass Personal Access Token via `Authorization: Bearer <token>` or `X-API-Key: <token>`.
 - Roles: `viewer` < `analyst` < `manager` < `admin`, plus `service` (strictly scoped to CRM intake).
+- Token scopes narrow the role and are checked on every request: `read` (GET), `write` (other methods, includes `read`), `admin` (admin-only routes, includes all scopes), `mcp:read` (MCP list and read tools), `mcp:write` (`research_company`, includes `mcp:read`). New tokens default to `read` and `write`, so MCP clients need a token created with `mcp:*`. Only an admin using an `admin`-scoped token can create another.
+- After a retry, evidence, conflicts, claims, agent runs and triage cover the current run only. Triage returns 404 until that run finishes.
 
 ## Endpoints
 

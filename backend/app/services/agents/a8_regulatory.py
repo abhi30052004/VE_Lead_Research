@@ -291,11 +291,8 @@ def run_a8_regulatory_investigator(
 
     # 2. Official regulatory warning & legal announcement public search (budget-guarded)
     news_available = True
-    can_search = True if budget is None else budget.can_spend("search", 1)
     reg_query = f'"{company_name}" (site:fca.org.uk OR site:sebi.gov.in OR site:ftc.gov OR site:sec.gov OR "warning list" OR enforcement OR acquisition)'
-    if can_search and (budget is None or budget.record_query(reg_query)):
-        if budget is not None:
-            budget.spend("search", 1)
+    if budget is None or budget.acquire_search(reg_query, agent="A8_REGULATORY"):
         try:
             hits = search_web_public(db, reg_query, job_id=job_id, max_results=6)
             for hit in hits:
@@ -366,6 +363,8 @@ def run_a8_regulatory_investigator(
         except SearchUnavailable:
             news_available = False
             limitations.append("Public regulatory/news web search was unavailable.")
+    else:
+        limitations.append("Regulatory web search was not run because the shared search budget was already used.")
 
     for it in items_out:
         summary_line = f"{it.title} ({it.source_name}{', stale' if it.is_stale else ''})"

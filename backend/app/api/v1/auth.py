@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.v1.deps import enforce_rate_limit, get_current_user, get_request_id, require_role
+from app.api.v1.deps import authenticate_token, enforce_rate_limit, ensure_scope, get_current_user, get_request_id, require_role
 from app.core.config import get_settings
 from app.core.security import generate_token, hash_token, login_guard, verify_password
 from app.db.models import AccessToken, AuditLog, User
@@ -156,7 +156,7 @@ def logout_current_session(
     request: Request,
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None),
-    user: User = Depends(get_current_user),
+    user: User = Depends(authenticate_token),  # any valid token may revoke itself
     db: Session = Depends(get_db),
 ):
     """Revoke the active bearer/API token for the current session."""
@@ -232,6 +232,10 @@ def create_token(
     user: User = Depends(require_role("analyst")),
     db: Session = Depends(get_db),
 ):
+    if "admin" in body.scopes:
+        if user.role != "admin":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only an admin can create a token with the 'admin' scope")
+        ensure_scope(request.state.auth_scopes, "admin")
     raw_token, token_hash = generate_token()
     expires_at = datetime.now(timezone.utc) + timedelta(hours=body.expires_in_hours or 720)
     row = AccessToken(
@@ -280,6 +284,8 @@ def revoke_token(
     row = db.scalar(select(AccessToken).where(AccessToken.id == token_id))
     if row is None or (row.user_id != user.id and user.role != "admin"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Token not found")
+    if row.user_id != user.id:
+        ensure_scope(request.state.auth_scopes, "admin")
     row.revoked_at = datetime.now(timezone.utc)
     db.add(
         AuditLog(

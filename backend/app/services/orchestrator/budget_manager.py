@@ -73,6 +73,80 @@ class SharedResearchBudget:
         self.executed_queries: set[str] = set()
         self.failed_requests: set[str] = set()
         self.completed_tasks: list[str] = []
+        # Units already counted as spent by the planner but held for a named agent.
+        self.allocations: dict[str, int] = {}
+        # Normalised query -> agent that ran it during execution.
+        self.query_owners: dict[str, str] = {}
+
+    @classmethod
+    def from_snapshot(cls, snapshot: dict[str, Any] | None, *, depth: str = "standard") -> SharedResearchBudget:
+        """Rebuild the job's budget from workflow state so spending carries over between stages."""
+        snap = snapshot or {}
+        budget = cls(depth=snap.get("depth") or depth)
+        for name, saved in (snap.get("pools") or {}).items():
+            budget.pools[name] = BudgetPool(
+                total=int(saved["total"]),
+                reserved_followup=int(saved["reserved_followup"]),
+                spent=int(saved["spent"]),
+                followup_spent=int(saved["followup_spent"]),
+            )
+        budget.executed_queries = set(snap.get("executed_queries") or [])
+        budget.failed_requests = set(snap.get("failed_requests") or [])
+        budget.allocations = dict(snap.get("allocations") or {})
+        budget.query_owners = dict(snap.get("query_owners") or {})
+        return budget
+
+    def allocate_search(self, agent: str) -> bool:
+        """Planner: spend one search unit now and hold it for the agent that will run the query."""
+        if not self.spend("search", 1):
+            return False
+        with self._lock:
+            self.allocations[agent] = self.allocations.get(agent, 0) + 1
+        return True
+
+    def begin_execution(self) -> None:
+        """Planned queries have not run yet, so they must not block the agents that will run them."""
+        with self._lock:
+            self.executed_queries.clear()
+            self.query_owners.clear()
+
+    def release_allocations(self, *, keep: tuple[str, ...] = ()) -> None:
+        """Return units held for agents that have finished (or never search) to the shared pool."""
+        with self._lock:
+            for agent in [a for a in self.allocations if a not in keep]:
+                pool = self.pools["search"]
+                pool.spent = max(0, pool.spent - self.allocations.pop(agent))
+
+    def acquire_search(self, query: str, *, agent: str, followup: bool = False) -> bool:
+        """
+        Claim permission to run one search. An agent repeating its own query (re-research rerun) is not
+        charged again because it is normally served from cache; real calls stay capped by the quota ledger.
+        """
+        nk = self.normalize_key(query)
+        with self._lock:
+            if not nk or nk in self.failed_requests:
+                return False
+            if nk in self.executed_queries:
+                return self.query_owners.get(nk) == agent
+            pool = self.pools["search"]
+            if self.allocations.get(agent, 0) > 0:
+                self.allocations[agent] -= 1
+            elif followup:
+                if pool.followup_remaining < 1 or pool.total_remaining < 1:
+                    return False
+                pool.followup_spent += 1
+            elif pool.initial_remaining >= 1:
+                pool.spent += 1
+            else:
+                return False
+            self.executed_queries.add(nk)
+            self.query_owners[nk] = agent
+            return True
+
+    def record_llm_call(self) -> None:
+        """Count a call made by a core agent that is not gated here, so optional agents see it."""
+        with self._lock:
+            self.pools["llm"].spent += 1
 
     @staticmethod
     def normalize_key(raw: str) -> str:
@@ -142,4 +216,6 @@ class SharedResearchBudget:
                 },
                 "executed_queries": sorted(self.executed_queries),
                 "failed_requests": sorted(self.failed_requests),
+                "allocations": dict(self.allocations),
+                "query_owners": dict(self.query_owners),
             }

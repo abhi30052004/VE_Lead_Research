@@ -26,6 +26,7 @@ from app.services.agents.a6_opportunity import VE_SERVICE_CATALOG
 from app.services.llm import llm_manager
 from app.services.pipeline.curator import normalize_source_url
 from app.services.pipeline.normalization import extract_domain, normalize_company_name
+from app.services.pipeline.run_scope import current_run_cutoff
 
 
 DISCLAIMER = "Public-source research for sales decisions. Confirm material gaps and conflicts before acting."
@@ -480,11 +481,11 @@ def load_company_report(db: Session, job: ResearchJob, company: Company) -> Comp
                 return CompanyReport.model_validate({**stored["report"], "triage": _decision(decision)})
             except (KeyError, ValidationError):
                 pass
-    cutoff = job.started_at or job.created_at
+    cutoff = current_run_cutoff(job)
     current = job.status != "QUEUED"
     scorecard = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id)) if finalized else None
     claims = list(db.scalars(select(Claim).where(Claim.job_id == job.id, Claim.created_at >= cutoff))) if current else []
-    provs = list(db.scalars(select(AgentRun.provider).where(AgentRun.job_id == job.id, AgentRun.provider.is_not(None)))) if current else []
+    provs = list(db.scalars(select(AgentRun.provider).where(AgentRun.job_id == job.id, AgentRun.provider.is_not(None), AgentRun.created_at >= cutoff))) if current else []
     return build_company_report(
         company=company, job=job, scorecard=scorecard, triage=decision,
         evidence_items=list(db.scalars(select(Evidence).where(Evidence.job_id == job.id, Evidence.retrieved_at >= cutoff))) if current else [],

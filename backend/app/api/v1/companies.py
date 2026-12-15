@@ -26,6 +26,7 @@ from app.db.models import (
 from app.db.session import get_db
 from app.schemas.common import ok_response
 from app.services.pipeline.report_content import load_company_report
+from app.services.pipeline.run_scope import current_run_cutoff
 
 router = APIRouter(prefix="/companies", tags=["companies"])
 
@@ -147,12 +148,12 @@ def get_company_intelligence(
     if not include_details:
         return ok_response({"company": company_data, "job": job_data, "report": report}, request_id=get_request_id(request))
 
-    snapshots = list(db.scalars(select(WebsiteSnapshot).where(WebsiteSnapshot.job_id == job.id, WebsiteSnapshot.fetched_at >= (job.started_at or job.created_at))).all())
-    reg_records = list(db.scalars(select(RegistryRecord).where(RegistryRecord.job_id == job.id, RegistryRecord.created_at >= (job.started_at or job.created_at))).all())
-    socials = list(db.scalars(select(SocialProfile).where(SocialProfile.job_id == job.id, SocialProfile.created_at >= (job.started_at or job.created_at))).all())
-    conflicts = list(db.scalars(select(Conflict).where(Conflict.job_id == job.id, Conflict.created_at >= (job.started_at or job.created_at))).all())
-    risk_flags = list(db.scalars(select(RiskFlag).where(RiskFlag.job_id == job.id, RiskFlag.created_at >= (job.started_at or job.created_at))).all())
-    evidence = list(db.scalars(select(Evidence).where(Evidence.job_id == job.id, Evidence.retrieved_at >= (job.started_at or job.created_at)).order_by(Evidence.retrieved_at.asc())).all())
+    snapshots = list(db.scalars(select(WebsiteSnapshot).where(WebsiteSnapshot.job_id == job.id, WebsiteSnapshot.fetched_at >= current_run_cutoff(job))).all())
+    reg_records = list(db.scalars(select(RegistryRecord).where(RegistryRecord.job_id == job.id, RegistryRecord.created_at >= current_run_cutoff(job))).all())
+    socials = list(db.scalars(select(SocialProfile).where(SocialProfile.job_id == job.id, SocialProfile.created_at >= current_run_cutoff(job))).all())
+    conflicts = list(db.scalars(select(Conflict).where(Conflict.job_id == job.id, Conflict.created_at >= current_run_cutoff(job))).all())
+    risk_flags = list(db.scalars(select(RiskFlag).where(RiskFlag.job_id == job.id, RiskFlag.created_at >= current_run_cutoff(job))).all())
+    evidence = list(db.scalars(select(Evidence).where(Evidence.job_id == job.id, Evidence.retrieved_at >= current_run_cutoff(job)).order_by(Evidence.retrieved_at.asc())).all())
     if job.status == "QUEUED" and not job.started_at:
         snapshots, reg_records, socials, conflicts, risk_flags, evidence = [], [], [], [], [], []
     finalized = job.status in {"COMPLETED", "PARTIAL"}

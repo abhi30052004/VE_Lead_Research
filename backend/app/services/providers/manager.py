@@ -6,7 +6,8 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -14,6 +15,7 @@ from typing import Any, TypeVar
 
 import httpx
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -646,7 +648,13 @@ class ProviderManager:
                 ProviderUsageLog.cached.is_(False),
             )
         )
-        return int(used or 0)
+        in_flight = db.scalar(
+            select(func.count(QuotaReservation.id)).where(
+                QuotaReservation.job_id == job_id,
+                QuotaReservation.status == "RESERVED",
+            )
+        )
+        return int(used or 0) + int(in_flight or 0)
 
     def monthly_cache_hits(self, db: Session, provider: str, month_key: str | None = None) -> int:
         mk = month_key or current_month_key()
@@ -658,6 +666,22 @@ class ProviderManager:
             )
         )
         return int(hits or 0)
+
+    @contextmanager
+    def _ledger_session(self, db: Session) -> Iterator[Session]:
+        """
+        Short transaction for quota, usage, health and cache rows, separate from the caller's.
+
+        It commits before the external call starts, so the per-provider advisory lock is never held
+        across the network, and an agent rollback cannot erase usage that really happened.
+        Non-Session handles (offline harness stubs) are used directly.
+        """
+        if not isinstance(db, Session):
+            yield db
+            return
+        with Session(bind=db.get_bind(), autoflush=False, expire_on_commit=False) as ledger:
+            yield ledger
+            ledger.commit()
 
     def reserve_quota(
         self,
@@ -681,6 +705,12 @@ class ProviderManager:
             self.record_fallback_reason(provider, open_reason or "Circuit breaker open")
             return None
 
+        with self._ledger_session(db) as ledger:
+            return self._reserve_locked(ledger, provider, job_id=job_id, units=units)
+
+    def _reserve_locked(
+        self, db: Session, provider: str, *, job_id: uuid.UUID | None, units: int
+    ) -> QuotaReservation | None:
         settings = get_settings()
         m_limit = self.get_monthly_limit(provider)
         d_limit = self.get_daily_limit(provider)
@@ -769,30 +799,25 @@ class ProviderManager:
             cached=cached,
             error=error,
         )
-        db.add(log)
+        health: tuple[str, str] | None = None
         if cached or not affect_health:
-            db.flush()
-            return
-
-        if success:
-            runtime_status = "ENABLED"
-            runtime_detail = "OK"
+            pass
+        elif success:
+            health = ("ENABLED", "OK")
             self.record_circuit_outcome(provider, success=True)
         else:
             err_text = error or "Request failed"
-            runtime_status = "QUOTA_EXCEEDED" if any(c in err_text for c in ("402", "429")) else "ERROR"
-            runtime_detail = err_text
+            health = ("QUOTA_EXCEEDED" if any(c in err_text for c in ("402", "429")) else "ERROR", err_text)
             self.record_circuit_outcome(provider, success=False, reason=err_text, retry_after_seconds=retry_after_seconds)
             self.record_fallback_reason(provider, err_text)
 
-        self.record_health(
-            db,
-            provider=provider,
-            status=runtime_status,
-            detail=runtime_detail,
-            latency_ms=latency_ms,
-        )
-        db.flush()
+        with self._ledger_session(db) as ledger:
+            if isinstance(reservation, QuotaReservation) and ledger is not db:
+                ledger.merge(reservation)
+            ledger.add(log)
+            if health is not None:
+                self._write_health(ledger, provider=provider, status=health[0], detail=health[1], latency_ms=latency_ms)
+            ledger.flush()
 
     def get_cached(self, db: Session, provider: str, key_material: str) -> dict[str, Any] | None:
         ck = make_cache_key(provider, key_material)
@@ -816,6 +841,23 @@ class ProviderManager:
         content: dict[str, Any],
         ttl_seconds: int,
         status_code: int = 200,
+    ) -> None:
+        """Best-effort cache write; a concurrent insert of the same key must not fail the caller's research."""
+        try:
+            with self._ledger_session(db) as ledger:
+                self._write_cache(ledger, provider, key_material, url_or_query, content, ttl_seconds, status_code)
+        except IntegrityError:
+            logger.info("Cache entry for %s was written concurrently; keeping the other copy", provider)
+
+    def _write_cache(
+        self,
+        db: Session,
+        provider: str,
+        key_material: str,
+        url_or_query: str,
+        content: dict[str, Any],
+        ttl_seconds: int,
+        status_code: int,
     ) -> None:
         ck = make_cache_key(provider, key_material)
         expires = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
@@ -845,6 +887,12 @@ class ProviderManager:
         status: str,
         detail: str,
         latency_ms: int | None = None,
+    ) -> None:
+        with self._ledger_session(db) as ledger:
+            self._write_health(ledger, provider=provider, status=status, detail=detail, latency_ms=latency_ms)
+
+    def _write_health(
+        self, db: Session, *, provider: str, status: str, detail: str, latency_ms: int | None
     ) -> None:
         row = db.scalar(select(ProviderHealth).where(ProviderHealth.provider == provider))
         now = datetime.now(timezone.utc)

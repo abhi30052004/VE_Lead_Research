@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-15. Branch: `improve/batch-1`. Checkpoint commit: `ab8bacf` (docs only); last code before this work: `d15b5db`.
 
-**To resume:** read this file, then start at "Next batches". Batch 1 code is in the working tree and not yet committed. The edits to `frontend/src/components/Layout.tsx` and `frontend/src/index.css` belong to the user and are not part of this work.
+**To resume:** read this file, then start at "Next batches". Batch 1 is commit `ad6982e`. Batch 2 is the commit after it. The edits to `frontend/src/components/Layout.tsx` and `frontend/src/index.css` belong to the user and are not part of this work.
 
 Status values: VERIFIED_COMPLETE, PARTIALLY_IMPLEMENTED, PENDING, FAILED, BLOCKED, NOT_APPLICABLE. "Verified" below means covered by offline regression tests. No live research job has been run.
 
@@ -16,7 +16,6 @@ Tests are in `backend/tests/test_improve_batch1.py` unless stated.
 | SEC-2 | Login page does not reveal admin credentials | VERIFIED_COMPLETE | `LoginScreen.tsx`, `app.test.tsx` | Autofill button always offered the default login | Button removed; default password never shown in production |
 | SEC-3 | CORS restricted | VERIFIED_COMPLETE | `core/config.py`, `render.yaml`, `test_unit_core.py` | Any `*.vercel.app` site allowed with credentials | Regex empty by default; only listed origins allowed |
 | SEC-4 | Provider limits match free-only policy | PARTIALLY_IMPLEMENTED | `render.yaml` | Tavily 1000 and Firecrawl 500 enabled | Both set to 0. Local `backend/.env` still has Tavily 1000 and DuckDuckGo on; left for the owner |
-| SEC-5 | Token scopes enforced | PENDING | `api/v1/auth.py`, `deps.py`, `mcp_server/server.py` | Scopes are stored but never checked. Roles still apply, so this is not privilege escalation | Next batch |
 | ER-1 | Legal-name normalisation | VERIFIED_COMPLETE | `normalization.py` | "X Corporation Private Limited" became "x corporation", so registry records were rejected | "private" handled inside the suffix loop |
 | PIPE-1 | Source enrichment works | PARTIALLY_IMPLEMENTED | `curator.py`, `graph.py` | Wrong `fetch_page` arguments; it always failed silently | Correct call, bounded attempts, social and review sites never fetched. Graph node not exercised against a database |
 | PIPE-2 | Planner LLM call has context | PARTIALLY_IMPLEMENTED | `research_planner.py` | `db` and `job_id` missing | Passed through. Only reachable in deep mode: in standard depth the base queries use the whole initial search allowance |
@@ -47,14 +46,44 @@ Both archetype columns use the corrected fixtures (`backend/scripts/archetype_be
 - Vercel preview URLs are refused unless `CORS_ORIGIN_REGEX` is set for this project.
 - Companies stored earlier with a normalised name such as "x corporation" will not deduplicate against the new "x".
 
+## Batch 2: budget, reruns, stale rows, locks and token scopes
+
+Tests are in `backend/tests/test_improve_batch2.py`. They store rows in a temporary SQLite file, so they cover the ORM, the full graph and the HTTP routes, but **not** PostgreSQL locking.
+
+| ID | Requirement | Status | Files | Defect found | Correction |
+|---|---|---|---|---|---|
+| PIPE-10 | Shared research budget | PARTIALLY_IMPLEMENTED | `budget_manager.py`, `graph.py`, `research_planner.py`, A3, A7, A8 | Budget recreated before A7/A8, so earlier use was forgotten | Budget carried in workflow state; units held per agent; follow-up reserve used by re-research. A1 and A2 page/registry calls, and A5/A6 LLM calls, are limited only by the per-job quota |
+| PIPE-11 | No pointless or duplicated re-research | VERIFIED_COMPLETE | `quality_gate.py`, `graph.py` | Rounds started when nothing could change; every round reran A4, A7, A8 and inserted claims and conflicts again | Round starts only for a failed source or an untried query; if nothing improved the job moves on; a rerun replaces this run's claims and conflicts |
+| PIPE-12 | Retry does not show the previous run | VERIFIED_COMPLETE | `run_scope.py`, `research.py`, `companies.py`, `report_content.py`, `server.py`, `graph.py`, A3 | Evidence, conflicts, agent runs, providers used, triage and MCP tools mixed runs; A3 skipped URLs found by an earlier run | One shared cutoff; earlier rows stay in the database |
+| PIPE-13 | No database lock during external calls | PARTIALLY_IMPLEMENTED | `manager.py`, `graph.py` | Provider quota lock held until the agent committed, so A5 and A6 waited for each other; an agent rollback also erased recorded usage | Quota, usage, health and cache rows use their own short transaction. Finalisation still holds its job row during the optional LLM report edit. **Needs a PostgreSQL test before release** |
+| PIPE-18 | Claim summary and checkpoint saved | VERIFIED_COMPLETE | `graph.py` | Both were overwritten before being saved | Saved with the progress update |
+| SEC-5 | Token scopes enforced | VERIFIED_COMPLETE | `deps.py`, `auth.py`, `security.py`, `schemas/auth.py`, `server.py` | Scopes never checked; any analyst could create an `admin`-scoped token; stdio MCP accepted expired tokens and inactive users | Checked on every request; unknown scopes rejected; stdio uses the same checks as HTTP |
+
+### Results
+
+| Check | Before | After |
+|---|---|---|
+| Backend tests | 226 passed, 27 skipped | 273 passed, 27 skipped |
+| New tests run on batch 1 code | 42 of 47 fail (some only because the functions are new) | 47 pass |
+| Registry stays down: runs of each of A4, A7, A8 | 3 | 1 |
+| Registry recovers on retry: runs of each of A4, A7, A8 | 3 | 2 |
+| Same mocked job: claim rows / conflict rows | 9 / 3 | 3 / 1 |
+| 11-archetype mocked benchmark | 11 of 11 domains, 70 evidence rows, 23 duplicates | Identical apart from timing |
+| 100-company mocked benchmark | 67.8 average coverage | 67.8 |
+
+No accuracy gain is claimed. The benefit is fewer repeated calls and correct data after a retry.
+
+### Behaviour changes to know about
+
+- Existing tokens with only `read` and `write` stop working for MCP and for admin-only routes. Create replacements with the right scopes.
+- In standard depth, a lead with no known website can use its whole initial search allowance before A7, which then skips its funding search and says so in the report's limitations.
+- A worker that crashes during a provider call leaves one unit reserved. It keeps counting towards that month's quota.
+
 ## Next batches
 
 | ID | Requirement | Status | Notes |
 |---|---|---|---|
-| PIPE-10 | Shared research budget across agents | PENDING | Recreated in `graph.py` `node_a7_a8`; also decide planner LLM allowance in standard depth |
-| PIPE-11 | Re-research reruns downstream stages, duplicating claims and conflicts | PENDING | Retry trigger when search is unavailable confirmed in `quality_gate.py`; duplicates not re-verified |
-| PIPE-12 | Stale rows mixed in after job retry | PENDING | Audit finding, not re-verified |
-| PIPE-13 | Database locks held during external calls | PENDING | Audit finding, not re-verified. Now also applies to the planner's Groq call |
+| PIPE-17 | Planned A4 searches never run | PENDING | In deep mode the planner reserves searches for A4, and may call Groq to suggest more, but A4 does not search. Unused units are now returned to the pool |
 | PIPE-14 | Ambiguous entity still picks up a website | PENDING | "Apex Solutions" archetype ends on `example.com` |
 | PIPE-15 | Duplicate evidence rows | PENDING | 23 of 70 rows in the corrected archetype run |
 | PIPE-16 | Quota charged for failed Tavily/Groq calls | PENDING | Code comments show this is deliberate; the skipped test expects the opposite. Recommend keeping the code and fixing the test |
@@ -66,6 +95,6 @@ Both archetype columns use the corrected fixtures (`backend/scripts/archetype_be
 
 ## Blockers
 
-1. `TEST_DATABASE_URL` is not set, so 27 database tests are skipped. Needs a separate Neon branch.
+1. `TEST_DATABASE_URL` is not set, so 27 database tests are skipped and the batch 2 lock changes are untested on PostgreSQL. Needs a separate Neon branch.
 2. Groq is off until the free allowance is confirmed (`GROQ_FREE_ALLOWANCE_CONFIRMED`).
 3. With Tavily and DuckDuckGo both off there is no general web search. Tavily needs confirmation that pay-as-you-go is disabled.

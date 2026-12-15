@@ -12,6 +12,7 @@ from app.core.security import enforce_legal_safe_language
 from app.db.models import Evidence, SocialProfile
 from app.schemas.research import ReputationMention, ReputationReport, SocialProfileOut, WebsiteReport
 from app.services.agents.base import create_evidence
+from app.services.orchestrator.budget_manager import SharedResearchBudget
 from app.services.pipeline.normalization import normalize_company_name
 from app.services.providers.search import SearchHit, SearchUnavailable, search_web_public
 
@@ -106,6 +107,8 @@ def run_a3_reputation_investigator(
     company_name: str,
     country: str,
     website_report: WebsiteReport,
+    budget: SharedResearchBudget | None = None,
+    evidence_since: datetime | None = None,
 ) -> tuple[ReputationReport, list[SearchHit]]:
     """
     A3 Reputation & Online Presence Investigator:
@@ -125,7 +128,11 @@ def run_a3_reputation_investigator(
     # 0. Reuse existing collected job evidence first to avoid duplicate work
     existing_evs: list[Evidence] = []
     try:
-        rows = db.scalars(select(Evidence).where(Evidence.job_id == job_id))
+        stmt = select(Evidence).where(Evidence.job_id == job_id)
+        if evidence_since is not None:
+            # Earlier runs' evidence is not in this run's report, so its URLs must not be skipped.
+            stmt = stmt.where(Evidence.retrieved_at >= evidence_since)
+        rows = db.scalars(stmt)
         existing_evs = list(rows.all()) if rows is not None else []
     except Exception:
         existing_evs = []
@@ -186,11 +193,12 @@ def run_a3_reputation_investigator(
     # 2. Public search for LinkedIn / Facebook / X / Google Business / GitHub (public snippets only, no login)
     country_hint = "" if country.strip().upper() in ("WORLDWIDE", "GLOBAL", "") else f" {country.strip()}"
     social_hits: list[SearchHit] = []
-    if len(profiles_out) < 4:
+    social_query = f'"{company_name}"{country_hint} (site:linkedin.com/company OR site:facebook.com OR site:x.com OR site:google.com/maps)'
+    if len(profiles_out) < 4 and (budget is None or budget.acquire_search(social_query, agent="A3_REPUTATION")):
         try:
             social_hits = search_web_public(
                 db,
-                f'"{company_name}"{country_hint} (site:linkedin.com/company OR site:facebook.com OR site:x.com OR site:google.com/maps)',
+                social_query,
                 job_id=job_id,
                 max_results=5,
             )
@@ -296,16 +304,13 @@ def run_a3_reputation_investigator(
         )
 
     # 3. Public reviews, complaints, news & regulatory warning search
-    try:
-        rep_hits = search_web_public(
-            db,
-            f'"{company_name}"{country_hint} (reviews OR complaints OR news OR "regulatory warning")',
-            job_id=job_id,
-            max_results=5,
-        )
-    except SearchUnavailable:
-        search_available = False
-        rep_hits = []
+    rep_hits: list[SearchHit] = []
+    rep_query = f'"{company_name}"{country_hint} (reviews OR complaints OR news OR "regulatory warning")'
+    if budget is None or budget.acquire_search(rep_query, agent="A3_REPUTATION"):
+        try:
+            rep_hits = search_web_public(db, rep_query, job_id=job_id, max_results=5)
+        except SearchUnavailable:
+            search_available = False
 
     for hit in rep_hits:
         if hit.url in seen_urls or hit.url in reused_urls:

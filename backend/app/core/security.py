@@ -111,6 +111,15 @@ def role_satisfies(user_role: str, required_role: str) -> bool:
     return ROLE_LEVELS.get(user_role, 0) >= ROLE_LEVELS.get(required_role, 999)
 
 
+TOKEN_SCOPES = ("read", "write", "admin", "mcp:read", "mcp:write")
+_IMPLIED_SCOPES = {"write": {"read"}, "mcp:write": {"mcp:read"}, "admin": set(TOKEN_SCOPES)}
+
+
+def scope_satisfies(scopes: list[str] | None, required: str) -> bool:
+    """Scopes only narrow what a token may do; the user's role is always checked as well."""
+    return any(required == s or required in _IMPLIED_SCOPES.get(s, ()) for s in scopes or [])
+
+
 def verify_webhook_hmac(
     payload: bytes,
     signature_header: str | None,

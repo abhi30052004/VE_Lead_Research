@@ -8,13 +8,14 @@ from operator import or_
 from typing import Annotated, Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.logging import get_logger, job_id_ctx
 from app.db.models import (
     AgentRun,
+    Claim,
     Company,
     Conflict,
     Evidence,
@@ -68,9 +69,11 @@ from app.services.pipeline.curator import (
     normalize_source_url,
 )
 from app.services.pipeline.report_content import build_company_report
+from app.services.pipeline.run_scope import current_run_cutoff
 from app.services.pipeline.scoring import compute_deterministic_scores
 from app.services.pipeline.triage import TriageDraft, evaluate_triage
 from app.services.providers.crawl import CrawledPage
+from app.services.providers.manager import provider_manager
 from app.services.providers.search import SearchHit
 
 logger = get_logger(__name__)
@@ -116,6 +119,8 @@ class ResearchState(TypedDict, total=False):
     claim_summary: dict[str, Any]
     quality_gate: dict[str, Any]
     re_research_round: int
+    # Inputs improved by the latest re-research round (website, legal, reputation, evidence).
+    re_research_updated: list[str]
     risk_report: dict[str, Any]
     opportunity_report: dict[str, Any]
     scorecard_draft: dict[str, Any]
@@ -180,6 +185,21 @@ def _remaining_budget_seconds(state: ResearchState) -> float:
 
 def _budget_exceeded(state: ResearchState) -> bool:
     return _remaining_budget_seconds(state) <= 0.0
+
+
+def _restore_budget(state: ResearchState) -> SharedResearchBudget:
+    return SharedResearchBudget.from_snapshot(state.get("budget_snapshot"), depth=state.get("depth", "standard"))
+
+
+def _inputs_changed(state: ResearchState, *inputs: str) -> bool:
+    """False when a re-research round left these inputs as they were, so the stage's earlier result still stands."""
+    return int(state.get("re_research_round", 0)) == 0 or bool(set(inputs) & set(state.get("re_research_updated") or []))
+
+
+def _clear_current_run_rows(db: Session, model: type[Claim] | type[Conflict], job: ResearchJob | None) -> None:
+    """A stage that reruns within one execution replaces its own rows; earlier executions' rows are kept."""
+    if job is not None and job.started_at is not None:
+        db.execute(delete(model).where(model.job_id == job.id, model.created_at >= job.started_at))
 
 
 def _max_pages_for_depth(depth: str) -> int:
@@ -505,6 +525,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                         partial_key="research_plan",
                         partial_value=plan_dump,
                     )
+                budget.begin_execution()
                 return {"research_plan": plan_dump, "budget_snapshot": budget.snapshot()}
             except Exception as exc:
                 db.rollback()
@@ -573,6 +594,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             if _is_cancelled(db, job_uuid):
                 return {"cancelled": True}
             job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+            budget = _restore_budget(state)
             t0 = time.perf_counter()
             try:
                 rep, hits = run_a3_reputation_investigator(
@@ -582,12 +604,14 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     company_name=_search_name(state),
                     country=_research_country(state),
                     website_report=w_rep,
+                    budget=budget,
+                    evidence_since=current_run_cutoff(job) if job else None,
                 )
                 lat = int((time.perf_counter() - t0) * 1000)
                 _record_agent_run(db, job_id=job_uuid, agent="A3_REPUTATION", attempt=attempt_no, status="COMPLETED", result=rep.model_dump(), latency_ms=lat)
                 if job:
                     _update_job_progress(db, job, stage="A3_REPUTATION_DONE", progress_pct=35, partial_key="a3_reputation", partial_value=rep.model_dump())
-                return {"reputation_report": rep.model_dump(), "reputation_hits": hits}
+                return {"reputation_report": rep.model_dump(), "reputation_hits": hits, "budget_snapshot": budget.snapshot()}
             except Exception as exc:
                 db.rollback()
                 lat = int((time.perf_counter() - t0) * 1000)
@@ -644,7 +668,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 db.scalars(
                     select(Evidence).where(
                         Evidence.job_id == job_uuid,
-                        Evidence.retrieved_at >= ((job.started_at or job.created_at) if job else datetime.min.replace(tzinfo=timezone.utc)),
+                        Evidence.retrieved_at >= (current_run_cutoff(job) if job else datetime.min.replace(tzinfo=timezone.utc)),
                     )
                 ).all()
             )
@@ -667,7 +691,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         }
 
     def node_curator(state: ResearchState) -> ResearchState:
-        if state.get("cancelled"):
+        if state.get("cancelled") or not _inputs_changed(state, "website", "reputation"):
             return {}
         job_uuid = uuid.UUID(state["job_id"])
         w_rep = WebsiteReport.model_validate(state.get("website_report") or {})
@@ -703,7 +727,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         return {"curated_sources": curated}
 
     def node_a4(state: ResearchState) -> ResearchState:
-        if state.get("cancelled"):
+        if state.get("cancelled") or not _inputs_changed(state, "website", "legal", "reputation"):
             return {}
         if _budget_exceeded(state):
             fallback = BusinessActivityReport(identity_consistency_notes="Skipped LLM business enrichment because job time budget was exceeded.")
@@ -750,7 +774,10 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 )
                 if job:
                     _update_job_progress(db, job, stage="A4_BUSINESS_DONE", progress_pct=72, partial_key="a4_business", partial_value=rep.model_dump())
-                return {"business_report": rep.model_dump()}
+                budget = _restore_budget(state)
+                if tokens:
+                    budget.record_llm_call()
+                return {"business_report": rep.model_dump(), "budget_snapshot": budget.snapshot()}
             except Exception as exc:
                 db.rollback()
                 lat = int((time.perf_counter() - t0) * 1000)
@@ -761,7 +788,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 return {"business_report": fallback.model_dump(), "had_failures": True}
 
     def node_a7_a8(state: ResearchState) -> ResearchState:
-        if state.get("cancelled"):
+        if state.get("cancelled") or not _inputs_changed(state, "website", "legal", "reputation"):
             return {}
         job_uuid = uuid.UUID(state["job_id"])
         comp_uuid = uuid.UUID(state["company_id"])
@@ -769,10 +796,9 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         l_rep = LegalReport.model_validate(state.get("legal_report") or {"country": _research_country(state), "coverage_status": "NOT_COVERED"})
         r_rep = ReputationReport.model_validate(state.get("reputation_report") or {})
         b_rep = BusinessActivityReport.model_validate(state.get("business_report") or {})
-        budget = SharedResearchBudget(depth=state.get("depth", "standard"))
-        plan_state = state.get("research_plan") or {}
-        for q in plan_state.get("query_templates") or []:
-            budget.executed_queries.add(budget.normalize_key(str(q)))
+        budget = _restore_budget(state)
+        # Earlier agents have finished; whatever was held for them and not used is available again.
+        budget.release_allocations(keep=("A7_FINANCIAL", "A8_REGULATORY"))
         had_failures = False
 
         with SessionLocal() as db:
@@ -902,6 +928,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         )
         cv_lat = int((time.perf_counter() - t_cv) * 1000)
         with SessionLocal() as db:
+            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+            _clear_current_run_rows(db, Conflict, job)
             for c in conflicts:
                 db.add(
                     Conflict(
@@ -915,7 +943,6 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                         description=c.description,
                     )
                 )
-            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
             _record_agent_run(
                 db,
                 job_id=job_uuid,
@@ -950,7 +977,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 db.scalars(
                     select(Evidence).where(
                         Evidence.job_id == job_uuid,
-                        Evidence.retrieved_at >= ((job.started_at or job.created_at) if job else datetime.min.replace(tzinfo=timezone.utc)),
+                        Evidence.retrieved_at >= (current_run_cutoff(job) if job else datetime.min.replace(tzinfo=timezone.utc)),
                     )
                 ).all()
             )
@@ -971,17 +998,22 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 conflicts=conflicts,
                 bundle=ev_bundle,
             )
+            _clear_current_run_rows(db, Claim, job)
             persist_claims_and_links(db, company_id=comp_uuid, job_id=job_uuid, summary=claim_summary)
             if job:
-                partial_now = dict(job.partial_results or {})
-                partial_now["claim_verification"] = {
-                    "total_claims": claim_summary.total_claims,
-                    "status_counts": claim_summary.status_counts,
-                    "contradictions": claim_summary.contradictions,
-                    "follow_up_tasks": [t.model_dump() for t in claim_summary.follow_up_tasks],
-                }
-                job.partial_results = partial_now
-                _update_job_progress(db, job, stage="CLAIM_VERIFICATION_DONE", progress_pct=82)
+                _update_job_progress(
+                    db,
+                    job,
+                    stage="CLAIM_VERIFICATION_DONE",
+                    progress_pct=82,
+                    partial_key="claim_verification",
+                    partial_value={
+                        "total_claims": claim_summary.total_claims,
+                        "status_counts": claim_summary.status_counts,
+                        "contradictions": claim_summary.contradictions,
+                        "follow_up_tasks": [t.model_dump() for t in claim_summary.follow_up_tasks],
+                    },
+                )
             db.commit()
         return {
             "claim_summary": claim_summary.model_dump(),
@@ -1032,18 +1064,24 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 re_research_round=int(state.get("re_research_round", 0)),
                 remaining_seconds=_remaining_budget_seconds(state),
                 has_provider_quota=not _budget_exceeded(state),
+                search_configured=any(provider_manager.is_provider_configured(p) for p in ("tavily", "duckduckgo")),
+                tried_queries=set(state.get("targeted_queries_tried") or []),
             )
             job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
             if job:
-                partial_now = dict(job.partial_results or {})
-                partial_now["_checkpoint"] = {
-                    "execution_id": state["execution_id"],
-                    "re_research_round": int(state.get("re_research_round", 0)),
-                    "quality_sufficient": qg.sufficient,
-                    "completed_stages": state.get("completed_stages") or [],
-                }
-                job.partial_results = partial_now
-                _update_job_progress(db, job, stage="QUALITY_GATE_DONE", progress_pct=85)
+                _update_job_progress(
+                    db,
+                    job,
+                    stage="QUALITY_GATE_DONE",
+                    progress_pct=85,
+                    partial_key="_checkpoint",
+                    partial_value={
+                        "execution_id": state["execution_id"],
+                        "re_research_round": int(state.get("re_research_round", 0)),
+                        "quality_sufficient": qg.sufficient,
+                        "completed_stages": state.get("completed_stages") or [],
+                    },
+                )
         return {
             "quality_gate": {
                 "sufficient": qg.sufficient,
@@ -1065,6 +1103,11 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         if qg.get("can_re_research") and int(state.get("re_research_round", 0)) < MAX_RE_RESEARCH_ROUNDS and not _budget_exceeded(state):
             return "targeted_re_research"
         return "proceed"
+
+    def _route_after_re_research(state: ResearchState) -> str:
+        if state.get("cancelled"):
+            return "cancelled"
+        return "collector" if state.get("re_research_updated") else "proceed"
 
     def node_targeted_re_research(state: ResearchState) -> ResearchState:
         if state.get("cancelled"):
@@ -1089,6 +1132,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         with SessionLocal() as db:
             if _is_cancelled(db, job_uuid):
                 return {"cancelled": True}
+            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+            budget = _restore_budget(state)
             updates = run_targeted_re_research(
                 db,
                 company_id=comp_uuid,
@@ -1105,10 +1150,13 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 re_research_round=int(state.get("re_research_round", 0)),
                 remaining_seconds=_remaining_budget_seconds(state),
                 pages=state.get("pages") or [],
+                budget=budget,
+                entity_resolution=EntityResolutionResult.model_validate(state["entity_resolution"]) if state.get("entity_resolution") else None,
+                evidence_since=current_run_cutoff(job) if job else None,
             )
-            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
             if job:
                 _update_job_progress(db, job, stage=f"RE_RESEARCH_ROUND_{updates['re_research_round']}", progress_pct=85)
+        updates["budget_snapshot"] = budget.snapshot()
         updates["completed_stages"] = [f"targeted_re_research_{updates['re_research_round']}"]
         return updates
 
@@ -1277,7 +1325,11 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         with SessionLocal() as db:
             if _is_cancelled(db, job_uuid):
                 return {"cancelled": True}
-            valid_ids = {str(eid) for eid in db.scalars(select(Evidence.id).where(Evidence.job_id == job_uuid)).all()}
+            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
+            stmt = select(Evidence.id).where(Evidence.job_id == job_uuid)
+            if job:
+                stmt = stmt.where(Evidence.retrieved_at >= current_run_cutoff(job))
+            valid_ids = {str(eid) for eid in db.scalars(stmt).all()}
             cited_ids = {
                 eid
                 for rep in (w_rep, l_rep, r_rep, f_rep, rn_rep, rk_rep, op_rep)
@@ -1285,7 +1337,6 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             }
             invented = [eid for eid in cited_ids if eid not in valid_ids]
             fact_ok = not bool(invented)
-            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid))
             if job:
                 _update_job_progress(db, job, stage="FINAL_FACT_CHECK_DONE", progress_pct=98)
         out: ResearchState = {"fact_check_passed": fact_ok, "completed_stages": ["final_fact_check"]}
@@ -1311,7 +1362,9 @@ def _build_langgraph(*, attempt_no: int) -> Any:
         with SessionLocal() as db:
             if _is_cancelled(db, job_uuid):
                 return {"cancelled": True}
-            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid).with_for_update())
+            # NO KEY UPDATE still blocks cancel/retry, but lets the quota ledger's own transaction insert
+            # rows that reference this job while the report editor calls the LLM.
+            job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_uuid).with_for_update(key_share=True))
             company = db.scalar(select(Company).where(Company.id == comp_uuid))
             if not job or not company:
                 raise RuntimeError("Research job or company disappeared before finalization")
@@ -1468,12 +1521,12 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             db.expire(sc, ["factors"])
 
             conflict_rows = list(db.scalars(select(Conflict).where(Conflict.job_id == job_uuid, Conflict.created_at >= job.started_at)).all())
-            from app.db.models import Claim, RiskFlag
+            from app.db.models import RiskFlag
 
             rf_rows = list(db.scalars(select(RiskFlag).where(RiskFlag.job_id == job_uuid, RiskFlag.created_at >= job.started_at)).all())
             # Current execution only: a retried job keeps earlier runs' claims, which must not leak into this report.
             claim_rows = list(db.scalars(select(Claim).where(Claim.job_id == job_uuid, Claim.created_at >= job.started_at)).all())
-            provs_used = list(db.scalars(select(AgentRun.provider).where(AgentRun.job_id == job_uuid, AgentRun.provider.is_not(None))).all())
+            provs_used = list(db.scalars(select(AgentRun.provider).where(AgentRun.job_id == job_uuid, AgentRun.provider.is_not(None), AgentRun.created_at >= job.started_at)).all())
             fc_outcome = fact_check_and_repair_report(
                 lambda do_edit: build_company_report(
                     db=db,
@@ -1616,7 +1669,11 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             "cancelled": END,
         },
     )
-    builder.add_edge("targeted_re_research", "collector")
+    builder.add_conditional_edges(
+        "targeted_re_research",
+        _route_after_re_research,
+        {"collector": "collector", "proceed": "a5_a6", "cancelled": END},
+    )
     builder.add_edge("a5_a6", "scoring_triage")
     builder.add_edge("scoring_triage", "report_generation")
     builder.add_edge("report_generation", "final_fact_check")

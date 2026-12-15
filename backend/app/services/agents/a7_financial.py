@@ -270,11 +270,8 @@ def run_a7_financial_investigator(
     # 3. Public funding / acquisition / annual report announcements (budget-guarded)
     norm_target = normalize_company_name(company_name)
     domain_clean = (website_report.domain or "").lower().removeprefix("www.")
-    can_search = True if budget is None else budget.can_spend("search", 1)
     q = f'"{company_name}" (funding OR raised OR acquisition OR "annual report" OR expansion)'
-    if can_search and (budget is None or budget.record_query(q)):
-        if budget is not None:
-            budget.spend("search", 1)
+    if budget is None or budget.acquire_search(q, agent="A7_FINANCIAL"):
         try:
             hits = search_web_public(db, q, job_id=job_id, max_results=4)
             for hit in hits:
@@ -304,6 +301,8 @@ def run_a7_financial_investigator(
                 funding_and_acqs.append(sanitize_untrusted_text(f"{hit.title}: {hit.snippet[:180]}", max_len=240))
         except SearchUnavailable:
             limitations.append("Public web search for funding/acquisition news was unavailable.")
+    else:
+        limitations.append("Funding and acquisition search was not run because the shared search budget was already used.")
 
     if disclosure_status == "NOT_AVAILABLE":
         missing_info.append("Audited revenue, currency, and reporting period unavailable (private company or no public filings)")

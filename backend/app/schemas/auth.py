@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
@@ -41,7 +42,9 @@ class LoginResponse(BaseModel):
 
 class TokenCreateRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
-    scopes: list[str] = Field(default_factory=lambda: ["read", "write"])
+    scopes: list[Literal["read", "write", "admin", "mcp:read", "mcp:write"]] = Field(
+        default_factory=lambda: ["read", "write"], min_length=1
+    )
     expires_in_hours: int | None = Field(default=720, ge=1, le=8760)
 
 

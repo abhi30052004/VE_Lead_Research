@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.api.v1.deps import enforce_rate_limit, get_current_user, get_request_id
+from app.api.v1.deps import authenticate_token, enforce_rate_limit, ensure_scope, get_request_id, resolve_access_token
 from app.core.config import get_settings
 from app.core.security import role_satisfies
 from app.db.models import (
@@ -27,6 +27,7 @@ from app.services.orchestrator.outbox import dispatch_outbox_events
 from app.services.pipeline.normalization import extract_domain, normalize_company_name
 from app.services.pipeline.report_content import load_company_report
 from app.services.pipeline.reports import render_markdown_report
+from app.services.pipeline.run_scope import current_run_cutoff
 
 mcp_router = APIRouter(prefix="/mcp", tags=["mcp"])
 
@@ -87,6 +88,11 @@ MCP_TOOLS = [
         },
     },
 ]
+
+
+def ensure_mcp_scope(scopes: list[str] | None, tool_name: str | None = None) -> None:
+    """Starting research needs mcp:write; listing and reading tools need mcp:read."""
+    ensure_scope(scopes, "mcp:write" if tool_name == "research_company" else "mcp:read")
 
 
 def execute_mcp_tool(
@@ -151,8 +157,10 @@ def execute_mcp_tool(
         job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
         if job is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
-        sc = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id))
-        td = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id))
+        # A retried job keeps the previous run's scores until it finishes; do not present them as current.
+        finalized = job.status in ("COMPLETED", "PARTIAL")
+        sc = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id)) if finalized else None
+        td = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id)) if finalized else None
         _audit("research_job", str(job.id))
         db.commit()
         return {
@@ -195,7 +203,10 @@ def execute_mcp_tool(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Viewer role required")
         job_id = uuid.UUID(str(arguments["job_id"]))
         agent = arguments.get("agent")
-        stmt = select(Evidence).where(Evidence.job_id == job_id)
+        job = db.get(ResearchJob, job_id)
+        if job is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
+        stmt = select(Evidence).where(Evidence.job_id == job_id, Evidence.retrieved_at >= current_run_cutoff(job))
         if agent:
             stmt = stmt.where(Evidence.agent == str(agent))
         rows = list(db.scalars(stmt.order_by(Evidence.retrieved_at.asc())).all())
@@ -251,7 +262,7 @@ def execute_mcp_tool(
 @mcp_router.post("")
 async def mcp_jsonrpc_endpoint(
     request: Request,
-    user: User = Depends(get_current_user),
+    user: User = Depends(authenticate_token),
     _rl: None = Depends(enforce_rate_limit("mcp", get_settings().rate_limit_mcp_per_min)),
     db: Session = Depends(get_db),
 ):
@@ -272,10 +283,12 @@ async def mcp_jsonrpc_endpoint(
             },
         }
     if method == "tools/list":
+        ensure_mcp_scope(request.state.auth_scopes)
         return {"jsonrpc": "2.0", "id": rpc_id, "result": {"tools": MCP_TOOLS}}
     if method == "tools/call":
         name = params.get("name", "")
         args = params.get("arguments") or {}
+        ensure_mcp_scope(request.state.auth_scopes, name)
         res = execute_mcp_tool(db, user=user, tool_name=name, arguments=args, request_id=get_request_id(request))
         return {
             "jsonrpc": "2.0",
@@ -293,10 +306,6 @@ def run_stdio_mcp_loop() -> None:
     raw_token = os.environ.get("VE_MCP_TOKEN", "").strip()
     if not raw_token:
         raise RuntimeError("VE_MCP_TOKEN environment variable is required for stdio MCP mode")
-    from app.core.security import hash_token
-    from app.db.models import AccessToken
-
-    thash = hash_token(raw_token)
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -306,17 +315,20 @@ def run_stdio_mcp_loop() -> None:
         method = req.get("method")
         params = req.get("params") or {}
         with SessionLocal() as db:
-            tok = db.scalar(select(AccessToken).where(AccessToken.token_hash == thash, AccessToken.revoked_at.is_(None)))
-            user = db.scalar(select(User).where(User.id == tok.user_id)) if tok else None
-            if user is None:
-                resp = {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32001, "message": "Unauthorized"}}
-            elif method == "tools/list":
-                resp = {"jsonrpc": "2.0", "id": rpc_id, "result": {"tools": MCP_TOOLS}}
-            elif method == "tools/call":
-                res = execute_mcp_tool(db, user=user, tool_name=params.get("name", ""), arguments=params.get("arguments") or {})
-                resp = {"jsonrpc": "2.0", "id": rpc_id, "result": {"content": [{"type": "text", "text": json.dumps(res)}]}}
-            else:
-                resp = {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32601, "message": "Unknown method"}}
+            try:
+                # Checked on every request, so expiry or revocation takes effect while the loop is running.
+                tok, user = resolve_access_token(db, raw_token)
+                if method == "tools/list":
+                    ensure_mcp_scope(tok.scopes)
+                    resp = {"jsonrpc": "2.0", "id": rpc_id, "result": {"tools": MCP_TOOLS}}
+                elif method == "tools/call":
+                    ensure_mcp_scope(tok.scopes, params.get("name", ""))
+                    res = execute_mcp_tool(db, user=user, tool_name=params.get("name", ""), arguments=params.get("arguments") or {})
+                    resp = {"jsonrpc": "2.0", "id": rpc_id, "result": {"content": [{"type": "text", "text": json.dumps(res)}]}}
+                else:
+                    resp = {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32601, "message": "Unknown method"}}
+            except HTTPException as exc:
+                resp = {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32001, "message": str(exc.detail)}}
         sys.stdout.write(json.dumps(resp) + "\n")
         sys.stdout.flush()
 

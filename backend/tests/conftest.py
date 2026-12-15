@@ -120,7 +120,7 @@ def auth_tokens(db_session) -> dict[str, str]:
                 user_id=user.id,
                 name=f"{role}-token",
                 token_hash=thash,
-                scopes=["read", "write", "mcp:read", "mcp:write"],
+                scopes=["read", "write", "mcp:read", "mcp:write", *(["admin"] if role == "admin" else [])],
             )
         )
         tokens[role] = raw

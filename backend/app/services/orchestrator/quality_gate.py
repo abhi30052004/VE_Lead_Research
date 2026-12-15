@@ -3,6 +3,7 @@ from __future__ import annotations
 import uuid
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -21,11 +22,11 @@ from app.services.agents.a1_website import run_a1_website_investigator
 from app.services.agents.a2_legal import run_a2_legal_investigator
 from app.services.agents.a3_reputation import run_a3_reputation_investigator
 from app.services.agents.base import create_evidence
+from app.services.orchestrator.budget_manager import SharedResearchBudget
 from app.services.pipeline.cross_verifier import ConflictDraft
 from app.services.pipeline.curator import CollectedEvidenceBundle
 from app.services.providers.search import search_web_public
 from app.services.providers.manager import provider_manager
-from app.services.agents.a4_business import run_a4_business_investigator
 
 MAX_RE_RESEARCH_ROUNDS = 2
 
@@ -60,6 +61,8 @@ def evaluate_research_quality_gate(
     re_research_round: int,
     remaining_seconds: float,
     has_provider_quota: bool = True,
+    search_configured: bool = True,
+    tried_queries: set[str] | None = None,
 ) -> QualityGateResult:
     """
     Evaluate 6 quality criteria before A5/A6 and finalization:
@@ -69,6 +72,9 @@ def evaluate_research_quality_gate(
     4. Evidence authority & freshness
     5. Unresolved material contradictions
     6. Remaining research time & provider quota
+
+    A further round is allowed only when it could change the result: a failed source to retry or a
+    search not yet tried. Completed searches that found nothing are not repeated.
     """
     reasons: list[str] = []
     missing_categories: list[str] = []
@@ -83,7 +89,9 @@ def evaluate_research_quality_gate(
     # 2. Required research categories
     if not website_report.reachable:
         missing_categories.append("website")
-        if website_report.http_status not in (401, 403, 429) and website_report.access_status not in ("BLOCKED", "RESTRICTED"):
+        if website_report.http_status not in (401, 403, 429) and website_report.access_status not in ("BLOCKED", "RESTRICTED") and (
+            search_configured or website_report.supplied_url or website_report.discovered_url
+        ):
             stages_to_retry.append("a1_website")
     if legal_report.coverage_status == "COVERED" and legal_report.lookup_outcome == "REGISTRY_UNAVAILABLE":
         missing_categories.append("legal")
@@ -91,7 +99,8 @@ def evaluate_research_quality_gate(
             stages_to_retry.append("a2_legal")
     if not reputation_report.search_available or (not reputation_report.profiles and not reputation_report.mentions):
         missing_categories.append("reputation")
-        stages_to_retry.append("a3_reputation")
+        if search_configured and not reputation_report.search_available:
+            stages_to_retry.append("a3_reputation")
     if business_report.industry == "Unknown" and not business_report.services_and_products:
         missing_categories.append("business")
         stages_to_retry.append("a4_business")
@@ -102,6 +111,8 @@ def evaluate_research_quality_gate(
             if c.claim_type in ("legal_registration", "business_activity") and c.verification_status == "UNVERIFIED":
                 missing_critical_claims.append(c.claim_type)
         for task in claim_summary.follow_up_tasks:
+            if not search_configured or task.suggested_query in (tried_queries or set()):
+                continue
             if task.suggested_query and task.suggested_query not in queries:
                 queries.append(task.suggested_query)
 
@@ -132,7 +143,8 @@ def evaluate_research_quality_gate(
         and re_research_round < MAX_RE_RESEARCH_ROUNDS
         and remaining_seconds > 5.0
         and has_provider_quota
-        and bool(stages_to_retry or queries)
+        # A4 reruns whenever its inputs change, so on its own it is not a reason for another round.
+        and bool(set(stages_to_retry) - {"a4_business"} or queries)
     )
 
     requirements = {
@@ -172,19 +184,25 @@ def run_targeted_re_research(
     re_research_round: int,
     remaining_seconds: float = 30,
     pages: list | None = None,
+    budget: SharedResearchBudget | None = None,
+    entity_resolution: EntityResolutionResult | None = None,
+    evidence_since: datetime | None = None,
 ) -> dict[str, Any]:
     """
     Execute bounded targeted re-research for only the failed/missing stages,
     reusing existing valid evidence and reformulating unsuccessful queries.
+
+    `re_research_updated` lists the inputs that improved; downstream stages rerun only for those.
     """
     settings = get_settings()
     if re_research_round >= MAX_RE_RESEARCH_ROUNDS or remaining_seconds <= 0:
-        return {"re_research_round": re_research_round, "targeted_queries_tried": []}
+        return {"re_research_round": re_research_round, "targeted_queries_tried": [], "re_research_updated": []}
     deadline = time.monotonic() + remaining_seconds
     updates: dict[str, Any] = {
         "re_research_round": re_research_round + 1,
         "targeted_queries_tried": [],
     }
+    improved: list[str] = []
     max_pages = min(4, settings.max_pages_per_job)
 
     # Retry A1 only if website was unreachable and we have a candidate URL or search fallback
@@ -197,11 +215,14 @@ def run_targeted_re_research(
             country=country,
             supplied_website=supplied_website or website_report.discovered_url,
             max_pages=max_pages,
+            entity_resolution=entity_resolution,
         )
         updates["website_report"] = w_rep.model_dump()
         if pages:
             updates["pages"] = pages
         website_report = w_rep
+        if w_rep.reachable:
+            improved.append("website")
 
     # Retry A2 only if registry was unavailable
     if time.monotonic() < deadline and "a2_legal" in quality_gate.stages_to_retry:
@@ -214,6 +235,8 @@ def run_targeted_re_research(
             website_report=website_report,
         )
         updates["legal_report"] = l_rep.model_dump()
+        if l_rep.lookup_outcome != "REGISTRY_UNAVAILABLE":
+            improved.append("legal")
 
     # Retry A3 / alternative search queries
     if time.monotonic() < deadline and "a3_reputation" in quality_gate.stages_to_retry and any(provider_manager.is_provider_configured(p) for p in ("tavily", "duckduckgo")):
@@ -224,17 +247,14 @@ def run_targeted_re_research(
             company_name=company_name,
             country=country,
             website_report=website_report,
+            budget=budget,
+            evidence_since=evidence_since,
         )
         updates["reputation_report"] = r_rep.model_dump()
+        if r_rep.profiles or r_rep.mentions:
+            improved.append("reputation")
         if hits:
             updates["reputation_hits"] = hits
-
-    if time.monotonic() < deadline and "a4_business" in quality_gate.stages_to_retry:
-        report, _, _, _ = run_a4_business_investigator(db, company_id=company_id, job_id=job_id,
-            company_name=company_name, country=country, stated_industry=None, website_report=website_report,
-            pages=updates.get("pages", pages or []), curated_sources=[],
-            valid_evidence_ids=set(website_report.evidence_ids), legal_report=legal_report, reputation_report=reputation_report)
-        updates["business_report"] = report.model_dump()
 
     # Reformulated follow-up queries (skipping already-tried queries)
     new_queries: list[str] = []
@@ -242,6 +262,8 @@ def run_targeted_re_research(
         if time.monotonic() >= deadline:
             break
         if q in tried_queries or q in new_queries:
+            continue
+        if budget is not None and not budget.acquire_search(q, agent="RE_RESEARCH", followup=True):
             continue
         new_queries.append(q)
         try:
@@ -260,9 +282,12 @@ def run_targeted_re_research(
                     verification_status="PARTIALLY_VERIFIED",
                     confidence=0.6,
                 )
+                if "evidence" not in improved:
+                    improved.append("evidence")
         except Exception:
             continue
 
     updates["targeted_queries_tried"] = new_queries
+    updates["re_research_updated"] = improved
     db.commit()
     return updates

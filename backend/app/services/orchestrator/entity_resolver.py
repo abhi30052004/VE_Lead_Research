@@ -504,8 +504,9 @@ def resolve_company_entity(
     if allow_external_discovery and not norm_site_url and not knowledge:
         c_hint = "" if (country or "").strip().upper() in ("WORLDWIDE", "GLOBAL", "UNKNOWN", "") else f" {country.strip()}"
         try:
-            hits = search_web_public(db, f'"{company_name}"{c_hint} official website', job_id=job_id, max_results=4)
-            for idx, hit in enumerate(hits):
+            hits = search_web_public(db, f'"{company_name}"{c_hint} official website', job_id=job_id, max_results=5)
+            # Same size as A1's discovery search so A1 reuses the cached answer instead of paying again.
+            for idx, hit in enumerate(hits[:4]):
                 if not _is_official_search_host(hit.url):
                     continue
                 hpsl = normalize_domain_psl(hit.url)

@@ -113,7 +113,7 @@ def create_research_plan(
             )
             return
         budget.record_query(clean_q)
-        budget.spend("search", 1)
+        budget.allocate_search(agent)
         query_templates.append(clean_q)
         tasks.append(
             ResearchTask(
