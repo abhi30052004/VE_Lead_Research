@@ -1,12 +1,12 @@
 # Test results
 
-Date: 2026-12-15, after batch 13. Run locally on Windows.
+Date: 2026-12-15, after batch 15. Run locally on Windows.
 
 ## Offline and mocked
 
 | Suite | Passed | Failed | Skipped |
 |---|---|---|---|
-| Backend (`pytest`) | 474 | 0 | 27 |
+| Backend (`pytest`) | 483 | 0 | 28 |
 | Frontend unit (`vitest`) | 19 | 0 | 0 |
 | TypeScript (`tsc -b`) | Pass | | |
 | Browser (`playwright`, desktop and mobile) | 18 | 0 | 0 |
@@ -14,7 +14,7 @@ Date: 2026-12-15, after batch 13. Run locally on Windows.
 | 11-company-type benchmark | No regression | | |
 
 - **Mobile menu test:** it failed twice in early batch 10 runs, then passed 110 of 110 repeats. The same repeats without the new page preloading also passed, so the cause was not found.
-- **27 skipped:** database tests that need `TEST_DATABASE_URL`. They drop and recreate every table, so they need a separate Neon branch.
+- **28 skipped:** database tests that need `TEST_DATABASE_URL`. They drop and recreate every table, so they need a separate Neon branch.
 
 ## Live
 

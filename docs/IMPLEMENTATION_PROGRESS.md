@@ -254,7 +254,7 @@ Results: backend 397 passed, 27 skipped; frontend unit 16 passed; Playwright 16 
 - A new lead, retry or manual start now answers `QUEUED` instead of `DISPATCHED`. The status changes a moment later.
 - A token's "last used" time can be up to 5 minutes old. Revoked, expired and deactivated access still ends at once.
 - A connection dropped within 30 seconds of its last use can fail one request. Pages retry by themselves; a failed submit can be sent again without creating a duplicate.
-- CSV import still makes about 7 trips per row, so roughly 2 seconds per row.
+- CSV import still makes about 7 trips per row, so roughly 2 seconds per row. Fixed in batch 15.
 - Moving the database closer to the users is the largest gain left. It needs the owner's decision.
 
 ## Batch 11: source totals, in-report references and no homepage evidence
@@ -328,6 +328,25 @@ Live, without the database: 8 of 9 real sites gave a usable result in about 2 to
 - Past services are not listed. Matching service words was tried, and both of its live results were wrong.
 - The report never says a company was renamed, because the domain may have had another owner.
 
+## Batch 15: fast CSV import
+
+Tests are in `backend/tests/test_improve_batch15.py`.
+
+| ID | Requirement | Status | Files | Defect found | Correction |
+|---|---|---|---|---|---|
+| PERF-6 | Fast CSV import | VERIFIED_COMPLETE (offline) | `intake.py`, `leads.py` | About 7 database trips per row | Up to 200 rows are saved together in about 12 trips, with the same matching rules as a single lead |
+| IMP-1 | One bad row must not spoil the import | VERIFIED_COMPLETE (offline) | `leads.py` | A row the database refused made every later row fail and lost the whole import | Only that row is reported; the others are saved |
+| IMP-2 | Readable row errors | VERIFIED_COMPLETE | `leads.py` | Raw validation or database text was shown | A short reason per row |
+
+Results: backend 483 passed, 28 skipped; frontend unit 19 passed. The browser tests were not run again because the frontend did not change.
+
+Trips were counted on SQLite. The new lock statement was run once on the real PostgreSQL in a read-only transaction: 200 locks in one trip, 0.25 seconds. The full import has not been run on PostgreSQL; the new test for it needs `TEST_DATABASE_URL`.
+
+### Behaviour changes to know about
+
+- A file may have at most 2,000 rows and 5 MB. Above that nothing is imported and the message says why. There was no limit before.
+- Each group of 200 rows is saved on its own. If the connection drops halfway, the earlier groups stay saved. Uploading the same file again creates no duplicates.
+
 ## Next batches
 
 | ID | Requirement | Status | Notes |
@@ -339,6 +358,6 @@ Live, without the database: 8 of 9 real sites gave a usable result in about 2 to
 
 ## Blockers
 
-1. `TEST_DATABASE_URL` is not set, so 27 database tests are skipped and the batch 2 lock changes are untested on PostgreSQL. Needs a separate Neon branch.
+1. `TEST_DATABASE_URL` is not set, so 28 database tests are skipped and the batch 2 lock changes are untested on PostgreSQL. Needs a separate Neon branch.
 2. Groq is off until the free allowance is confirmed (`GROQ_FREE_ALLOWANCE_CONFIRMED`).
 3. With Tavily and DuckDuckGo both off there is no general web search. Tavily needs confirmation that pay-as-you-go is disabled.

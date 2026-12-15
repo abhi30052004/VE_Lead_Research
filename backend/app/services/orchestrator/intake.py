@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -10,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
 from app.db.models import AuditLog, Company, Lead, OutboxEvent, ResearchJob
+from app.schemas.leads import LeadCreate
 from app.services.pipeline.normalization import extract_domain, normalize_company_name, normalize_website_url
 
 logger = get_logger(__name__)
@@ -121,8 +124,25 @@ def intake_lead(
         if industry and not company.industry:
             company.industry = industry.strip()
 
-    # 3. Create Lead
+    # 3. Lead, job and outbox event
+    outcome, audit = _new_intake(
+        company, company_name=company_name, norm_url=norm_url, business_email=business_email, country=country, industry=industry,
+        notes=notes, source=source, idem_key=idem_key, depth=depth, created_by_user_id=created_by_user_id, request_id=request_id,
+    )
+    for saved_together in ([outcome.lead], [outcome.job], [outcome.outbox_event, audit]):
+        db.add_all(saved_together)
+        db.flush()
+    return outcome
+
+
+def _new_intake(
+    company: Company, *, company_name: str, norm_url: str | None, business_email: str | None, country: str, industry: str | None,
+    notes: str | None, source: str, idem_key: str, depth: str, created_by_user_id: uuid.UUID | None, request_id: str,
+) -> tuple[IntakeOutcome, AuditLog]:
+    """Build the records of one new lead without touching the database. `company` must already have an id."""
+    now_iso = datetime.now(timezone.utc).isoformat()
     lead = Lead(
+        id=uuid.uuid4(),
         company_id=company.id,
         source=source,
         company_name=company_name.strip(),
@@ -135,13 +155,8 @@ def intake_lead(
         idempotency_key=idem_key,
         created_by_user_id=created_by_user_id,
     )
-    db.add(lead)
-    db.flush()
-
-    # 4. Create idempotent ResearchJob + Transactional OutboxEvent
-    now_iso = datetime.now(timezone.utc).isoformat()
-    job_idem = f"job:{idem_key}"
     job = ResearchJob(
+        id=uuid.uuid4(),
         company_id=company.id,
         lead_id=lead.id,
         status="QUEUED",
@@ -150,33 +165,97 @@ def intake_lead(
         current_stage="QUEUED",
         execution_id=uuid.uuid4().hex,
         request_id=request_id,
-        idempotency_key=job_idem,
+        idempotency_key=f"job:{idem_key}",
         partial_results={"_lifecycle": {"received_at": now_iso, "queued_at": now_iso}},
     )
-    db.add(job)
-    db.flush()
-
     outbox = OutboxEvent(
         job_id=job.id,
         event_type="RESEARCH_JOB_CREATED",
         payload={"job_id": str(job.id), "company_id": str(company.id), "execution_id": job.execution_id},
         delivery_status="PENDING",
     )
-    db.add(outbox)
-    db.add(
-        AuditLog(
-            user_id=created_by_user_id,
-            actor=str(created_by_user_id or source),
-            action="LEAD_INTAKE",
-            target_type="lead",
-            target_id=str(lead.id),
-            detail={"company_id": str(company.id), "job_id": str(job.id), "source": source},
-            request_id=request_id,
-        )
+    audit = AuditLog(
+        user_id=created_by_user_id,
+        actor=str(created_by_user_id or source),
+        action="LEAD_INTAKE",
+        target_type="lead",
+        target_id=str(lead.id),
+        detail={"company_id": str(company.id), "job_id": str(job.id), "source": source},
+        request_id=request_id,
     )
-    db.flush()
+    return IntakeOutcome(company=company, lead=lead, job=job, outbox_event=outbox, deduplicated=False), audit
 
-    return IntakeOutcome(company=company, lead=lead, job=job, outbox_event=outbox, deduplicated=False)
+
+def intake_leads(
+    db: Session, rows: Sequence[LeadCreate], *, source: str, created_by_user_id: uuid.UUID | None = None, request_id: str = "-",
+) -> list[IntakeOutcome]:
+    """
+    `intake_lead` for many rows, with the same matching rules but a fixed number of database trips.
+
+    The caller commits. One refused row fails the whole call, so the caller decides how to split it.
+    """
+    keys = [compute_lead_idempotency_key(company_name=r.company_name, business_email=r.business_email, website=r.website,
+                                         country=r.country, explicit_key=r.idempotency_key) for r in rows]
+    names = [(normalize_company_name(r.company_name), r.country.strip().upper()) for r in rows]
+    if db.get_bind().dialect.name == "postgresql":
+        # Leads before companies, as intake_lead does, and each set in one fixed order, so two imports cannot block each other.
+        for wanted in ({f"ve-lead:{key}" for key in keys}, {f"ve-company:{name}:{country}" for name, country in names}):
+            db.execute(
+                text("SELECT pg_advisory_xact_lock(k) FROM (SELECT DISTINCT hashtext(x) AS k FROM unnest(CAST(:wanted AS text[])) AS x ORDER BY k) AS ordered"),
+                {"wanted": sorted(wanted)},
+            )
+
+    known: dict[str, IntakeOutcome] = {}
+    for lead, job, company in db.execute(
+        select(Lead, ResearchJob, Company)
+        .join(ResearchJob, ResearchJob.lead_id == Lead.id)
+        .join(Company, Company.id == Lead.company_id)
+        .where(Lead.idempotency_key.in_(set(keys)))
+        .order_by(ResearchJob.created_at.desc())
+    ):
+        known.setdefault(lead.idempotency_key, IntakeOutcome(company=company, lead=lead, job=job, outbox_event=None, deduplicated=True))
+    companies: dict[tuple[str, str], list[Company]] = defaultdict(list)
+    for company in db.scalars(
+        select(Company).where(Company.normalized_name.in_({name for name, _ in names})).order_by(Company.created_at)
+    ):
+        companies[company.normalized_name, company.country].append(company)
+
+    outcomes: list[IntakeOutcome] = []
+    new_companies: list[Company] = []
+    new: list[tuple[IntakeOutcome, AuditLog]] = []
+    for row, key, name in zip(rows, keys, names):
+        if key in known:
+            outcomes.append(known[key])
+            continue
+        norm_url = normalize_website_url(row.website)
+        domain = extract_domain(norm_url)
+        same_name = companies[name]
+        company = next((c for c in same_name if domain and c.domain == domain), same_name[0] if same_name else None)
+        if company is None:
+            company = Company(id=uuid.uuid4(), name=row.company_name.strip(), normalized_name=name[0], domain=domain, country=name[1],
+                              industry=row.industry.strip() if row.industry else None)
+            same_name.append(company)
+            new_companies.append(company)
+        else:
+            if domain and not company.domain:
+                company.domain = domain
+            if row.industry and not company.industry:
+                company.industry = row.industry.strip()
+        outcome, audit = _new_intake(
+            company, company_name=row.company_name, norm_url=norm_url, business_email=row.business_email, country=name[1],
+            industry=row.industry, notes=row.notes, source=source, idem_key=key, depth=row.depth,
+            created_by_user_id=created_by_user_id, request_id=request_id,
+        )
+        new.append((outcome, audit))
+        outcomes.append(outcome)
+        known[key] = IntakeOutcome(outcome.company, outcome.lead, outcome.job, None, True)  # the same row again in this file
+
+    for saved_together in (
+        new_companies, [o.lead for o, _ in new], [o.job for o, _ in new], [record for o, audit in new for record in (o.outbox_event, audit)],
+    ):
+        db.add_all(saved_together)
+        db.flush()
+    return outcomes
 
 
 def create_manual_research_job(

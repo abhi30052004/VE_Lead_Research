@@ -5,7 +5,9 @@ import io
 import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, UploadFile, status
+from pydantic import ValidationError
 from sqlalchemy import delete, func, or_, select
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.v1.deps import enforce_rate_limit, get_request_id, require_role
@@ -14,10 +16,14 @@ from app.db.models import AuditLog, Company, Lead, ResearchJob, TriageDecision, 
 from app.db.session import get_db
 from app.schemas.common import ok_response
 from app.schemas.leads import CsvImportErrorItem, CsvImportResult, LeadCreate, LeadResponse, LeadUpdate
-from app.services.orchestrator.intake import intake_lead
+from app.services.orchestrator.intake import intake_lead, intake_leads
 from app.services.orchestrator.outbox import dispatch_after_response
 
 router = APIRouter(prefix="/leads", tags=["leads"])
+
+_IMPORT_CHUNK = 200  # rows saved together
+_IMPORT_MAX_ROWS = 2000  # each new row starts a research job
+_IMPORT_MAX_BYTES = 5_000_000
 
 
 def _leads_with_research():
@@ -220,6 +226,26 @@ def delete_lead(
     )
 
 
+def _save_import_rows(
+    db: Session, rows: list[tuple[int, LeadCreate]], errors: list[CsvImportErrorItem], *, user_id: uuid.UUID, request_id: str,
+) -> list[tuple[uuid.UUID, uuid.UUID, bool]]:
+    """(lead id, job id, already known) per saved row. Rows are saved and committed together. If the database refuses them, halve the list until only the bad rows are left out."""
+    try:
+        outcomes = intake_leads(db, [row for _, row in rows], source="csv", created_by_user_id=user_id, request_id=request_id)
+        db.commit()
+        return [(outcome.lead.id, outcome.job.id, outcome.deduplicated) for outcome in outcomes]
+    except (DataError, IntegrityError):
+        db.rollback()
+    if len(rows) == 1:
+        errors.append(CsvImportErrorItem(row=rows[0][0], error="The database could not save this row. Check for very long values or unusual characters."))
+        return []
+    middle = len(rows) // 2
+    return [
+        saved for part in (rows[:middle], rows[middle:])
+        for saved in _save_import_rows(db, part, errors, user_id=user_id, request_id=request_id)
+    ]
+
+
 @router.post("/import", status_code=status.HTTP_202_ACCEPTED)
 def import_leads_csv(
     request: Request,
@@ -230,7 +256,9 @@ def import_leads_csv(
     db: Session = Depends(get_db),
 ):
     req_id = get_request_id(request)
-    raw_bytes = file.file.read()
+    raw_bytes = file.file.read(_IMPORT_MAX_BYTES + 1)
+    if len(raw_bytes) > _IMPORT_MAX_BYTES:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="The CSV file is larger than 5 MB. Split it into smaller files.")
     try:
         text = raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -240,18 +268,19 @@ def import_leads_csv(
     if not reader.fieldnames:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="CSV file is empty or missing headers")
 
-    created_count = 0
-    deduplicated_count = 0
     errors: list[CsvImportErrorItem] = []
-    lead_ids: list[uuid.UUID] = []
-    job_ids: list[uuid.UUID] = []
+    valid: list[tuple[int, LeadCreate]] = []
     total_rows = 0
-
     for idx, row in enumerate(reader, start=2):
         total_rows += 1
+        if total_rows > _IMPORT_MAX_ROWS:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"The CSV file has more than {_IMPORT_MAX_ROWS} rows. Split it into smaller files. Nothing was imported.",
+            )
         norm_row = {str(k).strip().lower(): (v.strip() if isinstance(v, str) else "") for k, v in row.items() if k}
         try:
-            payload = LeadCreate(
+            valid.append((idx, LeadCreate(
                 company_name=norm_row.get("company_name") or norm_row.get("company") or "",
                 website=norm_row.get("website") or None,
                 business_email=norm_row.get("business_email") or norm_row.get("email") or norm_row.get("contact_email") or None,
@@ -259,29 +288,20 @@ def import_leads_csv(
                 industry=norm_row.get("industry") or None,
                 notes=norm_row.get("notes") or None,
                 source="csv",
-            )
-            outcome = intake_lead(
-                db,
-                company_name=payload.company_name,
-                website=payload.website,
-                business_email=payload.business_email,
-                country=payload.country,
-                industry=payload.industry,
-                notes=payload.notes,
-                source="csv",
-                created_by_user_id=user.id,
-                request_id=req_id,
-            )
-            lead_ids.append(outcome.lead.id)
-            job_ids.append(outcome.job.id)
-            if outcome.deduplicated:
-                deduplicated_count += 1
-            else:
-                created_count += 1
-        except Exception as exc:
-            errors.append(CsvImportErrorItem(row=idx, error=str(exc)))
+            )))
+        except ValidationError as exc:
+            reasons = (f"{'.'.join(map(str, e['loc']))}: {e['msg'].removeprefix('Value error, ')}" for e in exc.errors())
+            errors.append(CsvImportErrorItem(row=idx, error="; ".join(reasons)))
 
-    db.commit()
+    user_id = user.id
+    saved: list[tuple[uuid.UUID, uuid.UUID, bool]] = []
+    for start in range(0, len(valid), _IMPORT_CHUNK):
+        saved += _save_import_rows(db, valid[start:start + _IMPORT_CHUNK], errors, user_id=user_id, request_id=req_id)
+    errors.sort(key=lambda item: item.row)
+    lead_ids = [lead_id for lead_id, _, _ in saved]
+    job_ids = [job_id for _, job_id, _ in saved]
+    deduplicated_count = sum(known for _, _, known in saved)
+    created_count = len(saved) - deduplicated_count
     dispatch_after_response(background, db)
 
     res = CsvImportResult(
