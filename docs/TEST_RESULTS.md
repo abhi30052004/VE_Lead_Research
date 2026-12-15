@@ -1,12 +1,12 @@
 # Test results
 
-Date: 2026-12-15, after batch 10. Run locally on Windows.
+Date: 2026-12-15, after batch 11. Run locally on Windows.
 
 ## Offline and mocked
 
 | Suite | Passed | Failed | Skipped |
 |---|---|---|---|
-| Backend (`pytest`) | 397 | 0 | 27 |
+| Backend (`pytest`) | 413 | 0 | 27 |
 | Frontend unit (`vitest`) | 19 | 0 | 0 |
 | TypeScript (`tsc -b`) | Pass | | |
 | Browser (`playwright`, desktop and mobile) | 16 | 2 | 0 |

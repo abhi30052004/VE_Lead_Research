@@ -132,7 +132,7 @@ Decision pending.
 
 ## Research Sources & Evidence
 
-Sources attempted: 9 · Successful: 5 · Partial: 0 · Restricted: 2 · Failed: 1 · Nothing found: 1 · Verified evidence sources: 3
+Sources attempted: 7 · Successful: 5 · Partial: 0 · Restricted: 0 · Failed: 1 · Nothing found: 1 · Verified evidence sources: 3
 
 | Source | Category | Status | Calls | Note |
 |---|---|---|---:|---|
@@ -143,15 +143,15 @@ Sources attempted: 9 · Successful: 5 · Partial: 0 · Restricted: 2 · Failed: 
 | GDELT news index | News | Failed | 1 | The source did not respond in time. |
 | Tavily search | Web search | Success | 1 | — |
 | Wayback Machine | Website history | Success | 1 | — |
-| Glassdoor | Reputation | Restricted | 0 | A page was found, but review sites are not read automatically. Only the search excerpt is used. |
-| Trustpilot | Reputation | Restricted | 0 | A page was found, but review sites are not read automatically. Only the search excerpt is used. |
+| Glassdoor | Reputation | Link only | 0 | A page was found, but review sites are not read automatically. Only the search excerpt is used. |
+| Trustpilot | Reputation | Link only | 0 | A page was found, but review sites are not read automatically. Only the search excerpt is used. |
 | DuckDuckGo search | Web search | Disabled | 0 | Switched off in this system's settings. |
 
-- [S1](<https://example.gov/acme>) — Acme Ltd (Company registry · Public registry API · via companies\_house · 2026-12-01 · Verified · 80% confidence)
-- [S2](<https://www.glassdoor.com/acme>) — Acme Ltd employee reviews (Reputation · Search result excerpt · via tavily · 2026-12-01 · Partially verified · 80% confidence)
-- [S3](<https://acme.com/contact>) — Contact Acme (Website · Page fetched directly · via public\_http · 2026-12-01 · Verified · 80% confidence)
-- [S4](<https://web.archive.org/web/2001/http://acme.com/>) — Historical archive check for acme.com (Website history · Public web archive lookup · via public\_http · 2026-12-01 · Partially verified · 80% confidence)
-- [S5](<https://www.trustpilot.com/review/acme.com>) — Acme Ltd reviews (Reputation · Search result excerpt · via tavily · 2026-12-01 · Partially verified · 80% confidence)
-- [S6](<https://acme.com/>) — Acme Ltd (Website · Page fetched directly · via public\_http · 2026-12-01 · Verified · 80% confidence)
+- [S1](<https://example.gov/acme>) — Acme Ltd (Company registry · Public registry API · via companies\_house · 2026-12-01 00:00 UTC · Verified · 80% confidence)
+- [S2](<https://www.glassdoor.com/acme>) — Acme Ltd employee reviews (Reputation · Search result excerpt · via tavily · 2026-12-01 00:00 UTC · Partially verified · 80% confidence)
+- [S3](<https://acme.com/contact>) — Contact Acme (Website · Page fetched directly · via public\_http · 2026-12-01 00:00 UTC · Verified · 80% confidence)
+- [S4](<https://web.archive.org/web/2001/http://acme.com/>) — Historical archive check for acme.com (Website history · Public web archive lookup · via public\_http · 2026-12-01 00:00 UTC · Partially verified · 80% confidence)
+- [S5](<https://www.trustpilot.com/review/acme.com>) — Acme Ltd reviews (Reputation · Search result excerpt · via tavily · 2026-12-01 00:00 UTC · Partially verified · 80% confidence)
+- [S6](<https://acme.com/>) — Acme Ltd (Website · Page fetched directly · via public\_http · 2026-12-01 00:00 UTC · Verified · 80% confidence)
 
 > Public-source research for sales decisions. Confirm material gaps and conflicts before acting.

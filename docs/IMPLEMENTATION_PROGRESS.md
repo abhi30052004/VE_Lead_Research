@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-15. Branch: `improve/batch-1`. Checkpoint commit: `ab8bacf` (docs only); last code before this work: `d15b5db`.
 
-**To resume:** read this file, then start at "Next batches". Batch 1 is commit `ad6982e`. Batch 2 is commit `d104e4f`. Batch 3 is commit `6ac05ab`. Batch 4 is commit `b75f722`. Batch 5 is commit `66adf39`. Batch 6 is commit `c5a08c6`. Batch 7 is commit `ecf3d00`. Batches 8, 9 and 10 are in the commit after it, or uncommitted if there is none. The edits to `frontend/src/components/Layout.tsx` and `frontend/src/index.css` belong to the user and are not part of this work.
+**To resume:** read this file, then start at "Next batches". Batch 1 is commit `ad6982e`. Batch 2 is commit `d104e4f`. Batch 3 is commit `6ac05ab`. Batch 4 is commit `b75f722`. Batch 5 is commit `66adf39`. Batch 6 is commit `c5a08c6`. Batch 7 is commit `ecf3d00`. Batches 8 to 11 are commit `8778699`. The edits to `frontend/src/components/Layout.tsx` and `frontend/src/index.css` belong to the user and are not part of this work.
 
 Status values: VERIFIED_COMPLETE, PARTIALLY_IMPLEMENTED, PENDING, FAILED, BLOCKED, NOT_APPLICABLE. "Verified" below means covered by offline regression tests. No live research job has been run.
 
@@ -256,6 +256,22 @@ Results: backend 397 passed, 27 skipped; frontend unit 16 passed; Playwright 16 
 - A connection dropped within 30 seconds of its last use can fail one request. Pages retry by themselves; a failed submit can be sent again without creating a duplicate.
 - CSV import still makes about 7 trips per row, so roughly 2 seconds per row.
 - Moving the database closer to the users is the largest gain left. It needs the owner's decision.
+
+## Batch 11: source totals, in-report references and no homepage evidence
+
+Tests are in `backend/tests/test_improve_batch11.py`, `frontend/src/__tests__/sources-evidence.test.tsx` and `frontend/e2e/ui.spec.ts`.
+
+| ID | Requirement | Status | Files | Defect found | Correction |
+|---|---|---|---|---|---|
+| SRC-4 | Separate totals and status filters | VERIFIED_COMPLETE | `SourcesEvidence.tsx`, `source_activity.py`, `report_content.py` | Restricted, failed and nothing found were one number; pages never opened counted as attempted | Six totals and matching filters. Linked pages are "Link found, not opened" and are not counted |
+| SRC-5 | Clicking a reference shows its evidence | VERIFIED_COMPLETE | `CompanyReport.tsx`, `SourcesEvidence.tsx` | A reference opened the external site | It opens, scrolls to and highlights the source card. The card keeps the external link |
+| SRC-6 | References on the financial and news panels | VERIFIED_COMPLETE | `CompanyReport.tsx` | The panels cited nothing | Stored evidence is cited. Otherwise "No source recorded" is shown |
+| SRC-7 | No generic homepages as evidence | VERIFIED_COMPLETE | `curator.py`, `report_content.py`, `reports.py` | A homepage passed if its excerpt named the company | Third-party homepages are left out. A registry match without its own page shows "No direct record link" |
+| SRC-8 | Full collection time | VERIFIED_COMPLETE | `SourcesEvidence.tsx`, `reports.py` | Only the date was shown | Date and time in UTC |
+
+Results: backend 413 passed, 27 skipped; frontend unit 19 passed; Playwright 16 of 18 (same label failures).
+
+The homepage rule works when the report is built. Scores are calculated earlier and can still count a homepage. Reports saved before this batch keep their findings; only their links and totals are updated.
 
 ## Next batches
 

@@ -1,6 +1,6 @@
 # Before and after comparison
 
-Date: 2026-12-15. Before is commit `d15b5db`. After is batch 10. **Every figure is mocked or offline, except page speed.** One live lead was run but not checked for accuracy, so live accuracy, real speed and provider success rates are unknown.
+Date: 2026-12-15. Before is commit `d15b5db`. After is batch 11. **Every figure is mocked or offline, except page speed.** One live lead was run but not checked for accuracy, so live accuracy, real speed and provider success rates are unknown.
 
 | Measure | Before | After | Test |
 |---|---|---|---|
@@ -13,7 +13,7 @@ Date: 2026-12-15. Before is commit `d15b5db`. After is batch 10. **Every figure 
 | A4, A7 and A8 runs each when a registry stays down | 3 | 1 | Workflow test |
 | A4, A7 and A8 runs each when a registry recovers | 3 | 2 | Workflow test |
 | Report sections with findings or a stated reason | 6 | 17 | Report tests |
-| Backend tests passing | 178 | 397 | Full suite |
+| Backend tests passing | 178 | 413 | Full suite |
 | Frontend unit tests passing | 12 | 19 | Full suite |
 | Browser tests passing | 5 of 12 | 16 of 18 | Mocked API, with the owner's uncommitted sidebar edit |
 
