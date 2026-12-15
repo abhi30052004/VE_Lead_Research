@@ -63,6 +63,7 @@ os.environ["LLM_PROVIDER"] = "disabled"
 os.environ["GROQ_FREE_ALLOWANCE_CONFIRMED"] = "true"  # Offline provider tests explicitly mock network calls.
 os.environ["TAVILY_MONTHLY_LIMIT"] = "0"
 os.environ["FIRECRAWL_MONTHLY_LIMIT"] = "0"
+os.environ["ENABLE_HISTORICAL_CHECKS"] = "false"  # .env may turn it on; tests that need it say so
 os.environ["WEBHOOK_HMAC_SECRET"] = "test-hmac-secret-123456"
 
 if _TEST_DB_URL:
