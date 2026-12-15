@@ -2,17 +2,11 @@ import React, { Suspense, useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate, useLocation } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Activity,
-  Briefcase,
-  ClipboardCheck,
   FileText,
-  GitCompare,
   KeyRound,
   LayoutDashboard,
   LogOut,
   Search,
-  Server,
-  Settings,
   ShieldCheck,
   Users,
 } from "lucide-react";
@@ -24,15 +18,9 @@ import { PageLoader } from "./PageLoader";
 
 const navItems = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/leads", label: "Leads Intake", icon: Users },
-  { to: "/progress", label: "Research Progress", icon: Activity },
+  { to: "/leads", label: "Leads & Research", icon: Users },
   { to: "/evidence", label: "Evidence Explorer", icon: Search },
-  { to: "/conflicts", label: "Conflicts", icon: GitCompare },
-  { to: "/opportunities", label: "VE Opportunities", icon: Briefcase },
-  { to: "/review-queue", label: "Review Queue", icon: ClipboardCheck },
   { to: "/reports", label: "Reports", icon: FileText },
-  { to: "/providers", label: "Providers & LLM", icon: Server },
-  { to: "/settings", label: "Settings", icon: Settings },
 ];
 
 export const Layout: React.FC = () => {

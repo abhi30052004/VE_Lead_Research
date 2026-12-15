@@ -1,10 +1,10 @@
 import React from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Clock, RotateCcw, Square, XCircle } from "lucide-react";
 import { api, ResearchJobDetail, TERMINAL_JOB_STATUSES } from "../lib/api";
-import { PageLoader } from "../components/PageLoader";
-import { CompanyReport } from "../components/CompanyReport";
+import { PageLoader } from "./PageLoader";
+import { CompanyReport } from "./CompanyReport";
 
 const PIPELINE_STAGES = [
   { key: "QUEUED", label: "Job Queued" },
@@ -40,7 +40,11 @@ function getStageState(
   if (run) {
     if (run.status === "COMPLETED") return "completed";
     if (run.status === "FAILED") return "failed";
-    return TERMINAL_JOB_STATUSES.has(job.status) ? (job.status === "FAILED" ? "failed" : "pending") : "running";
+    return TERMINAL_JOB_STATUSES.has(job.status)
+      ? job.status === "FAILED"
+        ? "failed"
+        : "pending"
+      : "running";
   }
   if (stageKey === "QUEUED") return "completed";
   if (stageKey === "DISPATCHED") {
@@ -52,23 +56,17 @@ function getStageState(
   return "pending";
 }
 
-export const ResearchProgressPage: React.FC = () => {
-  const { jobId: routeJobId } = useParams();
-  const navigate = useNavigate();
-  const qc = useQueryClient();
-  const { data: stats, isLoading: isLoadingStats, error: statsError } = useQuery({
-    queryKey: ["dashboard-stats"],
-    queryFn: api.getDashboardStats,
-    retry: false,
-  });
+interface ResearchProgressPanelProps {
+  jobId: string;
+}
 
-  const activeJobId = routeJobId || stats?.recent_research?.[0]?.job_id || "";
+export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jobId }) => {
+  const qc = useQueryClient();
 
   const { data: job, isLoading, isError, error } = useQuery({
-    queryKey: ["research-job", activeJobId],
-    queryFn: () => api.getResearchJob(activeJobId),
-    enabled: Boolean(activeJobId),
-    // Stop polling automatically once a terminal state is reached
+    queryKey: ["research-job", jobId],
+    queryFn: () => api.getResearchJob(jobId),
+    enabled: Boolean(jobId),
     refetchInterval: (query) => {
       const st = query.state.data?.status;
       if (st && TERMINAL_JOB_STATUSES.has(st)) return false;
@@ -76,9 +74,10 @@ export const ResearchProgressPage: React.FC = () => {
     },
   });
 
-  const isWaitingInQueue = Boolean(job && (job.status === "QUEUED" || job.status === "DISPATCHED" || job.status === "RETRYING"));
-  // api.getResearchJob polls with the Authorization header. Native EventSource
-  // cannot attach our PAT header and produced 401s on the protected SSE route.
+  const isWaitingInQueue = Boolean(
+    job && (job.status === "QUEUED" || job.status === "DISPATCHED" || job.status === "RETRYING")
+  );
+
   const health = useQuery({
     queryKey: ["health-ready"],
     queryFn: api.getHealthReady,
@@ -88,72 +87,57 @@ export const ResearchProgressPage: React.FC = () => {
   });
 
   const retryMutation = useMutation({
-    mutationFn: () => api.retryResearchJob(activeJobId),
+    mutationFn: () => api.retryResearchJob(jobId),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["research-job", activeJobId] });
+      void qc.invalidateQueries({ queryKey: ["research-job", jobId] });
       void qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
       void qc.invalidateQueries({ queryKey: ["leads"] });
     },
   });
 
   const cancelMutation = useMutation({
-    mutationFn: () => api.cancelResearchJob(activeJobId),
+    mutationFn: () => api.cancelResearchJob(jobId),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["research-job", activeJobId] });
+      void qc.invalidateQueries({ queryKey: ["research-job", jobId] });
       void qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
       void qc.invalidateQueries({ queryKey: ["leads"] });
     },
   });
 
-  if (!activeJobId) {
-    if (isLoadingStats) return <PageLoader label="Loading research jobs..." />;
-    if (statsError) return <div role="alert" className="rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{statsError.message}</div>;
+  if (isLoading) return <PageLoader label="Loading research job progress..." />;
+  if (isError) {
     return (
-      <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-        No research jobs available yet. Create a lead to monitor live progress.
+      <div role="alert" className="rounded-xl bg-rose-50 p-4 text-sm text-rose-700">
+        {(error as Error).message}
       </div>
     );
   }
-
-  if (isLoading) return <PageLoader label="Loading research job progress..." />;
-  if (isError) return <div className="rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{(error as Error).message}</div>;
   if (!job) return null;
 
   const isTerminal = TERMINAL_JOB_STATUSES.has(job.status);
   const staleQueueFailure = job.status === "FAILED" && job.current_stage === "WAITING_FOR_WORKER";
   const displayStage = staleQueueFailure ? "FAILED" : job.current_stage;
   const displayError = staleQueueFailure
-    ? job.error_message?.replace(/^Queue dispatch delayed \(/, "Research execution failed (").replace(/ Retained safely for automatic retry\.$/, "")
+    ? job.error_message
+        ?.replace(/^Queue dispatch delayed \(/, "Research execution failed (")
+        .replace(/ Retained safely for automatic retry\.$/, "")
     : job.error_message;
   const actionError = retryMutation.error || cancelMutation.error;
-  const recentJobs = stats?.recent_research || [];
   const queueDegraded = Boolean(health.data && !health.data.research_ready);
 
   return (
-    <div className="min-w-0 space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="min-w-0 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="break-words text-2xl font-bold text-slate-900">Research Progress: {job.company_name}</h1>
+          <h3 className="break-words text-base font-bold text-slate-900">
+            Research Progress: {job.company_name}
+          </h3>
           <p className="text-xs text-slate-500">
             Depth: {job.depth} · Retries: {job.retry_count} · Elapsed: {formatDuration(job.elapsed_seconds)}
             {job.updated_at ? ` · Last update: ${new Date(job.updated_at).toLocaleString()}` : ""}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {recentJobs.length > 1 && (
-            <select
-              aria-label="Select research job"
-              value={activeJobId}
-              onChange={(e) => navigate(`/progress/${e.target.value}`)}
-              className="max-w-xs rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
-            >
-              {recentJobs.map((rj) => (
-                <option key={rj.job_id} value={rj.job_id}>
-                  {rj.company_name} ({rj.status} {rj.progress_pct}%)
-                </option>
-              ))}
-            </select>
-          )}
           {!isTerminal && (
             <button
               type="button"
@@ -187,58 +171,90 @@ export const ResearchProgressPage: React.FC = () => {
         </div>
       </div>
 
-      {actionError && <div role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{actionError.message}</div>}
+      {actionError && (
+        <div role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">
+          {actionError.message}
+        </div>
+      )}
 
       {isWaitingInQueue && (queueDegraded || job.queue_state === "WAITING_FOR_WORKER" || job.outbox?.last_error) && (
-        <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900"
+        >
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
           <div className="space-y-1">
             <div className="font-semibold">
               Research is queued safely. Background processing is temporarily unavailable. The system will retry automatically when the queue service recovers.
             </div>
             {job.outbox && (
-              <div>Outbox delivery status: <b>{job.outbox.delivery_status}</b> (attempts: {job.outbox.attempts}){job.outbox.last_error ? ` — ${job.outbox.last_error}` : ""}</div>
+              <div>
+                Outbox delivery status: <b>{job.outbox.delivery_status}</b> (attempts: {job.outbox.attempts})
+                {job.outbox.last_error ? ` — ${job.outbox.last_error}` : ""}
+              </div>
             )}
             {health.data && (
-              <div>Broker: <b>{health.data.broker.detail}</b> · Worker: <b>{health.data.worker.detail}</b></div>
+              <div>
+                Broker: <b>{health.data.broker.detail}</b> · Worker: <b>{health.data.worker.detail}</b>
+              </div>
             )}
           </div>
         </div>
       )}
 
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
+      <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
           <span className="font-semibold text-slate-800">
-            Status: {job.status}{displayStage !== job.status ? ` (${displayStage})` : ""}
+            Status: {job.status}
+            {displayStage !== job.status ? ` (${displayStage})` : ""}
           </span>
           <span className="font-mono font-bold text-indigo-700">{job.progress_pct}%</span>
         </div>
-        <div role="progressbar" aria-label="Research progress" aria-valuenow={job.progress_pct} aria-valuemin={0} aria-valuemax={100} className="h-3 w-full overflow-hidden rounded-full bg-slate-100">
-          <div className={`h-full rounded-full transition-all ${job.status === "FAILED" ? "bg-rose-600" : "bg-indigo-600"}`} style={{ width: `${job.progress_pct}%` }} />
+        <div
+          role="progressbar"
+          aria-label="Research progress"
+          aria-valuenow={job.progress_pct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          className="h-3 w-full overflow-hidden rounded-full bg-slate-100"
+        >
+          <div
+            className={`h-full rounded-full transition-all ${job.status === "FAILED" ? "bg-rose-600" : "bg-indigo-600"}`}
+            style={{ width: `${job.progress_pct}%` }}
+          />
         </div>
         <div className="flex flex-wrap gap-4 text-[11px] text-slate-500">
           <span>Created: {new Date(job.created_at).toLocaleString()}</span>
           {job.dispatched_at && <span>Dispatched: {new Date(job.dispatched_at).toLocaleString()}</span>}
           {job.started_at && <span>Started: {new Date(job.started_at).toLocaleString()}</span>}
-          {job.completed_at && <span>{job.status === "FAILED" || job.status === "CANCELLED" ? "Ended" : "Completed"}: {new Date(job.completed_at).toLocaleString()}</span>}
+          {job.completed_at && (
+            <span>
+              {job.status === "FAILED" || job.status === "CANCELLED" ? "Ended" : "Completed"}:{" "}
+              {new Date(job.completed_at).toLocaleString()}
+            </span>
+          )}
         </div>
         {displayError && (
           <div role="alert" className="break-words rounded-lg bg-rose-50 p-3 text-xs text-rose-700">
             {displayError}
-            {job.status === "FAILED" && <p className="mt-2 font-medium">Research stopped before completion. Retry this job after the underlying issue is resolved.</p>}
+            {job.status === "FAILED" && (
+              <p className="mt-2 font-medium">
+                Research stopped before completion. Retry this job after the underlying issue is resolved.
+              </p>
+            )}
           </div>
         )}
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-        <h2 className="mb-3 text-sm font-semibold text-slate-900">Workflow stage tracker</h2>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-xs">
+        <h4 className="mb-2 text-xs font-semibold text-slate-800">Workflow stage tracker</h4>
+        <div className="flex flex-wrap gap-1.5">
           {PIPELINE_STAGES.map((stage) => {
             const st = getStageState(stage.key, job);
             return (
               <div
                 key={stage.key}
-                className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] ${
                   st === "completed"
                     ? "border-emerald-200 bg-emerald-50/60 text-emerald-900"
                     : st === "failed"
@@ -249,11 +265,11 @@ export const ResearchProgressPage: React.FC = () => {
                 }`}
               >
                 {st === "completed" ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                  <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-600" />
                 ) : st === "failed" ? (
-                  <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                  <XCircle className="h-3 w-3 shrink-0 text-rose-600" />
                 ) : (
-                  <Clock className="h-3.5 w-3.5 shrink-0" />
+                  <Clock className="h-3 w-3 shrink-0" />
                 )}
                 <span className="font-medium">{stage.label}</span>
               </div>
@@ -264,36 +280,49 @@ export const ResearchProgressPage: React.FC = () => {
 
       {job.report && <CompanyReport report={job.report} />}
 
-      <details className="rounded-xl border border-slate-200 bg-white p-4" open={!isTerminal || job.agent_runs.some((r) => r.status === "FAILED")}>
-        <summary className="cursor-pointer text-sm font-semibold text-slate-900">Research stages ({job.agent_runs.length})</summary>
+      <details
+        className="rounded-xl border border-slate-200 bg-white p-4"
+        open={!isTerminal || job.agent_runs.some((r) => r.status === "FAILED")}
+      >
+        <summary className="cursor-pointer text-sm font-semibold text-slate-900">
+          Research stages ({job.agent_runs.length})
+        </summary>
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-        {job.agent_runs.map((run) => (
-          <div key={run.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold capitalize text-slate-900">{run.agent.replace(/^A\d_/, "").replaceAll("_", " ").toLowerCase()}</span>
-              <span
-                className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
-                  run.status === "COMPLETED"
-                    ? "bg-emerald-50 text-emerald-700"
-                    : run.status === "FAILED"
-                    ? "bg-rose-50 text-rose-700"
-                    : "bg-slate-100 text-slate-700"
-                }`}
-              >
-                {run.status}
-              </span>
+          {job.agent_runs.map((run) => (
+            <div key={run.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold capitalize text-slate-900">
+                  {run.agent.replace(/^A\d_/, "").replaceAll("_", " ").toLowerCase()}
+                </span>
+                <span
+                  className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                    run.status === "COMPLETED"
+                      ? "bg-emerald-50 text-emerald-700"
+                      : run.status === "FAILED"
+                      ? "bg-rose-50 text-rose-700"
+                      : "bg-slate-100 text-slate-700"
+                  }`}
+                >
+                  {run.status}
+                </span>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-2 text-xs text-slate-500">
+                <span>Attempt {run.attempt}</span>
+                {run.latency_ms !== null && <span>· {(run.latency_ms / 1000).toFixed(2)}s</span>}
+                {run.provider && (
+                  <span>
+                    · {run.provider}
+                    {run.model ? ` (${run.model})` : ""}
+                  </span>
+                )}
+              </div>
+              {run.error && (
+                <div className="mt-2 rounded bg-rose-50 p-2 text-xs text-rose-700">{run.error}</div>
+              )}
             </div>
-            <div className="mt-2 flex flex-wrap gap-2 text-xs text-slate-500">
-              <span>Attempt {run.attempt}</span>
-              {run.latency_ms !== null && <span>· {(run.latency_ms / 1000).toFixed(2)}s</span>}
-              {run.provider && <span>· {run.provider}{run.model ? ` (${run.model})` : ""}</span>}
-            </div>
-            {run.error && <div className="mt-2 rounded bg-rose-50 p-2 text-xs text-rose-700">{run.error}</div>}
-          </div>
-        ))}
+          ))}
         </div>
       </details>
-
     </div>
   );
 };

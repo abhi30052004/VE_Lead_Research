@@ -53,7 +53,7 @@ export const CompanyIntelligencePage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-semibold text-slate-900">Company Intelligence Report</h1>
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          {job && <Link className="rounded-lg border border-slate-300 px-3 py-2" to={`/progress/${job.id}`}>Research progress</Link>}
+          {job && <Link className="rounded-lg border border-slate-300 px-3 py-2" to={`/leads?job_id=${job.id}`}>Research progress</Link>}
           {finalized && job && <Link className="rounded-lg border border-slate-300 px-3 py-2" to={`/reports?job_id=${job.id}`}>Download report</Link>}
           <button type="button" disabled={start.isPending} onClick={() => start.mutate()}
             className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 font-semibold text-white disabled:opacity-50">

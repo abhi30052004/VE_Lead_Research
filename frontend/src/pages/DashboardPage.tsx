@@ -98,17 +98,6 @@ export const DashboardPage: React.FC = () => {
         </div>
       )}
 
-      {health.data && !queueDegraded && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs text-emerald-900">
-          <span>
-            <b>System Healthy:</b> Neon DB: <b>{health.data.database ? "Connected" : "Unavailable"}</b> · Broker connected · Worker: <b>{health.data.worker.detail}</b>
-          </span>
-          <span>
-            Active tasks: <b>{health.data.worker.active_tasks}</b> · Pending outbox: <b>{health.data.outbox.pending}</b>
-          </span>
-        </div>
-      )}
-
       <div className="grid grid-cols-2 gap-4 xl:grid-cols-5">
         <KpiCard icon={Users} label="Total Leads" value={data.total_leads} tone="indigo" />
         <KpiCard
@@ -219,7 +208,7 @@ export const DashboardPage: React.FC = () => {
                       <Link to={`/companies/${item.company_id}?job_id=${item.job_id}`} className="text-xs font-semibold text-indigo-600 hover:underline">
                         Intelligence
                       </Link>
-                      <Link to={`/progress/${item.job_id}`} className="text-xs font-medium text-slate-600 hover:underline">
+                      <Link to={`/leads?job_id=${item.job_id}`} className="text-xs font-medium text-slate-600 hover:underline">
                         Progress
                       </Link>
                     </td>

@@ -1,9 +1,19 @@
-import React, { useState } from "react";
-import { Link } from "react-router-dom";
+import React, { useEffect, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, Plus, Search, Trash2, Upload } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { api, CsvImportResult, LeadCreateInput, LeadItem } from "../lib/api";
 import { PageLoader } from "../components/PageLoader";
+import { ResearchProgressPanel } from "../components/ResearchProgressPanel";
 import { TriageBadge } from "../components/TriageBadge";
 import { Dialog } from "../components/Dialog";
 
@@ -94,10 +104,15 @@ const INDUSTRY_OPTIONS: string[] = [
 ];
 
 export const LeadsPage: React.FC = () => {
+  const { jobId: routeJobId } = useParams();
+  const [searchParams] = useSearchParams();
+  const initialJobId = routeJobId || searchParams.get("job_id") || null;
+
   const qc = useQueryClient();
   const [q, setQ] = useState("");
   const [tierFilter, setTierFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [expandedJobId, setExpandedJobId] = useState<string | null>(initialJobId);
   const [showAddForm, setShowAddForm] = useState(false);
   const [createdLead, setCreatedLead] = useState<LeadItem | null>(null);
   const [deletedMessage, setDeletedMessage] = useState<string | null>(null);
@@ -131,12 +146,22 @@ export const LeadsPage: React.FC = () => {
     mutationFn: (payload: LeadCreateInput) => api.createLead(payload),
     onSuccess: (lead) => {
       setCreatedLead(lead);
+      if (lead.latest_job_id) {
+        setExpandedJobId(lead.latest_job_id);
+      }
       qc.invalidateQueries({ queryKey: ["leads"] });
       qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
       setShowAddForm(false);
       setForm({ company_name: "", website: "", business_email: "", country: "", industry: "", notes: "", depth: "standard" });
     },
   });
+
+  useEffect(() => {
+    const paramJob = routeJobId || searchParams.get("job_id");
+    if (paramJob) {
+      setExpandedJobId(paramJob);
+    }
+  }, [routeJobId, searchParams]);
 
   const importMutation = useMutation({
     mutationFn: (file: File) => api.importLeadsCsv(file),
@@ -188,8 +213,8 @@ export const LeadsPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Leads & Auto-Research Intake</h1>
-          <p className="text-sm text-slate-500">Every new lead automatically triggers end-to-end verification & triage.</p>
+          <h1 className="text-2xl font-bold text-slate-900">Leads & Research</h1>
+          <p className="text-sm text-slate-500">Add leads, import CSVs, and expand any company row to track live verification progress.</p>
         </div>
         <div className="flex items-center gap-2.5">
           <label className="relative inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-within:ring-2 focus-within:ring-indigo-500">
@@ -236,9 +261,13 @@ export const LeadsPage: React.FC = () => {
           </div>
           <div className="flex items-center gap-3 text-xs font-semibold">
             {createdLead.latest_job_id && (
-              <Link to={`/progress/${createdLead.latest_job_id}`} className="text-indigo-700 hover:underline">
+              <button
+                type="button"
+                onClick={() => setExpandedJobId(createdLead.latest_job_id || null)}
+                className="text-indigo-700 hover:underline"
+              >
                 {createdLead.deduplicated ? "Open existing job" : "View Progress"}
-              </Link>
+              </button>
             )}
             <Link
               to={`/companies/${createdLead.company_id}${createdLead.latest_job_id ? `?job_id=${createdLead.latest_job_id}` : ""}`}
@@ -453,6 +482,12 @@ export const LeadsPage: React.FC = () => {
         </select>
       </div>
 
+      {expandedJobId && !leads.some((l) => l.latest_job_id === expandedJobId) && (
+        <div className="rounded-xl border border-indigo-200 bg-slate-50/70 p-5 shadow-xs">
+          <ResearchProgressPanel jobId={expandedJobId} />
+        </div>
+      )}
+
       <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
         {isLoading ? (
           <PageLoader label="Loading leads..." />
@@ -479,48 +514,70 @@ export const LeadsPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {leads.map((lead) => (
-                  <tr key={lead.id} className="hover:bg-slate-50">
-                    <td className="max-w-xs px-5 py-3">
-                      <div className="break-words font-medium text-slate-900">{lead.company_name}</div>
-                      <div className="break-all text-xs text-slate-500">{lead.website || "Auto-discovery"}</div>
-                    </td>
-                    <td className="px-5 py-3 text-xs uppercase text-slate-600">{lead.source}</td>
-                    <td className="px-5 py-3 text-slate-700">{lead.country}</td>
-                    <td className="px-5 py-3">
-                      <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                        {lead.latest_job_status || lead.status}
-                      </span>
-                    </td>
-                    <td className="px-5 py-3">
-                      <TriageBadge tier={lead.triage_tier} action={lead.triage_action} rule={lead.triage_rule} />
-                    </td>
-                    <td className="px-5 py-3 text-right">
-                      <div className="inline-flex items-center justify-end gap-3 whitespace-nowrap">
-                        <Link to={`/companies/${lead.company_id}${lead.latest_job_id ? `?job_id=${lead.latest_job_id}` : ""}`} className="text-xs font-semibold text-indigo-600 hover:underline">
-                          Intelligence
-                        </Link>
-                        {lead.latest_job_id && (
-                          <Link to={`/progress/${lead.latest_job_id}`} className="text-xs font-medium text-slate-600 hover:underline">
-                            Progress
-                          </Link>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            deleteMutation.reset();
-                            setDeleteTarget(lead);
-                          }}
-                          aria-label={`Remove ${lead.company_name}`}
-                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 hover:text-rose-800"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          Remove
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {leads.map((lead) => {
+                  const isExpanded = Boolean(lead.latest_job_id && expandedJobId === lead.latest_job_id);
+                  return (
+                    <React.Fragment key={lead.id}>
+                      <tr className="hover:bg-slate-50">
+                        <td className="max-w-xs px-5 py-3">
+                          <div className="break-words font-medium text-slate-900">{lead.company_name}</div>
+                          <div className="break-all text-xs text-slate-500">{lead.website || "Auto-discovery"}</div>
+                          {lead.latest_job_id && (
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              onClick={() => setExpandedJobId(isExpanded ? null : lead.latest_job_id || null)}
+                              className="mt-1 inline-flex items-center gap-0.5 text-xs font-medium text-indigo-600 hover:underline"
+                            >
+                              <span>Progress</span>
+                              {isExpanded ? (
+                                <ChevronUp className="h-3 w-3" />
+                              ) : (
+                                <ChevronDown className="h-3 w-3" />
+                              )}
+                            </button>
+                          )}
+                        </td>
+                        <td className="px-5 py-3 text-xs uppercase text-slate-600">{lead.source}</td>
+                        <td className="px-5 py-3 text-slate-700">{lead.country}</td>
+                        <td className="px-5 py-3">
+                          <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+                            {lead.latest_job_status || lead.status}
+                          </span>
+                        </td>
+                        <td className="px-5 py-3">
+                          <TriageBadge tier={lead.triage_tier} action={lead.triage_action} rule={lead.triage_rule} />
+                        </td>
+                        <td className="px-5 py-3 text-right">
+                          <div className="inline-flex items-center justify-end gap-3 whitespace-nowrap">
+                            <Link to={`/companies/${lead.company_id}${lead.latest_job_id ? `?job_id=${lead.latest_job_id}` : ""}`} className="text-xs font-semibold text-indigo-600 hover:underline">
+                              Intelligence
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                deleteMutation.reset();
+                                setDeleteTarget(lead);
+                              }}
+                              aria-label={`Remove ${lead.company_name}`}
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 hover:text-rose-800"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Remove
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                      {isExpanded && lead.latest_job_id && (
+                        <tr className="bg-slate-50/70">
+                          <td colSpan={6} className="px-5 py-4">
+                            <ResearchProgressPanel jobId={lead.latest_job_id} />
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
               </tbody>
             </table>
           </div>

@@ -4,9 +4,6 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { EvidenceExplorerPage } from "../pages/EvidenceExplorerPage";
-import { ConflictResolutionPage } from "../pages/ConflictResolutionPage";
-import { SalesOpportunitiesPage } from "../pages/SalesOpportunitiesPage";
-import { SettingsPage } from "../pages/SettingsPage";
 import { api, setAuthToken } from "../lib/api";
 
 function renderWithProviders(ui: React.ReactElement, initialRoute = "/") {
@@ -103,108 +100,6 @@ describe("Phase 11 Frontend Pages & API Integration", () => {
     await waitFor(() =>
       expect(evSpy).toHaveBeenCalledWith("job-1", expect.objectContaining({ q: "robotics" }))
     );
-  });
-
-  it("renders ConflictResolutionPage and submits audited override", async () => {
-    vi.spyOn(api, "getJobConflicts").mockResolvedValue([
-      {
-        id: "c-1",
-        field: "company_name",
-        values: [
-          { source: "lead_input", value: "Acme Robotics" },
-          { source: "registry", value: "Acme Holdings LLC" },
-        ],
-        evidence_ids: ["ev-1"],
-        confidence: 0.85,
-        severity: "HIGH",
-        description: "Material name difference.",
-      },
-    ]);
-    const reviewSpy = vi.spyOn(api, "reviewTriage").mockResolvedValue({});
-
-    renderWithProviders(<ConflictResolutionPage />);
-    expect(await screen.findByText("Material name difference.")).toBeInTheDocument();
-
-    fireEvent.change(screen.getByLabelText("Resolution rationale"), {
-      target: { value: "Verified parent holding entity." },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save Audited Decision" }));
-    await waitFor(() =>
-      expect(reviewSpy).toHaveBeenCalledWith("job-1", expect.objectContaining({ decision: "OVERRIDE", reason: "Verified parent holding entity." }))
-    );
-  });
-
-  it("renders SalesOpportunitiesPage with inferred VE recommendations", async () => {
-    vi.spyOn(api, "getResearchJob").mockResolvedValue({
-      id: "job-1",
-      company_id: "comp-1",
-      company_name: "Acme Robotics",
-      company_domain: "acmerobotics.example",
-      company_country: "US",
-      lead_id: null,
-      status: "COMPLETED",
-      depth: "standard",
-      progress_pct: 100,
-      current_stage: "COMPLETED",
-      retry_count: 0,
-      execution_id: "exec-1",
-      request_id: "req-1",
-      error_message: null,
-      partial_results: {
-        a6_opportunity: {
-          outsourcing_suitability: "HIGH",
-          company_size_band: "Estimated: 50-200 employees",
-          hiring_potential: "Public growth signals observed (unconfirmed hiring need)",
-          recommendations: [
-            {
-              service_area: "Dedicated Developers",
-              suitability: "HIGH",
-              observed_signal: "Careers page lists engineering roles.",
-              potential_requirement: "Potential need to augment engineering capacity (inferred, unconfirmed).",
-              suggested_sales_approach: "Lead with consultative discovery call.",
-              confidence: 0.78,
-              confidence_level: "HIGH",
-              assumptions_and_limitations: ["No budget or decision-maker confirmed."],
-            },
-          ],
-        },
-      },
-      agent_runs: [],
-      scorecard: null,
-      triage: null,
-      started_at: null,
-      completed_at: null,
-      created_at: "2026-12-14T00:00:00Z",
-    });
-
-    renderWithProviders(<SalesOpportunitiesPage />);
-    expect(await screen.findByText("Dedicated Developers")).toBeInTheDocument();
-    expect(screen.getByText(/Potential Requirement \(Unconfirmed\)/)).toBeInTheDocument();
-  });
-
-  it("renders SettingsPage without exposing secrets", async () => {
-    vi.spyOn(api, "getMe").mockResolvedValue({
-      id: "u-1",
-      email: "admin@ve.local",
-      full_name: "VE Admin",
-      role: "admin",
-      is_active: true,
-    });
-    vi.spyOn(api, "getAuthConfig").mockResolvedValue({ demo_mode: true, demo_username: "admin" });
-    vi.spyOn(api, "getProviders").mockResolvedValue({
-      providers: [],
-      llm: {},
-      policy: {
-        free_only_mode: true,
-        allow_paid_providers: false,
-        max_paid_api_cost_usd: 0,
-      },
-    });
-
-    renderWithProviders(<SettingsPage />);
-    expect(await screen.findByText("VE Admin")).toBeInTheDocument();
-    expect(screen.getByText("Blocked ($0.00 cap)")).toBeInTheDocument();
-    expect(screen.getByText("Server-side only (never exposed to client)")).toBeInTheDocument();
   });
 
   it("calls evidence, claims, and conflicts endpoints with proper query parameters", async () => {
