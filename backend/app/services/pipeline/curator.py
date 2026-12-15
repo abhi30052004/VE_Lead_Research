@@ -16,6 +16,7 @@ from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.security import SSRFError, sanitize_untrusted_text, validate_url_ssrf
 from app.services.pipeline.normalization import extract_domain, normalize_company_name
+from app.services.providers.archived_homepage import SOURCE_TYPE as ARCHIVED_HOMEPAGE
 from app.services.providers.crawl import CrawledPage, fetch_page
 from app.services.providers.domain import DomainIntel
 from app.services.providers.search import SearchHit
@@ -478,7 +479,9 @@ def collect_and_curate_job_evidence(
     - Flag stale publication dates
     """
     sorted_rows = sorted(
-        [ev for ev in evidence_rows if getattr(ev, "eligible_for_research", True) is not False],
+        # An old homepage says what was true then, so it supports no claim about the company today.
+        [ev for ev in evidence_rows if getattr(ev, "eligible_for_research", True) is not False
+         and getattr(ev, "source_type", "") != ARCHIVED_HOMEPAGE],
         key=lambda ev: (
             bool(getattr(ev, "is_primary_source", False)),
             rank_source_authority(

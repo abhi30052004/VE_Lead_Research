@@ -307,6 +307,27 @@ Live, without the database: skills read from 3 public boards (a fourth was empty
 - Neither item changes a score.
 - Pages saved in the cache before this batch show no technologies until they expire.
 
+## Batch 14: earlier homepage from the Wayback Machine
+
+Tests are in `backend/tests/test_improve_batch14.py`.
+
+| ID | Requirement | Status | Files | Defect found | Correction |
+|---|---|---|---|---|---|
+| HIST-1 | Earlier site name and what the company said about itself | IMPLEMENTED, SWITCHED OFF | `archived_homepage.py`, `a1_website.py`, `report_sections.py`, `report_content.py`, `source_activity.py`, `curator.py`, `graph.py` | Only the existence of archived copies was reported | One homepage copy from about three years ago is read. Its title, description and date are quoted next to today's title. If the address led to another domain, that is stated |
+| HIST-2 | Archive answer lost when its second lookup fails | VERIFIED_COMPLETE (offline) | `archive.py` | A refused second lookup discarded the first answer | The first answer is kept |
+
+Results: backend 474 passed, 27 skipped; frontend unit 19 passed; Playwright 18 of 18. The 11-company benchmark (mocked) is unchanged apart from timings.
+
+Live, without the database: 8 of 9 real sites gave a usable result in about 2 to 15 seconds each. The ninth, gymshark.com, has only a saved refusal page. After about 30 requests in a few minutes the archive refused connections for a while.
+
+### Behaviour changes to know about
+
+- `ENABLE_HISTORICAL_CHECKS` is false in this installation, so nothing changes until the owner turns it on. That also turns on the older Wayback and Common Crawl checks, whose evidence can affect scores.
+- The old homepage supports no claim and is not counted in the scores.
+- At most 3 old pages are read per minute in each process, and reading stops for 10 minutes after a failure. In a large import many companies will have no earlier homepage.
+- Past services are not listed. Matching service words was tried, and both of its live results were wrong.
+- The report never says a company was renamed, because the domain may have had another owner.
+
 ## Next batches
 
 | ID | Requirement | Status | Notes |

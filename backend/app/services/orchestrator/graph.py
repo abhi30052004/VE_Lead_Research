@@ -72,6 +72,7 @@ from app.services.pipeline.source_activity import collect_source_activity
 from app.services.pipeline.run_scope import current_run_cutoff
 from app.services.pipeline.scoring import compute_deterministic_scores
 from app.services.pipeline.triage import TriageDraft, evaluate_triage
+from app.services.providers.archived_homepage import SOURCE_TYPE as ARCHIVED_HOMEPAGE
 from app.services.providers.crawl import CrawledPage
 from app.services.providers.manager import provider_manager
 from app.services.providers.search import SearchHit
@@ -1438,7 +1439,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 risk_report=rk_rep,
                 opportunity_report=op_rep,
                 conflicts=conflicts,
-                total_evidence_count=len({normalize_source_url(ev.url) for ev in ev_rows if ev.verification_status != "UNVERIFIED"}),
+                total_evidence_count=len({normalize_source_url(ev.url) for ev in ev_rows if ev.verification_status != "UNVERIFIED" and ev.source_type != ARCHIVED_HOMEPAGE}),
                 evidence_items=ev_rows,
                 regulatory_news_report=rn_rep,
             )

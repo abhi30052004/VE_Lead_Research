@@ -6,7 +6,7 @@ Date: 2026-12-15, after batch 13. Run locally on Windows.
 
 | Suite | Passed | Failed | Skipped |
 |---|---|---|---|
-| Backend (`pytest`) | 456 | 0 | 27 |
+| Backend (`pytest`) | 474 | 0 | 27 |
 | Frontend unit (`vitest`) | 19 | 0 | 0 |
 | TypeScript (`tsc -b`) | Pass | | |
 | Browser (`playwright`, desktop and mobile) | 18 | 0 | 0 |

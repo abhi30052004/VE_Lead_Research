@@ -159,11 +159,14 @@ def build_intelligence_sections(
     for phrase in _GROWTH_PHRASES:
         add("growth", "Expansion language", f"The website uses the phrase \"{phrase}\".", "PARTIALLY_VERIFIED", supporting_pages(phrase))
 
-    archive_ids = [
-        eid for eid in website.evidence_ids
-        if eid in evidence_by_id and evidence_by_id[eid].source_type == "archive_wayback_commoncrawl"
-    ]
-    add("history", "Archived copies", website.historical_summary, "PARTIALLY_VERIFIED", archive_ids)
+    for label, text, source_type in (
+        ("Archived copies", website.historical_summary, "archive_wayback_commoncrawl"),
+        ("Earlier homepage", website.earlier_homepage, "archived_homepage"),
+    ):
+        archive_ids = [
+            eid for eid in website.evidence_ids if eid in evidence_by_id and evidence_by_id[eid].source_type == source_type
+        ]
+        add("history", label, text, "PARTIALLY_VERIFIED", archive_ids)
 
     def reason(key: str) -> str:
         if key in _WEBSITE_SECTIONS and not website_ids:

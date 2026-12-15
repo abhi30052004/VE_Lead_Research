@@ -54,6 +54,7 @@ class WebsiteReport(BaseModel):
     is_js_only: bool = False
     json_ld_org: dict[str, Any] = Field(default_factory=dict)
     historical_summary: str | None = None
+    earlier_homepage: str | None = None  # what an archived copy said, not a current fact
     job_board: JobBoard | None = None
     page_technologies: list[str] = Field(default_factory=list)  # recognised in page code, not in page text
     page_technology_evidence_id: str | None = None

@@ -34,7 +34,7 @@ Date: 2026-12-15. Source: `mds/improvement.md`. "Done" means built and covered b
 | CMS, analytics, frameworks from page code | Collected from pages already read, for about 35 known products. Tools loaded later by a tag manager are not seen |
 | GitHub activity | Not collected. Profile link only |
 | Recurring review themes, ratings | Not collected. Links to public review pages only |
-| Rebranding and past services | Not collected. Only whether archived copies exist, and from when |
+| Rebranding and past services | Built but switched off (`ENABLE_HISTORICAL_CHECKS`). Quotes the title and description of one homepage copy from about three years ago. Past services are not listed separately |
 
 ## Phase 12 report sections
 

@@ -77,6 +77,7 @@ _SOURCE_KINDS = (
     ("registry_", "Company registry", "Public registry API"),
     ("rdap_dns_tls", "Domain records", "Domain, DNS and TLS lookup"),
     ("archive_", "Website history", "Public web archive lookup"),
+    ("archived_homepage", "Website history", "Archived page read"),
     ("financial_search_", "Financial filings", "Search result excerpt"),
     ("financial_", "Financial filings", "Public filing API"),
     ("job_board_", "Job board", "Public job-board API"),
@@ -178,7 +179,7 @@ def _source_list(
         registry_match = eid in registry_ids and item.source_type.startswith("registry_") and item.verification_status == "VERIFIED"
         official_link = eid in verified_profile_ids and item.source_type == "official_social_link"
         domain_check = item.source_type == "rdap_dns_tls" and domain in (item.title.casefold() + item.url.casefold()) and bool(domain)
-        archive_check = item.source_type == "archive_wayback_commoncrawl" and bool(domain) and domain in (item.title.casefold() + item.url.casefold())
+        archive_check = item.source_type in ("archive_wayback_commoncrawl", "archived_homepage") and bool(domain) and domain in (item.title.casefold() + item.url.casefold())
         job_board = item.source_type.startswith("job_board_") and bool(domain) and domain in item.title.casefold()
         published_page = item.source_type == "official_website" and (official_host or (not domain and named))
         generic = not published_page and is_third_party_homepage(item.url, domain)

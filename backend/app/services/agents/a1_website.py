@@ -19,6 +19,7 @@ from app.services.pipeline.normalization import (
     normalize_domain_psl,
     normalize_website_url,
 )
+from app.services.providers import archived_homepage
 from app.services.providers.archive import check_historical_website
 from app.services.providers.crawl import CrawledPage, crawl_company_site
 from app.services.providers.domain import (
@@ -383,6 +384,7 @@ def run_a1_website_investigator(
     is_js_only = bool(first_page and getattr(first_page, "is_js_only", False) and not reachable)
 
     historical_summary: str | None = None
+    earlier_homepage: str | None = None
     settings = get_settings()
     if domain and settings.enable_historical_checks:
         hist = check_historical_website(db, domain, job_id=job_id)
@@ -411,6 +413,27 @@ def run_a1_website_investigator(
                 is_primary_source=False,
             )
             evidence_ids.append(str(ev_hist.id))
+            old_copy = archived_homepage.read_archived_homepage(db, domain, company_name, job_id=job_id) if hist.wayback_available else None
+            if old_copy:
+                homepage = next((page for page in available_pages if urlparse(page.final_url).path in ("", "/")), None)
+                earlier_homepage = archived_homepage.describe_archived_homepage(old_copy, homepage.title if homepage else "")
+                ev_old = create_evidence(
+                    db,
+                    company_id=company_id,
+                    job_id=job_id,
+                    agent="A1_WEBSITE",
+                    title=f"Homepage of {domain} saved on {old_copy.copied_at}",
+                    summary=earlier_homepage,
+                    url=old_copy.url,
+                    source_type=archived_homepage.SOURCE_TYPE,
+                    excerpt=earlier_homepage,
+                    verification_status="PARTIALLY_VERIFIED",
+                    confidence=0.7,
+                    related_score_factor="website_history",
+                    is_primary_source=False,
+                    provider="wayback",
+                )
+                evidence_ids.append(str(ev_old.id))
         else:
             historical_summary = "No historical archive records located or archive check unavailable."
 
@@ -592,6 +615,7 @@ def run_a1_website_investigator(
         is_js_only=is_js_only,
         json_ld_org=merged_json_ld,
         historical_summary=historical_summary,
+        earlier_homepage=earlier_homepage,
         job_board=job_board,
         page_technologies=list(technologies),
         page_technology_evidence_id=technology_evidence_id,

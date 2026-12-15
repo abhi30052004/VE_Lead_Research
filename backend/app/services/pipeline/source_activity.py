@@ -153,7 +153,7 @@ def link_sources(activity: list[SourceActivity], sources: list[ReportSource]) ->
                 continue
             matches = (
                 source.source_type in ("official_website", "website_code") if row.key == "website"
-                else source.source_type.startswith("archive_") if row.category == "Website history"
+                else source.source_type.startswith(("archive_", "archived_")) if row.category == "Website history"
                 else row.key == source.provider or row.key in source.source_type
             )
             if matches:

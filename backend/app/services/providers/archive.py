@@ -55,17 +55,22 @@ def _fetch_wayback_status(clean_domain: str, timeout: int) -> dict[str, Any]:
 
         cdx_url = "https://web.archive.org/cdx/search/cdx"
         validate_url_ssrf(cdx_url, resolve_dns=False)
-        cdx = client.get(
-            cdx_url,
-            params={
-                "url": clean_domain,
-                "output": "json",
-                "limit": 3,
-                "fl": "timestamp,statuscode",
-                "filter": "statuscode:200",
-                "collapse": "timestamp:4",
-            },
-        )
+        try:
+            cdx = client.get(
+                cdx_url,
+                params={
+                    "url": clean_domain,
+                    "output": "json",
+                    "limit": 3,
+                    "fl": "timestamp,statuscode",
+                    "filter": "statuscode:200",
+                    "collapse": "timestamp:4",
+                },
+            )
+        except httpx.TransportError:  # only the first-copy year is lost; the answer above still stands
+            if not out["available"]:
+                raise
+            return out
         if cdx.status_code == 200 and len(cdx.content) <= 500_000:
             rows = cdx.json()
             if isinstance(rows, list) and len(rows) > 1:
