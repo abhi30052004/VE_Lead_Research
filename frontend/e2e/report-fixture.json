@@ -1,0 +1,573 @@
+{
+ "schema_version": 1,
+ "generated_at": "2026-12-01T00:00:00Z",
+ "company": {
+  "id": "company-1",
+  "name": "Acme Ltd",
+  "domain": "acme.com",
+  "country": "GB",
+  "industry": null
+ },
+ "job": {
+  "id": "job-1",
+  "status": "COMPLETED",
+  "completed_at": "2026-12-01T00:00:00Z"
+ },
+ "executive_summary": [
+  {
+   "label": "Registry match",
+   "detail": "Acme Ltd",
+   "status": "VERIFIED",
+   "confidence": 0.9,
+   "references": [
+    "S3"
+   ],
+   "severity": null
+  },
+  {
+   "label": "Public website",
+   "detail": "Retrieved readable public content from 2 distinct page(s).",
+   "status": "VERIFIED",
+   "confidence": 0.8,
+   "references": [
+    "S1",
+    "S4"
+   ],
+   "severity": null
+  },
+  {
+   "label": "Cross-verification",
+   "detail": "No unresolved conflict was recorded in the available evidence.",
+   "status": "UNKNOWN",
+   "confidence": null,
+   "references": [],
+   "severity": null
+  }
+ ],
+ "sections": [
+  {
+   "key": "website",
+   "title": "Website and domain",
+   "findings": [
+    {
+     "label": "Public website",
+     "detail": "Retrieved readable public content from 2 distinct page(s).",
+     "status": "VERIFIED",
+     "confidence": 0.8,
+     "references": [
+      "S1",
+      "S4"
+     ],
+     "severity": null
+    }
+   ]
+  },
+  {
+   "key": "registry",
+   "title": "Company registry",
+   "findings": [
+    {
+     "label": "Registry match",
+     "detail": "Acme Ltd",
+     "status": "VERIFIED",
+     "confidence": 0.9,
+     "references": [
+      "S3"
+     ],
+     "severity": null
+    }
+   ]
+  },
+  {
+   "key": "reputation",
+   "title": "Online presence and reputation",
+   "findings": [
+    {
+     "label": "Public profiles",
+     "detail": "No attributable public profile was verified.",
+     "status": "UNKNOWN",
+     "confidence": null,
+     "references": [],
+     "severity": null
+    }
+   ]
+  },
+  {
+   "key": "business",
+   "title": "Business activity",
+   "findings": [
+    {
+     "label": "Company activity",
+     "detail": "Available evidence did not establish specific business activities.",
+     "status": "UNKNOWN",
+     "confidence": null,
+     "references": [],
+     "severity": null
+    }
+   ]
+  },
+  {
+   "key": "risk",
+   "title": "Risk indicators",
+   "findings": [
+    {
+     "label": "Risk signals",
+     "detail": "No additional evidence-backed risk indicator was recorded.",
+     "status": "UNKNOWN",
+     "confidence": null,
+     "references": [],
+     "severity": null
+    }
+   ]
+  },
+  {
+   "key": "opportunity",
+   "title": "Business opportunities",
+   "findings": [
+    {
+     "label": "Potential engagement",
+     "detail": "Available evidence does not support a specific opportunity.",
+     "status": "UNKNOWN",
+     "confidence": null,
+     "references": [],
+     "severity": null
+    }
+   ]
+  }
+ ],
+ "verification": [
+  {
+   "label": "Cross-verification",
+   "detail": "No unresolved conflict was recorded in the available evidence.",
+   "status": "UNKNOWN",
+   "confidence": null,
+   "references": [],
+   "severity": null
+  }
+ ],
+ "scores": null,
+ "score_factors": [],
+ "triage": null,
+ "important_sources": [
+  "S3",
+  "S1",
+  "S4"
+ ],
+ "sources": [
+  {
+   "category": "Website",
+   "collection_method": "Page fetched directly",
+   "published_at": null,
+   "excerpt": "Acme builds Python software in Germany. Join our team.",
+   "source_role": "SUPPORTING_REFERENCE",
+   "provider": "public_http",
+   "reference": "S1",
+   "title": "Acme Ltd",
+   "url": "https://acme.com/",
+   "source_type": "official_website",
+   "status": "VERIFIED",
+   "confidence": 0.8,
+   "retrieved_at": "2026-12-01T00:00:00Z",
+   "evidence_ids": [
+    "02bda668-2707-493e-bd92-c27ff7171b92"
+   ]
+  },
+  {
+   "category": "Reputation",
+   "collection_method": "Search result excerpt",
+   "published_at": null,
+   "excerpt": "Acme Ltd staff reviews",
+   "source_role": "SUPPORTING_REFERENCE",
+   "provider": "tavily",
+   "reference": "S2",
+   "title": "Acme Ltd employee reviews",
+   "url": "https://www.glassdoor.com/acme",
+   "source_type": "reputation_tavily",
+   "status": "PARTIALLY_VERIFIED",
+   "confidence": 0.8,
+   "retrieved_at": "2026-12-01T00:00:00Z",
+   "evidence_ids": [
+    "0f28c0e8-3432-417e-b858-5de0bb76549e"
+   ]
+  },
+  {
+   "category": "Company registry",
+   "collection_method": "Public registry API",
+   "published_at": null,
+   "excerpt": "Acme Ltd 123",
+   "source_role": "SUPPORTING_REFERENCE",
+   "provider": "companies_house",
+   "reference": "S3",
+   "title": "Acme Ltd",
+   "url": "https://example.gov/acme",
+   "source_type": "registry_companies_house",
+   "status": "VERIFIED",
+   "confidence": 0.8,
+   "retrieved_at": "2026-12-01T00:00:00Z",
+   "evidence_ids": [
+    "303beffd-9b7d-46c2-b345-b863f68cb5a5"
+   ]
+  },
+  {
+   "category": "Website",
+   "collection_method": "Page fetched directly",
+   "published_at": null,
+   "excerpt": "Contact us",
+   "source_role": "SUPPORTING_REFERENCE",
+   "provider": "public_http",
+   "reference": "S4",
+   "title": "Contact Acme",
+   "url": "https://acme.com/contact",
+   "source_type": "official_website",
+   "status": "VERIFIED",
+   "confidence": 0.8,
+   "retrieved_at": "2026-12-01T00:00:00Z",
+   "evidence_ids": [
+    "a7b69f26-bf52-4819-9bf6-faa58c43cb0b"
+   ]
+  },
+  {
+   "category": "Reputation",
+   "collection_method": "Search result excerpt",
+   "published_at": "2026-11-01T00:00:00Z",
+   "excerpt": "Acme Ltd customer reviews",
+   "source_role": "SUPPORTING_REFERENCE",
+   "provider": "tavily",
+   "reference": "S5",
+   "title": "Acme Ltd reviews",
+   "url": "https://www.trustpilot.com/review/acme.com",
+   "source_type": "reputation_tavily",
+   "status": "PARTIALLY_VERIFIED",
+   "confidence": 0.8,
+   "retrieved_at": "2026-12-01T00:00:00Z",
+   "evidence_ids": [
+    "c6732ce7-8a95-426f-9cbf-afa5acb61b48"
+   ]
+  },
+  {
+   "category": "Website history",
+   "collection_method": "Public web archive lookup",
+   "published_at": null,
+   "excerpt": "The Wayback Machine holds copies from 2001.",
+   "source_role": "SUPPORTING_REFERENCE",
+   "provider": "public_http",
+   "reference": "S6",
+   "title": "Historical archive check for acme.com",
+   "url": "https://web.archive.org/web/2001/http://acme.com/",
+   "source_type": "archive_wayback_commoncrawl",
+   "status": "PARTIALLY_VERIFIED",
+   "confidence": 0.8,
+   "retrieved_at": "2026-12-01T00:00:00Z",
+   "evidence_ids": [
+    "de4a278e-ccf3-43d4-9d15-fa4d3da2af52"
+   ]
+  }
+ ],
+ "intelligence_sections": [
+  {
+   "key": "overview",
+   "title": "Company overview",
+   "findings": [
+    {
+     "label": "Registered name",
+     "detail": "Acme Ltd",
+     "status": "VERIFIED",
+     "confidence": 0.8,
+     "references": [
+      "S3"
+     ],
+     "severity": null
+    },
+    {
+     "label": "How the company describes itself",
+     "detail": "We build software.",
+     "status": "PARTIALLY_VERIFIED",
+     "confidence": 0.8,
+     "references": [
+      "S1"
+     ],
+     "severity": null
+    },
+    {
+     "label": "Founded (company statement)",
+     "detail": "1999",
+     "status": "PARTIALLY_VERIFIED",
+     "confidence": 0.8,
+     "references": [
+      "S1"
+     ],
+     "severity": null
+    }
+   ]
+  },
+  {
+   "key": "business_model",
+   "title": "Business model and markets",
+   "findings": [
+    {
+     "label": "Likely business model",
+     "detail": "B2B Services / Solutions",
+     "status": "INFERRED",
+     "confidence": 0.8,
+     "references": [
+      "S1"
+     ],
+     "severity": null
+    },
+    {
+     "label": "Regions named on the website",
+     "detail": "Germany",
+     "status": "PARTIALLY_VERIFIED",
+     "confidence": 0.8,
+     "references": [
+      "S1"
+     ],
+     "severity": null
+    }
+   ]
+  },
+  {
+   "key": "leadership",
+   "title": "Leadership",
+   "findings": [
+    {
+     "label": "Sam Active",
+     "detail": "Director, as listed in the company registry.",
+     "status": "VERIFIED",
+     "confidence": 0.8,
+     "references": [
+      "S3"
+     ],
+     "severity": null
+    },
+    {
+     "label": "Ada Byron",
+     "detail": "Named as a founder in the company website's own data.",
+     "status": "PARTIALLY_VERIFIED",
+     "confidence": 0.8,
+     "references": [
+      "S1"
+     ],
+     "severity": null
+    }
+   ]
+  },
+  {
+   "key": "contacts",
+   "title": "Official business contacts",
+   "findings": [
+    {
+     "label": "Email",
+     "detail": "info@acme.com",
+     "status": "PARTIALLY_VERIFIED",
+     "confidence": 0.8,
+     "references": [
+      "S4"
+     ],
+     "severity": null
+    },
+    {
+     "label": "Phone",
+     "detail": "+44 20 7946 0000",
+     "status": "PARTIALLY_VERIFIED",
+     "confidence": 0.8,
+     "references": [
+      "S4"
+     ],
+     "severity": null
+    }
+   ]
+  },
+  {
+   "key": "hiring",
+   "title": "Hiring intelligence",
+   "findings": [
+    {
+     "label": "Hiring language",
+     "detail": "The website uses the phrase \"join our team\". Open vacancies were not confirmed.",
+     "status": "PARTIALLY_VERIFIED",
+     "confidence": 0.8,
+     "references": [
+      "S1"
+     ],
+     "severity": null
+    }
+   ]
+  },
+  {
+   "key": "technology",
+   "title": "Technology intelligence",
+   "findings": [
+    {
+     "label": "Technologies named on the website",
+     "detail": "Python",
+     "status": "PARTIALLY_VERIFIED",
+     "confidence": 0.8,
+     "references": [
+      "S1"
+     ],
+     "severity": null
+    }
+   ]
+  },
+  {
+   "key": "customer_reputation",
+   "title": "Customer reputation",
+   "findings": [
+    {
+     "label": "Public review page",
+     "detail": "Acme Ltd reviews (trustpilot.com, 2026-11-01)",
+     "status": "PARTIALLY_VERIFIED",
+     "confidence": 0.8,
+     "references": [
+      "S5"
+     ],
+     "severity": null
+    }
+   ]
+  },
+  {
+   "key": "employee_reputation",
+   "title": "Employee reputation",
+   "findings": [
+    {
+     "label": "Public review page",
+     "detail": "Acme Ltd employee reviews (glassdoor.com)",
+     "status": "PARTIALLY_VERIFIED",
+     "confidence": 0.8,
+     "references": [
+      "S2"
+     ],
+     "severity": null
+    }
+   ]
+  },
+  {
+   "key": "history",
+   "title": "Website history",
+   "findings": [
+    {
+     "label": "Archived copies",
+     "detail": "The Wayback Machine holds copies from 2001.",
+     "status": "PARTIALLY_VERIFIED",
+     "confidence": 0.8,
+     "references": [
+      "S6"
+     ],
+     "severity": null
+    }
+   ]
+  }
+ ],
+ "unavailable_sections": [
+  {
+   "key": "news",
+   "title": "News and business updates",
+   "reason": "Nothing attributable to this company was found in the sources checked."
+  },
+  {
+   "key": "growth",
+   "title": "Growth signals",
+   "reason": "Nothing attributable to this company was found in the sources checked."
+  }
+ ],
+ "source_activity": [
+  {
+   "source": "Company website (direct fetch)",
+   "category": "Website",
+   "status": "PARTIAL",
+   "attempts": 2,
+   "succeeded": 1,
+   "from_cache": 0,
+   "reason": "The requested page or record does not exist."
+  },
+  {
+   "source": "UK Companies House",
+   "category": "Company registry",
+   "status": "SUCCESS",
+   "attempts": 1,
+   "succeeded": 1,
+   "from_cache": 0,
+   "reason": null
+  },
+  {
+   "source": "Domain registration, DNS and TLS",
+   "category": "Domain records",
+   "status": "SUCCESS",
+   "attempts": 1,
+   "succeeded": 1,
+   "from_cache": 0,
+   "reason": null
+  },
+  {
+   "source": "Wikidata",
+   "category": "Public knowledge base",
+   "status": "NOT_FOUND",
+   "attempts": 1,
+   "succeeded": 1,
+   "from_cache": 0,
+   "reason": "Searched, but nothing could be attributed to this company."
+  },
+  {
+   "source": "GDELT news index",
+   "category": "News",
+   "status": "FAILED",
+   "attempts": 1,
+   "succeeded": 0,
+   "from_cache": 0,
+   "reason": "The source did not respond in time."
+  },
+  {
+   "source": "Tavily search",
+   "category": "Web search",
+   "status": "SUCCESS",
+   "attempts": 1,
+   "succeeded": 1,
+   "from_cache": 0,
+   "reason": null
+  },
+  {
+   "source": "Wayback Machine",
+   "category": "Website history",
+   "status": "SUCCESS",
+   "attempts": 1,
+   "succeeded": 1,
+   "from_cache": 0,
+   "reason": null
+  },
+  {
+   "source": "DuckDuckGo search",
+   "category": "Web search",
+   "status": "DISABLED",
+   "attempts": 0,
+   "succeeded": 0,
+   "from_cache": 0,
+   "reason": "Switched off in this system's settings."
+  }
+ ],
+ "source_summary": {
+  "attempted": 7,
+  "successful": 4,
+  "partial": 1,
+  "restricted": 0,
+  "failed": 1,
+  "not_found": 1,
+  "verified_evidence": 3
+ },
+ "financial_intelligence": null,
+ "regulatory_news_intelligence": null,
+ "validated_claims": [],
+ "research_metadata": {
+  "research_date": "2026-12-01T00:00:00Z",
+  "duration_seconds": 0.0,
+  "completion_status": "COMPLETED",
+  "research_outcome": "SUPPORTED",
+  "provider_failures": [],
+  "providers_used": [],
+  "fact_check_passed": false,
+  "fact_check_issues": [],
+  "fact_check_retries": 0
+ },
+ "limitations": [],
+ "disclaimer": "Public-source research for sales decisions. Confirm material gaps and conflicts before acting."
+}

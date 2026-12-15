@@ -243,6 +243,10 @@ def fetch_page(
 
     if not _is_allowed_by_robots(safe_url, safe_url, settings.provider_timeout_seconds, robots_cache=robots_cache):
         logger.info("Skipping URL disallowed by robots.txt")
+        provider_manager.finalize_reservation(
+            db, None, provider="http_crawler", operation="crawl", job_id=job_id, success=False,
+            error="Disallowed by target robots.txt", affect_health=False,
+        )
         return CrawledPage(
             url=safe_url,
             final_url=safe_url,
@@ -477,7 +481,20 @@ def _extract_json_ld_org(soup: BeautifulSoup) -> dict[str, Any]:
             same_as_raw = [same_as_raw]
         same_as = [str(u).strip()[:300] for u in same_as_raw[:8] if isinstance(u, str) and u.strip().startswith(("http://", "https://"))]
 
+        founders_raw = org.get("founder") or org.get("founders") or []
+        founders = [
+            sanitize_untrusted_text(str(f.get("name") if isinstance(f, dict) else f), max_len=120)
+            for f in (founders_raw if isinstance(founders_raw, list) else [founders_raw])[:5]
+            if (f.get("name") if isinstance(f, dict) else isinstance(f, str) and f)
+        ]
+        staff = org.get("numberOfEmployees")
+        if isinstance(staff, dict):
+            low, high = staff.get("minValue"), staff.get("maxValue")
+            staff = staff.get("value") or (f"{low}-{high}" if low and high else low)
+
         return {
+            "founders": founders,
+            "numberOfEmployees": sanitize_untrusted_text(str(staff or ""), max_len=40),
             "name": sanitize_untrusted_text(str(org.get("name") or ""), max_len=200),
             "legalName": sanitize_untrusted_text(str(org.get("legalName") or ""), max_len=200),
             "url": sanitize_untrusted_text(str(org.get("url") or ""), max_len=300),

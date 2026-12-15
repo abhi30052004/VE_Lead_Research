@@ -193,6 +193,7 @@ export const LeadsPage: React.FC = () => {
     e.preventDefault();
     createMutation.mutate({
       ...form,
+      country: form.country || undefined,
       business_email: form.business_email?.trim() || undefined,
       website: form.website?.trim() || undefined,
       industry: form.industry?.trim() || undefined,
@@ -356,16 +357,17 @@ export const LeadsPage: React.FC = () => {
               />
             </div>
             <div>
-              <label htmlFor="lead-country" className="mb-1 block text-xs font-medium text-slate-700">Country *</label>
+              <label htmlFor="lead-country" className="mb-1 block text-xs font-medium text-slate-700">
+                Country <span className="font-normal text-slate-500">(optional, improves matching)</span>
+              </label>
               <select
                 id="lead-country"
-                required
                 aria-label="Country"
                 value={form.country}
                 onChange={(e) => setForm({ ...form, country: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
               >
-                <option value="">Select country...</option>
+                <option value="">Not known</option>
                 {COUNTRY_OPTIONS.map((c) => (
                   <option key={c.value} value={c.value}>
                     {c.label}

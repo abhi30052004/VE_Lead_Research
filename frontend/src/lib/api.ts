@@ -106,7 +106,7 @@ export interface LeadCreateInput {
   company_name: string;
   website?: string;
   business_email?: string;
-  country: string;
+  country?: string;
   industry?: string;
   notes?: string;
   depth?: "quick" | "standard" | "deep";
@@ -245,6 +245,9 @@ export interface ReportSource {
   excerpt?: string;
   source_role?: string;
   provider?: string;
+  category?: string;
+  collection_method?: string;
+  published_at?: string | null;
   reference: string;
   title: string;
   url: string;
@@ -255,7 +258,29 @@ export interface ReportSource {
   evidence_ids: string[];
 }
 
+export interface SourceActivity {
+  source: string;
+  category: string;
+  status: "SUCCESS" | "PARTIAL" | "RESTRICTED" | "NOT_FOUND" | "NOT_CONFIGURED" | "DISABLED" | "QUOTA_EXCEEDED" | "FAILED";
+  attempts: number;
+  succeeded: number;
+  from_cache: number;
+  reason: string | null;
+}
+
 export interface CompanyReportData {
+  intelligence_sections?: { key: string; title: string; findings: ReportFinding[] }[];
+  unavailable_sections?: { key: string; title: string; reason: string }[];
+  source_activity?: SourceActivity[];
+  source_summary?: {
+    attempted: number;
+    successful: number;
+    partial: number;
+    restricted: number;
+    failed: number;
+    not_found: number;
+    verified_evidence: number;
+  } | null;
   schema_version: 1;
   generated_at: string;
   company: { id: string; name: string; domain: string | null; country: string; industry: string | null };

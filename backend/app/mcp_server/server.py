@@ -43,7 +43,7 @@ MCP_TOOLS = [
                 "website": {"type": "string"},
                 "depth": {"type": "string", "enum": ["quick", "standard", "deep"]},
             },
-            "required": ["company_name", "country"],
+            "required": ["company_name"],
         },
     },
     {
@@ -128,11 +128,11 @@ def execute_mcp_tool(
         if not role_satisfies(user.role, "analyst"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Analyst role required")
         company_name = str(arguments.get("company_name", "")).strip()
-        country = str(arguments.get("country", "")).strip().upper()
+        country = str(arguments.get("country") or "").strip().upper() or "WORLDWIDE"
         website = arguments.get("website")
         depth = str(arguments.get("depth", "standard"))
-        if not company_name or not country:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="company_name and country are required")
+        if not company_name:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="company_name is required")
         domain = extract_domain(website)
         norm = normalize_company_name(company_name)
         company = db.scalar(select(Company).where(Company.domain == domain)) if domain else None

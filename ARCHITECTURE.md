@@ -36,6 +36,12 @@ Ollama and SearXNG have been removed; their names are only filtered out of older
 
 Before every external LLM call, `filter_private_lead_data` strips `contact_email`, `phone`, `notes`, and CRM payloads, `wrap_untrusted_content` isolates scraped web text inside `<untrusted_data>` delimiters, and Pydantic post-validation rejects malformed JSON, invalid enums, unsupported `evidence_ids`, and fabricated source URLs.
 
+## Report Content and Source Tracking
+
+- **Country is optional.** A lead without one is researched as `WORLDWIDE`. National registers are only checked when a country is given.
+- **Report sections** are built in `report_content.py` (risk, registry, website and similar) and `report_sections.py` (leadership, contacts, hiring, technology, news, reputation and similar). Every finding in the second group cites stored evidence. A section with nothing to show is listed under "Information not available" with the reason.
+- **Research Sources & Evidence** is built by `source_activity.py` from the existing `ProviderUsageLog` rows for the job, so it needs no extra table. LLM calls are left out, and failure reasons come from a fixed list so raw provider errors never reach a report.
+
 ## Guardrails
 
 - **Evidence-linked claims:** Agent output evidence IDs are validated against persisted `Evidence` rows for that job.

@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-15. Branch: `improve/batch-1`. Checkpoint commit: `ab8bacf` (docs only); last code before this work: `d15b5db`.
 
-**To resume:** read this file, then start at "Next batches". Batch 1 is commit `ad6982e`. Batch 2 is commit `d104e4f`. Batch 3 is commit `6ac05ab`. Batch 4 is commit `b75f722`. Batch 5 is commit `66adf39`. Batch 6 is the commit after it, or uncommitted if there is none. The edits to `frontend/src/components/Layout.tsx` and `frontend/src/index.css` belong to the user and are not part of this work.
+**To resume:** read this file, then start at "Next batches". Batch 1 is commit `ad6982e`. Batch 2 is commit `d104e4f`. Batch 3 is commit `6ac05ab`. Batch 4 is commit `b75f722`. Batch 5 is commit `66adf39`. Batch 6 is commit `c5a08c6`. Batch 7 is the commit after it, or uncommitted if there is none. The edits to `frontend/src/components/Layout.tsx` and `frontend/src/index.css` belong to the user and are not part of this work.
 
 Status values: VERIFIED_COMPLETE, PARTIALLY_IMPLEMENTED, PENDING, FAILED, BLOCKED, NOT_APPLICABLE. "Verified" below means covered by offline regression tests. No live research job has been run.
 
@@ -163,15 +163,43 @@ All results are mocked or offline. The 2 browser failures are the "Workspace" la
 - `/providers` and `/providers/health` no longer list Ollama or SearXNG, and the LLM status no longer includes `ollama_base_url` or `ollama_model`.
 - Older overview documents such as `CODEBASE_SUMMARY.md` still mention both providers.
 
+## Batch 7: optional country, report sections and source tracking
+
+Tests are in `backend/tests/test_improve_batch7.py`, `frontend/src/__tests__/sources-evidence.test.tsx` and `frontend/e2e/ui.spec.ts`.
+
+| ID | Requirement | Status | Files | Defect found | Correction |
+|---|---|---|---|---|---|
+| REQ-1 | Optional country and email | VERIFIED_COMPLETE | `schemas/leads.py`, `mcp_server/server.py`, `LeadsPage.tsx` | Country was required everywhere. Email was already optional | Missing country becomes `WORLDWIDE`, which the pipeline already supports |
+| REP-1 | Missing report sections | VERIFIED_COMPLETE | `report_sections.py`, `report_content.py`, `reports.py`, `crawl.py`, A1, `CompanyReport.tsx` | Collected facts were not shown | 11 sections; every finding cites a source; empty ones are listed with a reason |
+| REP-2 | Archive evidence in reports | VERIFIED_COMPLETE | `report_content.py` | Always discarded as not attributable | Attributed through the checked domain |
+| SRC-1 | Research Sources & Evidence | PARTIALLY_IMPLEMENTED | `source_activity.py`, `graph.py`, `SourcesEvidence.tsx` | Attempts were logged but never shown | Counts, statuses, reasons, filters and exports. Collection is tested on SQLite; finalisation is not exercised on PostgreSQL |
+| TOOLS-1 | Tool evaluation (Step 7) | PARTIALLY_IMPLEMENTED | `docs/PROVIDER_EVALUATION.md` | | Desk evaluation. Job-board APIs recommended, waiting for approval |
+| REVIEW-1 | Human review page | NOT_APPLICABLE | None | | Owner confirmed the removal. Backend kept |
+
+### Results
+
+| Check | Before | After |
+|---|---|---|
+| Backend tests | 308 passed, 27 skipped | 338 passed, 27 skipped |
+| Frontend unit tests | 13 passed | 16 passed |
+| Playwright, with the owner's uncommitted sidebar edit | 12 of 14 | 16 of 18, same 2 label failures |
+| 100-company benchmark (mocked), average coverage | 67.8 | 67.8 |
+| 11-archetype benchmark (mocked) | Batch 6 result | No differences |
+
+### Behaviour changes to know about
+
+- Reviews and news moved from "Online presence and reputation" into their own sections.
+- A page blocked by robots.txt is now logged as a restricted attempt and counts towards the job's call limit.
+- Reports finished earlier keep their old layout.
+
 ## Next batches
 
 | ID | Requirement | Status | Notes |
 |---|---|---|---|
 | CLEAN-1 | Code cleanup (Step 6) | PARTIALLY_IMPLEMENTED | Group A, B1 and C1 done. B2 to B4, C3 and C4 wait for approval |
-| REVIEW-1 | Human review page missing | PENDING | Page deleted in `d15b5db`; API still works. Owner to confirm |
 | RET-1 | Retention task not scheduled | PENDING | Would delete research older than 365 days. Owner decision |
-| TOOLS-1 | Tool evaluation (Step 7) | PENDING | |
-| REQ-1 | Remaining `improvement.md` requirements (Step 8) | PENDING | Optional country/email, Research Sources & Evidence section, missing report sections |
+| HIRE-1 | Open vacancies from public job boards | PENDING | Greenhouse, Lever and Ashby. New outside services, so approval is needed |
+| REQ-2 | Remaining `improvement.md` gaps (Step 8) | PENDING | Listed in `REQUIREMENTS_COVERAGE.md` |
 | MEAS-1 | Live accuracy comparison (Step 9) | BLOCKED | Needs real companies with hand-checked facts |
 
 ## Blockers

@@ -44,7 +44,7 @@ Tools: Ruff (unused imports and arguments), Vulture, deptry, Knip and the TypeSc
 
 | Item | Reason |
 |---|---|
-| `getReviewQueue`, `reviewTriage`, `getJobConflicts` and their backend routes | Human review is a required function. See the question below |
+| `getReviewQueue`, `reviewTriage`, `getJobConflicts` and their backend routes | The owner confirmed the page stays removed. The backend is kept; the frontend methods are now unused and can go in a later cleanup |
 | `create_cli_user_token` | README tells operators to use it |
 | `scoring_triage` and `report_generation` graph nodes | They only report progress, but the workflow tests and progress stages rely on them |
 | `PortableJSON` | Used by the first migration |
@@ -55,5 +55,5 @@ Tools: Ruff (unused imports and arguments), Vulture, deptry, Knip and the TypeSc
 
 ## Questions for the owner
 
-1. **Human review page.** Commit `d15b5db` deleted the review queue page, so no one can confirm or override a triage decision in the UI. The API still works. `improvement.md` lists human review as something to preserve. Was this intended?
+1. **Human review page.** Commit `d15b5db` deleted the review queue page, so no one can confirm or override a triage decision in the UI. The API still works. `improvement.md` lists human review as something to preserve. **Answered 2026-12-15: the removal was intended.**
 2. **Data retention.** The `ve.cleanup_retention` task exists, but nothing in the repository schedules it. Unless it is run elsewhere, cached pages (30 days) and finished research (365 days) are never deleted. Scheduling it would permanently delete research older than a year, so it needs an explicit decision.

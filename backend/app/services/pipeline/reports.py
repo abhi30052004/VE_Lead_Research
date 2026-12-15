@@ -14,7 +14,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 
-from app.schemas.reports import CompanyReport, ReportFinding
+from app.schemas.reports import CompanyReport, ReportFinding, ReportSource
 from app.services.pipeline.report_content import SCORE_LABELS
 
 
@@ -47,6 +47,20 @@ def _decision_lines(report: CompanyReport) -> list[str]:
     if triage.override_reason:
         lines.append(f"Human review reason — {triage.override_reason}")
     return lines
+
+
+def _source_counts(report: CompanyReport) -> str:
+    totals = report.source_summary
+    if totals is None:
+        return "Source attempts were not recorded for this run."
+    return (f"Sources attempted: {totals.attempted} · Successful: {totals.successful} · Partial: {totals.partial} · "
+            f"Restricted: {totals.restricted} · Failed: {totals.failed} · Nothing found: {totals.not_found} · "
+            f"Verified evidence sources: {totals.verified_evidence}")
+
+
+def _source_line(source: ReportSource) -> str:
+    return (f"{source.category} · {source.collection_method} · via {source.provider} · {source.retrieved_at.date().isoformat()} · "
+            f"{status_label(source.status)} · {source.confidence:.0%} confidence")
 
 
 def _md(value: str) -> str:
@@ -86,11 +100,14 @@ def render_markdown_report(report: CompanyReport) -> str:
         for key, label in SCORE_LABELS.items():
             lines.append(f"| {label} | {format(getattr(report.scores, key), 'g') if getattr(report.scores, key) is not None else 'Unassessed'} |")
         lines.append("")
-    for section in report.sections:
+    for section in [*report.sections, *report.intelligence_sections]:
         lines.extend([f"## {section.title}", "", *table(section.findings)])
     lines.extend(["## Cross-verification", "", *table(report.verification)])
     if report.score_factors:
         lines.extend(["### Score drivers", "", *table(report.score_factors)])
+    if report.unavailable_sections:
+        lines.extend(["## Information not available", "",
+                      *(f"- **{_md(item.title)}** — {_md(item.reason)}" for item in report.unavailable_sections), ""])
     if report.limitations:
         lines.extend(["## Research limitations", "", *(f"- {_md(item)}" for item in report.limitations), ""])
     if report.important_sources:
@@ -99,6 +116,15 @@ def render_markdown_report(report: CompanyReport) -> str:
             source = sources[ref]
             lines.append(f"- {_md_link(ref, source.url)} — {_md(source.title)} ({status_label(source.status)})")
         lines.append("")
+    if report.sources or report.source_activity:
+        lines.extend(["## Research Sources & Evidence", "", _md(_source_counts(report)), ""])
+    if report.source_activity:
+        lines.extend(["| Source | Category | Status | Calls | Note |", "|---|---|---|---:|---|"])
+        lines.extend(f"| {_md(row.source)} | {_md(row.category)} | {status_label(row.status)} | {row.attempts} | {_md(row.reason or '—')} |"
+                     for row in report.source_activity)
+        lines.append("")
+    if report.sources:
+        lines.extend([*(f"- {_md_link(s.reference, s.url)} — {_md(s.title)} ({_md(_source_line(s))})" for s in report.sources), ""])
     lines.append(f"> {_md(report.disclaimer)}")
     return "\n".join(lines) + "\n"
 
@@ -203,11 +229,15 @@ def render_pdf_report(report: CompanyReport) -> bytes:
         values = [paragraph(f"{format(getattr(report.scores, key), 'g') if getattr(report.scores, key) is not None else 'Unassessed'} / 100", number) for key in SCORE_LABELS]
         story.append(Spacer(1, 4))
         story.append(grid([headings, values], [doc.width / len(headings)] * len(headings)))
-    for section in report.sections:
+    for section in [*report.sections, *report.intelligence_sections]:
         findings_table(section.title, section.findings)
     findings_table("Cross-verification", report.verification)
     if report.score_factors:
         findings_table("Score drivers", report.score_factors)
+    if report.unavailable_sections:
+        story.append(paragraph("Information not available", heading))
+        for item in report.unavailable_sections:
+            story.append(paragraph(f"{item.title} — {item.reason}", caption))
     if report.limitations:
         story.append(paragraph("Research limitations", heading))
         for item in report.limitations:
@@ -217,6 +247,16 @@ def render_pdf_report(report: CompanyReport) -> bytes:
         for ref in report.important_sources:
             source = source_index[ref]
             story.append(Paragraph(f"{link(ref)} — {plain(source.title)} ({status_label(source.status)})", caption))
+    if report.sources or report.source_activity:
+        story.append(paragraph("Research Sources & Evidence", heading))
+        story.append(paragraph(_source_counts(report), caption))
+    if report.source_activity:
+        rows = [[paragraph(cell, header) for cell in ("Source", "Category", "Status", "Note")]]
+        rows.extend([paragraph(cell, caption) for cell in (row.source, row.category, status_label(row.status), row.reason or "—")]
+                    for row in report.source_activity)
+        story.append(grid(rows, [doc.width * share for share in (0.3, 0.2, 0.15, 0.35)]))
+    for source in report.sources:
+        story.append(Paragraph(f"{link(source.reference)} — {plain(source.title)} ({plain(_source_line(source))})", caption))
     story.extend([Spacer(1, 8), paragraph(report.disclaimer, caption)])
 
     def footer(canvas, document) -> None:

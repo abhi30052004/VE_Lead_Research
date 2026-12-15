@@ -146,6 +146,8 @@ def run_final_fact_check(
 
     for sec in report.sections:
         sec.findings = [_check_finding(f, sec.key) for f in sec.findings]
+    for extra in report.intelligence_sections:
+        extra.findings = [_check_finding(f, extra.key) for f in extra.findings]
     report.executive_summary = [_check_finding(f, "executive_summary") for f in report.executive_summary]
     report.verification = [_check_finding(f, "verification") for f in report.verification]
 

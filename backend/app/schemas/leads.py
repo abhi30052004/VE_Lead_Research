@@ -1,17 +1,22 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, Field, field_validator
+
+
+def _default_country(value: object) -> object:
+    """A missing country means "not known": research runs worldwide instead of being refused."""
+    return "WORLDWIDE" if value is None or (isinstance(value, str) and not value.strip()) else value
 
 
 class LeadCreate(BaseModel):
     company_name: str = Field(..., min_length=1, max_length=255)
     website: str | None = Field(default=None, max_length=512)
     business_email: str | None = Field(default=None, max_length=255)
-    country: str = Field(..., min_length=2, max_length=64)
+    country: Annotated[str, BeforeValidator(_default_country)] = Field(default="WORLDWIDE", min_length=2, max_length=64)
     industry: str | None = Field(default=None, max_length=160)
     notes: str | None = Field(default=None, max_length=4000)
     source: str = Field(default="ui", max_length=32)
@@ -50,7 +55,7 @@ class LeadWebhookPayload(BaseModel):
     company_name: str = Field(..., min_length=1, max_length=255)
     website: str | None = Field(default=None, max_length=512)
     business_email: str | None = Field(default=None, max_length=255)
-    country: str = Field(..., min_length=2, max_length=64)
+    country: Annotated[str, BeforeValidator(_default_country)] = Field(default="WORLDWIDE", min_length=2, max_length=64)
     industry: str | None = Field(default=None, max_length=160)
     notes: str | None = Field(default=None, max_length=4000)
     external_event_id: str | None = Field(default=None, max_length=128)

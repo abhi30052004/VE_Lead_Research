@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { mockApi } from './fixtures';
+import report from './report-fixture.json' with { type: 'json' };
 
 test('dashboard is accessible and fits the viewport', async ({ page }, testInfo) => {
   const errors: string[] = [];
@@ -119,4 +120,28 @@ test('Microsoft failed research does not promise automatic queue recovery', asyn
   await expect(page.getByRole('button', { name: 'Retry Job' })).toBeVisible();
   await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '85');
   await expect(page.getByText(/Ended:/)).toBeVisible();
+});
+
+test('report page shows intelligence sections and filterable sources', async ({ page }) => {
+  await mockApi(page);
+  await page.route('**/reports/job-1/json', route => route.fulfill({ json: { success: true, data: report } }));
+  await page.route('**/favicon.ico', route => route.abort());
+  await page.goto('/reports?job_id=job-1');
+  await expect(page.getByRole('heading', { name: 'Leadership' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Research Sources & Evidence' })).toBeVisible();
+  await page.getByText(/^Evidence sources \(/).click();
+  await page.getByLabel('Attempt status').selectOption('FAILED');
+  await expect(page.getByRole('list', { name: 'Sources attempted' }).getByRole('listitem')).toHaveCount(1);
+  expect((await new AxeBuilder({ page }).include('article').analyze()).violations).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('a lead can be submitted without a country', async ({ page }) => {
+  await mockApi(page);
+  await page.goto('/leads');
+  await page.getByRole('button', { name: 'Add Lead', exact: true }).click();
+  await page.getByLabel('Company Name').fill('Example Research');
+  const request = page.waitForRequest(r => r.url().endsWith('/leads') && r.method() === 'POST');
+  await page.locator('#lead-intake-form button[type=submit]').click();
+  expect((await request).postDataJSON()).not.toHaveProperty('country');
 });

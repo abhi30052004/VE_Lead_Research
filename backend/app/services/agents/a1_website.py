@@ -333,6 +333,7 @@ def run_a1_website_investigator(
     all_addresses: list[str] = []
     sections_detected: set[str] = set()
     social_links: dict[str, str] = {}
+    contact_sources: dict[str, str] = {}
     extracted_names: list[str] = []
     merged_json_ld: dict[str, Any] = {}
 
@@ -340,7 +341,7 @@ def run_a1_website_investigator(
         successful = 200 <= page.status_code < 300 and bool(page.text.strip()) and getattr(page, "page_status", "ACCESSIBLE") != "BLOCKED"
         page_jld = getattr(page, "json_ld_org", None) or {}
         if page_jld and not merged_json_ld:
-            merged_json_ld = dict(page_jld)
+            merged_json_ld = {**page_jld, "source_url": page.final_url or page.url}
         if successful and page.title:
             extracted_names.append(page.title.split("|")[0].split("-")[0].strip())
         if successful and (page_jld.get("legalName") or page_jld.get("name")):
@@ -349,6 +350,8 @@ def run_a1_website_investigator(
             all_emails.extend(page.emails)
             all_phones.extend(page.phones)
             all_addresses.extend(getattr(page, "addresses", []) or [])
+            for contact in [*page.emails, *page.phones, *(getattr(page, "addresses", []) or [])]:
+                contact_sources.setdefault(contact, page.final_url or page.url)
             sections_detected.update(getattr(page, "sections_detected", []) or [])
             social_links.update(page.social_links)
         ev = create_evidence(
@@ -382,11 +385,14 @@ def run_a1_website_investigator(
     if domain and settings.enable_historical_checks:
         hist = check_historical_website(db, domain, job_id=job_id)
         if hist.wayback_available or hist.commoncrawl_available:
-            historical_summary = (
-                f"Wayback available={hist.wayback_available} (earliest={hist.wayback_earliest_timestamp or 'unknown'}, "
-                f"latest={hist.wayback_latest_timestamp or 'unknown'}); CommonCrawl available={hist.commoncrawl_available} "
-                f"(collection={hist.commoncrawl_collection or 'none'}, samples={hist.commoncrawl_sample_count})."
-            )
+            parts = []
+            if hist.wayback_available:
+                first, last = (str(stamp or "")[:4] for stamp in (hist.wayback_earliest_timestamp, hist.wayback_latest_timestamp))
+                span = f" from {first}" + (f" to {last}" if last and last != first else "") if first else ""
+                parts.append(f"The Wayback Machine holds copies{span}.")
+            if hist.commoncrawl_available:
+                parts.append(f"Common Crawl holds {hist.commoncrawl_sample_count} sampled page(s) (collection {hist.commoncrawl_collection or 'unknown'}).")
+            historical_summary = " ".join(parts)
             ev_hist = create_evidence(
                 db,
                 company_id=company_id,
@@ -510,6 +516,7 @@ def run_a1_website_investigator(
         extracted_addresses=sorted(set(all_addresses))[:5],
         extracted_phones=sorted(set(all_phones))[:5],
         extracted_emails=sorted(set(all_emails))[:5],
+        contact_sources=contact_sources,
         social_links=social_links,
         authenticity_flags=sorted(set(auth_flags)),
         is_parked=auth["is_parked"],

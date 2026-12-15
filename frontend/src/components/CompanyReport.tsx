@@ -1,7 +1,5 @@
-import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { api, type CompanyReportData, type ReportFinding, type ReportSource } from "../lib/api";
-import { PageLoader } from "./PageLoader";
+import { type CompanyReportData, type ReportFinding, type ReportSource } from "../lib/api";
+import { SourceLink, SourcesEvidence, statusStyles } from "./SourcesEvidence";
 import { TriageBadge } from "./TriageBadge";
 
 const scoreLabels = {
@@ -11,29 +9,6 @@ const scoreLabels = {
   opportunity: "Opportunity",
   research_coverage: "Research coverage",
 } as const;
-
-const statusStyles: Record<ReportFinding["status"], [string, string]> = {
-  VERIFIED: ["Verified", "bg-emerald-50 text-emerald-800"],
-  PARTIALLY_VERIFIED: ["Partially verified", "bg-sky-50 text-sky-800"],
-  CONFLICTING: ["Conflicting", "bg-rose-50 text-rose-800"],
-  INFERRED: ["Inferred", "bg-violet-50 text-violet-800"],
-  UNKNOWN: ["Unknown", "bg-slate-100 text-slate-700"],
-};
-
-function SourceLink({ source, label }: { source: ReportSource; label?: string }) {
-  if (!/^https?:\/\//i.test(source.url)) return <span>{label || source.reference}</span>;
-  return (
-    <a
-      className="break-words text-indigo-700 underline underline-offset-2 hover:text-indigo-900"
-      href={source.url}
-      target="_blank"
-      rel="noreferrer"
-      title={source.title}
-    >
-      {label || source.reference}
-    </a>
-  );
-}
 
 function Findings({ findings, sources }: { findings: ReportFinding[]; sources: Map<string, ReportSource> }) {
   return (
@@ -79,13 +54,6 @@ function Findings({ findings, sources }: { findings: ReportFinding[]; sources: M
 export function CompanyReport({ report }: { report: CompanyReportData }) {
   const sources = new Map(report.sources.map((source) => [source.reference, source]));
   const overview = [report.company.domain, report.company.country, report.company.industry].filter(Boolean).join(" · ");
-  const [showEvidence, setShowEvidence] = useState(false);
-  const evidence = useQuery({
-    queryKey: ["job-evidence", report.job.id],
-    queryFn: () => api.getJobEvidence(report.job.id),
-    enabled: showEvidence && report.sources.length > 0,
-  });
-  const records = new Map(evidence.data?.map((record) => [record.id, record]));
   return (
     <article aria-label="Company Intelligence Report" className="min-w-0 space-y-6 rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
       <header className="space-y-1">
@@ -134,7 +102,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
         )}
       </section>
 
-      {report.sections.map((section) => (
+      {[...report.sections, ...(report.intelligence_sections ?? [])].map((section) => (
         <section key={section.key}>
           <h3 className="mb-2 text-base font-semibold text-slate-900">{section.title}</h3>
           <Findings findings={section.findings} sources={sources} />
@@ -197,6 +165,14 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
           <ul className="list-disc pl-5 text-sm text-slate-700">{report.research_metadata.provider_failures.map((reason) => <li key={reason}>{reason}</li>)}</ul>
         </section>
       )}
+      {!!report.unavailable_sections?.length && (
+        <section>
+          <h3 className="mb-2 text-base font-semibold text-slate-900">Information not available</h3>
+          <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
+            {report.unavailable_sections.map((item) => <li key={item.key}><span className="font-medium">{item.title}:</span> {item.reason}</li>)}
+          </ul>
+        </section>
+      )}
       {report.limitations.length > 0 && (
         <section>
           <h3 className="mb-2 text-base font-semibold text-slate-900">Research limitations</h3>
@@ -216,38 +192,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
           </ul>
         </section>
       )}
-      {report.sources.length > 0 && (
-        <details className="rounded-lg border border-slate-200 p-3" onToggle={(event) => setShowEvidence(event.currentTarget.open)}>
-          <summary className="cursor-pointer font-medium text-slate-900">Source details ({report.sources.length})</summary>
-          {evidence.isLoading && showEvidence && (
-            <div className="mt-2">
-              <PageLoader inline label="Loading evidence records..." />
-            </div>
-          )}
-          {evidence.error && <p role="alert" className="mt-2 text-xs text-rose-700">{evidence.error.message}</p>}
-          <ul className="mt-2 divide-y divide-slate-100 text-sm">
-            {report.sources.map((source) => (
-              <li key={source.reference} className="space-y-1 py-2">
-                <SourceLink source={source} label={`${source.reference} — ${source.title}`} />
-                <p className="break-all text-xs text-slate-600">{source.url}</p>
-                <p className="text-xs text-slate-600">
-                  {statusStyles[source.status][0]} · {source.source_type.replaceAll("_", " ")} · {Math.round(source.confidence * 100)}% source confidence · {source.retrieved_at.slice(0, 10)}
-                </p>
-                {source.evidence_ids.map((id) => {
-                  const record = records.get(id);
-                  return record && (
-                    <details key={id} className="rounded bg-slate-50 p-2 text-xs text-slate-700">
-                      <summary className="cursor-pointer">Evidence record · {record.title}</summary>
-                      <p className="mt-2 break-words">{record.summary}</p>
-                      {record.excerpt && <blockquote className="mt-1 break-words border-l-2 border-slate-200 pl-2">{record.excerpt}</blockquote>}
-                    </details>
-                  );
-                })}
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
+      <SourcesEvidence report={report} />
       <p className="text-xs text-slate-500">{report.disclaimer}</p>
     </article>
   );

@@ -66,7 +66,49 @@ class ReportSection(BaseModel):
     findings: list[ReportFinding]
 
 
+class IntelligenceSection(BaseModel):
+    key: str
+    title: str
+    findings: list[ReportFinding] = Field(min_length=1)
+
+
+class UnavailableSection(BaseModel):
+    key: str
+    title: str
+    reason: str
+
+
+SourceStatus = Literal[
+    "SUCCESS", "PARTIAL", "RESTRICTED", "NOT_FOUND", "NOT_CONFIGURED", "DISABLED", "QUOTA_EXCEEDED", "FAILED",
+]
+
+
+class SourceActivity(BaseModel):
+    """One source this run tried, or could not use."""
+
+    source: str
+    category: str
+    status: SourceStatus
+    attempts: int = 0
+    succeeded: int = 0
+    from_cache: int = 0
+    reason: str | None = None
+
+
+class SourceSummary(BaseModel):
+    attempted: int
+    successful: int
+    partial: int
+    restricted: int
+    failed: int
+    not_found: int
+    verified_evidence: int
+
+
 class ReportSource(BaseModel):
+    category: str = "Other"
+    collection_method: str = "Not recorded"
+    published_at: datetime | None = None
     excerpt: str = ""
     source_role: str = "SUPPORTING_REFERENCE"
     provider: str = "unknown"
@@ -93,6 +135,10 @@ class CompanyReport(BaseModel):
     triage: ReportDecision | None
     important_sources: list[str]
     sources: list[ReportSource]
+    intelligence_sections: list[IntelligenceSection] = Field(default_factory=list)
+    unavailable_sections: list[UnavailableSection] = Field(default_factory=list)
+    source_activity: list[SourceActivity] = Field(default_factory=list)
+    source_summary: SourceSummary | None = None
     financial_intelligence: dict[str, Any] | None = None
     regulatory_news_intelligence: dict[str, Any] | None = None
     validated_claims: list[dict[str, Any]] = Field(default_factory=list)
@@ -108,7 +154,7 @@ class CompanyReport(BaseModel):
         if len(references) != len(self.sources):
             raise ValueError("Source references must be unique")
         findings = self.executive_summary + self.verification + self.score_factors
-        for section in self.sections:
+        for section in [*self.sections, *self.intelligence_sections]:
             findings.extend(section.findings)
         if not references.issuperset(self.important_sources) or any(
             not references.issuperset(finding.references) for finding in findings

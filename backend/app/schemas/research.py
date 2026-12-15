@@ -24,6 +24,7 @@ class WebsiteReport(BaseModel):
     extracted_addresses: list[str] = Field(default_factory=list)
     extracted_phones: list[str] = Field(default_factory=list)
     extracted_emails: list[str] = Field(default_factory=list)
+    contact_sources: dict[str, str] = Field(default_factory=dict)  # email/phone/address -> page it was read from
     social_links: dict[str, str] = Field(default_factory=dict)
     authenticity_flags: list[str] = Field(default_factory=list)
     is_parked: bool = False

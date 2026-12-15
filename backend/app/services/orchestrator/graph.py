@@ -68,6 +68,7 @@ from app.services.pipeline.curator import (
     normalize_source_url,
 )
 from app.services.pipeline.report_content import build_company_report
+from app.services.pipeline.source_activity import collect_source_activity
 from app.services.pipeline.run_scope import current_run_cutoff
 from app.services.pipeline.scoring import compute_deterministic_scores
 from app.services.pipeline.triage import TriageDraft, evaluate_triage
@@ -1530,6 +1531,9 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             # Current execution only: a retried job keeps earlier runs' claims, which must not leak into this report.
             claim_rows = list(db.scalars(select(Claim).where(Claim.job_id == job_uuid, Claim.created_at >= job.started_at)).all())
             provs_used = list(db.scalars(select(AgentRun.provider).where(AgentRun.job_id == job_uuid, AgentRun.provider.is_not(None), AgentRun.created_at >= job.started_at)).all())
+            activity = collect_source_activity(
+                db, job_id=job_uuid, since=job.started_at, evidence=ev_rows, country=company.country, include_inactive=True,
+            )
             fc_outcome = fact_check_and_repair_report(
                 lambda do_edit: build_company_report(
                     db=db,
@@ -1543,6 +1547,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     edit=do_edit,
                     claims=claim_rows,
                     providers_used=provs_used,
+                    source_activity=activity,
                 ),
                 evidence_items=ev_rows,
                 company_id=str(comp_uuid),

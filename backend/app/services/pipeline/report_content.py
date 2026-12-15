@@ -11,7 +11,7 @@ from app.core.security import enforce_legal_safe_language, wrap_untrusted_conten
 from app.db.models import AgentRun, Claim, Company, Conflict, Evidence, Report, ResearchJob, RiskFlag, Scorecard, TriageDecision
 from app.schemas.reports import (
     CompanyReport, ReportCompany, ReportDecision, ReportEditorialSelection, ReportFinding, ReportJob,
-    ReportMetadata, ReportScores, ReportSection, ReportSource, Verification,
+    ReportMetadata, ReportScores, ReportSection, ReportSource, SourceActivity, SourceSummary, Verification,
 )
 from app.schemas.research import (
     BusinessActivityReport,
@@ -26,7 +26,9 @@ from app.services.agents.a6_opportunity import VE_SERVICE_CATALOG
 from app.services.llm import llm_manager
 from app.services.pipeline.curator import normalize_source_url
 from app.services.pipeline.normalization import extract_domain, normalize_company_name
+from app.services.pipeline.report_sections import build_intelligence_sections
 from app.services.pipeline.run_scope import current_run_cutoff
+from app.services.pipeline.source_activity import collect_source_activity
 
 
 DISCLAIMER = "Public-source research for sales decisions. Confirm material gaps and conflicts before acting."
@@ -64,6 +66,42 @@ SCORE_LABELS = {
     "opportunity": "Opportunity",
     "research_coverage": "Research coverage",
 }
+
+
+# source_type prefix -> (category, how it was collected). First match wins.
+_SOURCE_KINDS = (
+    ("official_website", "Website", "Page fetched directly"),
+    ("official_social_link", "Social profile", "Link found on the company website"),
+    ("social_search_", "Social profile", "Search result excerpt"),
+    ("registry_", "Company registry", "Public registry API"),
+    ("rdap_dns_tls", "Domain records", "Domain, DNS and TLS lookup"),
+    ("archive_", "Website history", "Public web archive lookup"),
+    ("financial_search_", "Financial filings", "Search result excerpt"),
+    ("financial_", "Financial filings", "Public filing API"),
+    ("news_gdelt", "News", "Public news index"),
+    ("news_", "News", "Search result excerpt"),
+    ("regulatory_official", "Regulatory notice", "Found by search on an official site"),
+    ("reputation_", "Reputation", "Search result excerpt"),
+    ("wiki", "Public knowledge base", "Public API"),
+    ("search_", "Web search", "Search result excerpt"),
+    ("business_search_", "Web search", "Search result excerpt"),
+)
+
+
+def _source_kind(source_type: str) -> tuple[str, str]:
+    return next(((category, method) for prefix, category, method in _SOURCE_KINDS if source_type.startswith(prefix)),
+                ("Other", "Not recorded"))
+
+
+def _summarise_sources(activity: list[SourceActivity], sources: list[ReportSource]) -> SourceSummary | None:
+    if not activity:
+        return None
+    tried = [row.status for row in activity if row.attempts]
+    return SourceSummary(
+        attempted=len(tried), successful=tried.count("SUCCESS"), partial=tried.count("PARTIAL"),
+        restricted=tried.count("RESTRICTED"), failed=tried.count("FAILED") + tried.count("QUOTA_EXCEEDED"),
+        not_found=tried.count("NOT_FOUND"), verified_evidence=sum(source.status == "VERIFIED" for source in sources),
+    )
 
 
 def clean(text: str) -> str:
@@ -122,9 +160,10 @@ def _source_list(
         registry_match = eid in registry_ids and item.source_type.startswith("registry_") and item.verification_status == "VERIFIED"
         official_link = eid in verified_profile_ids and item.source_type == "official_social_link"
         domain_check = item.source_type == "rdap_dns_tls" and domain in (item.title.casefold() + item.url.casefold()) and bool(domain)
+        archive_check = item.source_type == "archive_wayback_commoncrawl" and bool(domain) and domain in (item.title.casefold() + item.url.casefold())
         published_page = item.source_type == "official_website" and (official_host or (not domain and named))
         if re.match(r"^(?:404(?:\b|_)|page not found\b)", item.title.strip(), re.I) or not (
-            official_host or domain_check or official_link or registry_match or named
+            official_host or domain_check or archive_check or official_link or registry_match or named
         ):
             excluded += 1
             continue
@@ -137,12 +176,14 @@ def _source_list(
                 else "PARTIALLY_VERIFIED"
             )
         if key not in groups:
+            category, method = _source_kind(item.source_type)
             groups[key] = ReportSource(
                 reference=f"S{len(groups) + 1}", title=clean(item.title) or host, url=item.url,
                 source_type=item.source_type, status=status, confidence=item.confidence,
                 retrieved_at=item.retrieved_at, evidence_ids=[eid],
                 excerpt=item.excerpt or "", source_role=getattr(item, "source_role", None) or "SUPPORTING_REFERENCE",
                 provider=getattr(item, "provider", None) or "unknown",
+                category=category, collection_method=method, published_at=item.published_at,
             )
         else:
             groups[key].evidence_ids.append(eid)
@@ -208,7 +249,7 @@ def build_company_report(
     *, company: Company, job: ResearchJob, scorecard: Scorecard | None, triage: TriageDecision | None,
     evidence_items: list[Evidence], conflicts: list[Conflict], risk_flags: list[RiskFlag], edit: bool = False,
     claims: list[Claim] | None = None, providers_used: list[str] | None = None,
-    db: Session | None = None,
+    db: Session | None = None, source_activity: list[SourceActivity] | None = None,
 ) -> CompanyReport:
     partial = job.partial_results or {}
     website = WebsiteReport.model_validate(partial.get("a1_website") or {})
@@ -277,8 +318,10 @@ def build_company_report(
         grouped["reputation"].append(finding(row.platform.replace("_", " ").title(), detail, "PARTIALLY_VERIFIED", [row.evidence_id]))
     if not profiles:
         grouped["reputation"].append(finding("Public profiles", "No attributable public profile was verified."))
+    # Reviews and news have their own sections below.
+    sectioned = {row.evidence_id for row in reputation.mentions if row.classification in ("CUSTOMER_OPINION", "NEWS_MENTION")}
     for eid in reputation.evidence_ids:
-        if eid in source_index and evidence_by_id[eid].source_type.startswith("reputation_"):
+        if eid not in sectioned and eid in source_index and evidence_by_id[eid].source_type.startswith("reputation_"):
             grouped["reputation"].append(finding("Public mention", evidence_by_id[eid].title, "PARTIALLY_VERIFIED", [eid]))
 
     business_ids = [eid for eid in business.evidence_ids if eid in website_ids]
@@ -406,6 +449,12 @@ def build_company_report(
     if job.status == "PARTIAL":
         limitations.append("Some research stages could not be completed.")
     sections = [ReportSection(key=key, title=title, findings=_deduplicate(grouped[key])) for key, title in CATEGORIES]
+    intelligence, unavailable = build_intelligence_sections(
+        company=company, website=website, registry=registry, reputation=reputation, business=business,
+        financial=financial, reg_news=reg_news, finding=finding, source_index=source_index,
+        evidence_by_id=evidence_by_id, website_ids=website_ids, registry_ids=registry_citations,
+        supporting_pages=supporting_pages,
+    )
     candidates = _deduplicate(grouped["registry"] + grouped["website"][:1] + checks[:2] + grouped["business"] + grouped["risk"])[:16]
     highlights = _editorial_summary(
         candidates,
@@ -465,6 +514,8 @@ def build_company_report(
         regulatory_news_intelligence=reg_news.model_dump(mode="json") if reg_news is not None else None,
         validated_claims=validated_claims_out,
         research_metadata=metadata_out,
+        intelligence_sections=intelligence, unavailable_sections=unavailable,
+        source_activity=source_activity or [], source_summary=_summarise_sources(source_activity or [], sources),
         limitations=list(dict.fromkeys(limitations)), disclaimer=DISCLAIMER,
     )
 
@@ -487,11 +538,15 @@ def load_company_report(db: Session, job: ResearchJob, company: Company) -> Comp
     scorecard = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id)) if finalized else None
     claims = list(db.scalars(select(Claim).where(Claim.job_id == job.id, Claim.created_at >= cutoff))) if current else []
     provs = list(db.scalars(select(AgentRun.provider).where(AgentRun.job_id == job.id, AgentRun.provider.is_not(None), AgentRun.created_at >= cutoff))) if current else []
+    evidence = list(db.scalars(select(Evidence).where(Evidence.job_id == job.id, Evidence.retrieved_at >= cutoff))) if current else []
     return build_company_report(
         company=company, job=job, scorecard=scorecard, triage=decision,
-        evidence_items=list(db.scalars(select(Evidence).where(Evidence.job_id == job.id, Evidence.retrieved_at >= cutoff))) if current else [],
+        evidence_items=evidence,
         conflicts=list(db.scalars(select(Conflict).where(Conflict.job_id == job.id, Conflict.created_at >= cutoff))) if current else [],
         risk_flags=list(db.scalars(select(RiskFlag).where(RiskFlag.job_id == job.id, RiskFlag.created_at >= cutoff))) if current else [],
         claims=claims,
         providers_used=provs,
+        source_activity=collect_source_activity(
+            db, job_id=job.id, since=cutoff, evidence=evidence, country=company.country, include_inactive=False,
+        ) if current else [],
     )
