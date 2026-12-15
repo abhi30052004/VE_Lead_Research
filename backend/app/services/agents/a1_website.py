@@ -79,17 +79,35 @@ def _is_official_candidate(url: str) -> bool:
 
 # Independent pointers to a company's own site (not search guesses).
 _POINTER_SOURCES = {"wikidata", "lead_input", "email_domain"}
+_LEAD_SOURCES = {"lead_input", "email_domain"}
+
+
+def _is_ambiguous(entity_resolution: EntityResolutionResult | None) -> bool:
+    return bool(entity_resolution and entity_resolution.status == "AMBIGUOUS")
+
+
+def _validated_domains(entity_resolution: EntityResolutionResult | None) -> tuple[set[str], set[str]]:
+    """Domains entity resolution accepted, and domains it opened and found not to name the company."""
+    validations = entity_resolution.website_validations if entity_resolution else []
+    accepted = {v.registered_domain for v in validations if v.accepted and v.registered_domain}
+    rejected = {
+        v.registered_domain for v in validations
+        if v.fetched and not v.accepted and not v.name_present and v.registered_domain
+    }
+    return accepted, rejected - accepted
 
 
 def _unfetched_pointer_site(entity_resolution: EntityResolutionResult | None) -> str | None:
     """Highest-ranked knowledge-base/lead website that entity resolution could not fetch (e.g. bot-blocked 403).
 
-    A candidate that was fetched and then failed ownership checks is never reused here.
+    A candidate that was fetched and then failed ownership checks is never reused here. When the identity is
+    ambiguous, a knowledge-base site may belong to a same-name company, so only the lead's own pointers count.
     """
     if not entity_resolution:
         return None
+    allowed = _LEAD_SOURCES if _is_ambiguous(entity_resolution) else _POINTER_SOURCES
     for v in entity_resolution.website_validations:  # already in rank order
-        if v.fetched or not (set(v.sources) & _POINTER_SOURCES):
+        if v.fetched or not (set(v.sources) & allowed):
             continue
         url = normalize_website_url(v.url)
         if url:
@@ -185,19 +203,27 @@ def run_a1_website_investigator(
             discovered_url = pointer_site
             target_url = pointer_site
             limitations.append(
-                f"Using knowledge-base website {pointer_site}; it could not be fetched during entity resolution "
+                f"Using website {pointer_site} from the lead or knowledge base; it could not be fetched during entity resolution "
                 "(blocked or unreachable), so ownership is not validated."
             )
 
     if not target_url:
         country_hint = "" if country.strip().upper() in ("WORLDWIDE", "GLOBAL", "") else f" {country.strip()}"
-        try:
-            hits = search_web_public(db, f'"{company_name}"{country_hint} official website', job_id=job_id, max_results=5)
-        except SearchUnavailable:
-            hits = []
-            limitations.append("Public search unavailable; official website remains unknown.")
+        hits = []
+        if _is_ambiguous(entity_resolution):
+            limitations.append(
+                "Public sources do not agree on which company this is, so no website was chosen from search results. "
+                "Supply the company's website or registration number to continue."
+            )
+        else:
+            try:
+                hits = search_web_public(db, f'"{company_name}"{country_hint} official website', job_id=job_id, max_results=5)
+            except SearchUnavailable:
+                limitations.append("Public search unavailable; official website remains unknown.")
+        accepted, rejected = _validated_domains(entity_resolution)
+        hits = sorted(hits, key=lambda h: normalize_domain_psl(h.url).get("registered_domain") not in accepted)
         for hit in hits:
-            if _is_official_candidate(hit.url):
+            if _is_official_candidate(hit.url) and normalize_domain_psl(hit.url).get("registered_domain") not in rejected:
                 discovered_url = _homepage_url(hit.url)
                 target_url = discovered_url
                 ev = create_evidence(
@@ -218,7 +244,8 @@ def run_a1_website_investigator(
                 evidence_ids.append(str(ev.id))
                 break
         if not target_url:
-            limitations.append("No website was supplied and public search did not surface a clear official domain.")
+            if not _is_ambiguous(entity_resolution):
+                limitations.append("No website was supplied and public search did not surface a clear official domain.")
             return (
                 WebsiteReport(
                     supplied_url=supplied_website,

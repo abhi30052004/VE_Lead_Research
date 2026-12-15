@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -38,6 +39,9 @@ class _StubSession:
 
     def scalar(self, *_args, **_kwargs) -> None:
         return None
+
+    def scalars(self, *_args, **_kwargs) -> SimpleNamespace:
+        return SimpleNamespace(all=lambda: [])
 
 
 def test_search_tavily_first_and_disabled_legacy_provider(

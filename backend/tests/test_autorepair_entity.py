@@ -6,6 +6,7 @@ All providers are stubbed; no network or database access. Fixtures use generic p
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 
 import pytest
 
@@ -30,6 +31,9 @@ class _Stub:
 
     def scalar(self, *_a, **_k):
         return None
+
+    def scalars(self, *_a, **_k):
+        return SimpleNamespace(all=lambda: [])
 
 
 def _claim(value):

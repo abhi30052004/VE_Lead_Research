@@ -42,6 +42,9 @@ class _StubSession:
     def flush(self) -> None:
         pass
 
+    def scalar(self, *_args, **_kwargs) -> None:
+        return None
+
     def scalars(self, *_args, **_kwargs) -> _StubResult:
         return _StubResult(self.evidence_rows)
 

@@ -41,6 +41,9 @@ class _StubSession:
     def scalar(self, *_args, **_kwargs) -> None:
         return None
 
+    def scalars(self, *_args, **_kwargs) -> SimpleNamespace:
+        return SimpleNamespace(all=lambda: [])
+
 
 @pytest.fixture(autouse=True)
 def _no_live_knowledge_base(monkeypatch: pytest.MonkeyPatch) -> None:

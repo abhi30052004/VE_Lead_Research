@@ -390,7 +390,8 @@ def run_archetype_benchmark() -> list[dict]:
 
             t0 = time.perf_counter()
             w_rep, pages = run_a1_website_investigator(
-                db, company_id=company_id, job_id=job_id, company_name=case["name"], country=case["country"], supplied_website=target_site
+                db, company_id=company_id, job_id=job_id, company_name=case["name"], country=case["country"], supplied_website=target_site,
+                entity_resolution=er_res,
             )
             agent_times["A1_WEBSITE"] = int((time.perf_counter() - t0) * 1000)
 

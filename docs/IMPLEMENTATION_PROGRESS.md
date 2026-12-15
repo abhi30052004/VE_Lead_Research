@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-15. Branch: `improve/batch-1`. Checkpoint commit: `ab8bacf` (docs only); last code before this work: `d15b5db`.
 
-**To resume:** read this file, then start at "Next batches". Batch 1 is commit `ad6982e`. Batch 2 is the commit after it. The edits to `frontend/src/components/Layout.tsx` and `frontend/src/index.css` belong to the user and are not part of this work.
+**To resume:** read this file, then start at "Next batches". Batch 1 is commit `ad6982e`. Batch 2 is commit `d104e4f`. Batch 3 is the commit after it, or uncommitted if there is none. The edits to `frontend/src/components/Layout.tsx` and `frontend/src/index.css` belong to the user and are not part of this work.
 
 Status values: VERIFIED_COMPLETE, PARTIALLY_IMPLEMENTED, PENDING, FAILED, BLOCKED, NOT_APPLICABLE. "Verified" below means covered by offline regression tests. No live research job has been run.
 
@@ -79,13 +79,41 @@ No accuracy gain is claimed. The benefit is fewer repeated calls and correct dat
 - In standard depth, a lead with no known website can use its whole initial search allowance before A7, which then skips its funding search and says so in the report's limitations.
 - A worker that crashes during a provider call leaves one unit reserved. It keeps counting towards that month's quota.
 
+## Batch 3: ambiguous companies, duplicate evidence and planned searches
+
+Tests are in `backend/tests/test_improve_batch3.py`, using mocked providers and the same temporary SQLite file as batch 2.
+
+| ID | Requirement | Status | Files | Defect found | Correction |
+|---|---|---|---|---|---|
+| PIPE-14 | Ambiguous company does not get a guessed website | VERIFIED_COMPLETE | `a1_website.py`, `quality_gate.py`, `research_planner.py` | With no known website, A1 took the first search result even when the identity was ambiguous, and could take a site entity resolution had opened and found not to name the company | Ambiguous: only a website or corporate email domain from the lead is used. Otherwise sites that do not name the company are skipped and a validated site is preferred |
+| PIPE-15 | One row per observation | VERIFIED_COMPLETE | `base.py`, `a2_legal.py`, `entity_resolver.py` | Entity resolution and A1/A2 each stored the same homepage, registry record and search result | Same job run, URL, source type, status and excerpt returns the existing row. Any difference is still stored separately |
+| PIPE-17 | Planned A4 searches run | VERIFIED_COMPLETE | `a4_business.py`, `graph.py`, `research_planner.py` | Planner reserved searches for A4 and could call Groq for more, but A4 never searched | A4 runs them from its reserved units. Only independent pages with the full company name or official domain are kept, at most 4. A failed search is listed under missing information |
+
+### Results
+
+| Check | Before | After |
+|---|---|---|
+| Backend tests | 273 passed, 27 skipped | 294 passed, 27 skipped |
+| New tests run on batch 2 code | 12 of 21 fail; the other 9 check behaviour that must not change | 21 pass |
+| 11-archetype mocked benchmark: evidence rows / duplicates | 70 / 23 | 52 / 6 |
+| "Apex Solutions" (ambiguous) website | `example.com` | None |
+| 11-archetype average coverage, triage tiers | 73.6 | 73.6, no tier changed |
+| 100-company mocked benchmark | 67.8 average coverage | 67.8, all other metrics unchanged |
+
+The archetype script now passes the entity result to A1, as the real workflow does. Both columns use that version. The 6 remaining duplicates are one URL returned for searches with different purposes, which the source type keeps apart. The benchmark does not cover planned A4 searches; only the tests do.
+
+### Behaviour changes to know about
+
+- Ambiguous leads without a website now get a thinner report that asks for the website or registration number.
+- An unresolved (not ambiguous) company can still get a website from search if the page names the company but ownership is not proven.
+- Shared rows keep the first agent's name, so filtering evidence by `A2_LEGAL` or `A1_WEBSITE` can miss a row stored by `ENTITY_RESOLVER`.
+- Deep research now uses at least one more search per job. Standard research no longer asks Groq for extra queries, which keeps one search for A7.
+- Saving evidence now makes two extra database reads per row. The effect on Neon has not been measured.
+
 ## Next batches
 
 | ID | Requirement | Status | Notes |
 |---|---|---|---|
-| PIPE-17 | Planned A4 searches never run | PENDING | In deep mode the planner reserves searches for A4, and may call Groq to suggest more, but A4 does not search. Unused units are now returned to the pool |
-| PIPE-14 | Ambiguous entity still picks up a website | PENDING | "Apex Solutions" archetype ends on `example.com` |
-| PIPE-15 | Duplicate evidence rows | PENDING | 23 of 70 rows in the corrected archetype run |
 | PIPE-16 | Quota charged for failed Tavily/Groq calls | PENDING | Code comments show this is deliberate; the skipped test expects the opposite. Recommend keeping the code and fixing the test |
 | E2E-1 | Playwright suite | FAILED | 7 of 12 failed in the previous run; not rerun |
 | CLEAN-1 | Code cleanup (Step 6) | PENDING | |

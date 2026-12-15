@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -43,6 +44,9 @@ class _StubSession:
 
     def scalar(self, *_args, **_kwargs) -> None:
         return None
+
+    def scalars(self, *_args, **_kwargs) -> SimpleNamespace:
+        return SimpleNamespace(all=lambda: [])
 
 
 def test_a1_identity_comparison_and_failure_classifications(monkeypatch: pytest.MonkeyPatch) -> None:

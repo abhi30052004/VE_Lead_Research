@@ -9,10 +9,14 @@ from sqlalchemy.orm import Session
 from app.core.security import enforce_legal_safe_language, wrap_untrusted_content
 from app.db.models import Evidence
 from app.schemas.research import BusinessActivityReport, LegalReport, ReputationReport, WebsiteReport
-from app.services.agents.base import filter_valid_evidence_ids
+from app.services.agents.base import create_evidence, filter_valid_evidence_ids
 from app.services.llm import llm_manager
-from app.services.pipeline.curator import CuratedSource
+from app.services.orchestrator.budget_manager import SharedResearchBudget
+from app.services.pipeline.curator import CuratedSource, normalize_source_url, score_entity_relevance
+from app.services.pipeline.normalization import normalize_domain_psl
 from app.services.providers.crawl import CrawledPage
+from app.services.providers.search import SearchUnavailable, search_web_public
+from app.services.providers.source_roles import permitted_search_hit
 
 _CAPABILITY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "Software & SaaS": ("software", "saas", "platform", "application", "cloud", "api", "enterprise"),
@@ -249,6 +253,65 @@ def _extract_deterministic_business_intel(
     )
 
 
+_MAX_PLANNED_SEARCH_SOURCES = 4
+
+
+def _run_planned_searches(
+    db: Session,
+    *,
+    company_id: uuid.UUID,
+    job_id: uuid.UUID,
+    company_name: str,
+    official_domain: str | None,
+    queries: list[str],
+    budget: SharedResearchBudget,
+    known_urls: set[str],
+) -> tuple[list[Evidence], list[str]]:
+    """Run the searches the planner held for A4. Returns new evidence and notes about searches that failed."""
+    found: list[Evidence] = []
+    notes: list[str] = []
+    own_domain = normalize_domain_psl(official_domain or "").get("registered_domain")
+    for query in queries:
+        if not budget.acquire_search(query, agent="A4_BUSINESS"):
+            continue
+        try:
+            hits = search_web_public(db, query, job_id=job_id, max_results=5)
+        except SearchUnavailable:
+            notes.append("Client, project and hiring search could not be run (public search unavailable)")
+            break
+        for hit in hits:
+            url_key = normalize_source_url(hit.url)
+            if len(found) >= _MAX_PLANNED_SEARCH_SOURCES or url_key in known_urls:
+                continue
+            # The company's own pages are self-reported and come from the crawl, not from search snippets.
+            if own_domain and normalize_domain_psl(hit.url).get("registered_domain") == own_domain:
+                continue
+            relevance, _, _ = score_entity_relevance(
+                company_name=company_name, official_domain=official_domain, title=hit.title, url=hit.url, text=hit.snippet
+            )
+            # 0.9 = full company name or official domain present; a partial name match is not enough.
+            if relevance < 0.9 or not hit.snippet or not permitted_search_hit(hit.url, hit.provider):
+                continue
+            known_urls.add(url_key)
+            found.append(
+                create_evidence(
+                    db,
+                    company_id=company_id,
+                    job_id=job_id,
+                    agent="A4_BUSINESS",
+                    title=hit.title or "Public business activity result",
+                    summary=hit.snippet[:350],
+                    url=hit.url,
+                    source_type=f"business_search_{hit.provider}",
+                    excerpt=hit.snippet,
+                    verification_status="PARTIALLY_VERIFIED",
+                    confidence=0.6,
+                    related_score_factor="business_activity",
+                )
+            )
+    return found, notes
+
+
 def run_a4_business_investigator(
     db: Session,
     *,
@@ -263,10 +326,12 @@ def run_a4_business_investigator(
     valid_evidence_ids: set[str],
     legal_report: LegalReport | None = None,
     reputation_report: ReputationReport | None = None,
+    planned_queries: list[str] | None = None,
+    budget: SharedResearchBudget | None = None,
 ) -> tuple[BusinessActivityReport, str, str, int]:
     """
     A4 Business Intelligence Investigator:
-    Uses existing collected evidence first (website + curated + registry + reputation + archive)
+    Uses existing collected evidence (website + curated + registry + reputation + archive) plus planned searches
     to extract structured metadata deterministically, synthesize grounded activity via LLM when available,
     distinguish self-reported vs corroborated facts, and enforce evidence-ID citations.
     """
@@ -294,9 +359,26 @@ def run_a4_business_investigator(
         if source.excerpt
         and (
             source.url in allowed_urls
-            or source.source_type.startswith(("registry_", "reputation_", "social_", "official_social", "rdap_", "archive_", "wikipedia", "wikidata"))
+            or source.source_type.startswith(("registry_", "reputation_", "social_", "official_social", "rdap_", "archive_", "wikipedia", "wikidata", "business_search_"))
         )
-    ][:14]
+    ]
+    planned_sources = [s for s in inputs if s.source_type.startswith("business_search_")]
+    search_notes: list[str] = []
+    if planned_queries and budget is not None and company_id and job_id:
+        new_sources, search_notes = _run_planned_searches(
+            db,
+            company_id=company_id,
+            job_id=job_id,
+            company_name=company_name,
+            official_domain=website_report.domain,
+            queries=planned_queries,
+            budget=budget,
+            known_urls={normalize_source_url(s.url) for s in inputs},
+        )
+        planned_sources += new_sources
+    planned_sources = planned_sources[:_MAX_PLANNED_SEARCH_SOURCES]
+    other_sources = [s for s in inputs if not s.source_type.startswith("business_search_")]
+    inputs = other_sources[: 14 - len(planned_sources)] + planned_sources
     input_ids = {str(source.id) for source in inputs}
 
     primary_sources = [s for s in inputs if s.source_type == "official_website"]
@@ -313,6 +395,7 @@ def run_a4_business_investigator(
         primary_sources=primary_sources,
         independent_sources=independent_sources,
     )
+    det_report.missing_information.extend(search_notes)
 
     if not inputs:
         return det_report, "disabled", "deterministic", 0
@@ -371,6 +454,8 @@ def run_a4_business_investigator(
                 rep.operating_regions = det_report.operating_regions
             if not rep.missing_information:
                 rep.missing_information = det_report.missing_information
+            elif search_notes:
+                rep.missing_information = list(dict.fromkeys([*rep.missing_information, *search_notes]))
             rep.identity_consistency_notes = enforce_legal_safe_language(rep.identity_consistency_notes)
             rep.model_used = f"{llm_res.provider}:{llm_res.model}"
             return rep, llm_res.provider, llm_res.model, llm_res.tokens_used

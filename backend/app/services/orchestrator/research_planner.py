@@ -159,6 +159,18 @@ def create_research_plan(
                     rationale=f"Verify resolved domain '{target_domain}' DNS/TLS/RDAP and crawl up to {page_budget} pages.",
                 )
             )
+    elif entity_resolution.status == "AMBIGUOUS":
+        tasks.append(
+            ResearchTask(
+                task_id="task-website-discover",
+                category="website",
+                agent="A1_WEBSITE",
+                priority=1,
+                allocated_budget_units=0,
+                status="SKIPPED",
+                rationale="Company identity is ambiguous; only a website supplied with the lead is checked.",
+            )
+        )
     else:
         _add_search_task(
             "task-website-discover",
@@ -237,7 +249,14 @@ def create_research_plan(
 
     # 6. Optional LLM Query Refinement (strictly additive queries only, never alters rules/budgets)
     llm_refined: list[str] = []
-    if enable_llm_refinement and norm_depth in ("standard", "deep") and budget.can_spend("llm", 1) and budget.can_spend("search", 1):
+    # Standard depth has no planned A7 task, so leave one unit for its funding search.
+    search_reserve = 0 if norm_depth == "deep" else 1
+    if (
+        enable_llm_refinement
+        and norm_depth in ("standard", "deep")
+        and budget.can_spend("llm", 1)
+        and budget.can_spend("search", 1 + search_reserve)
+    ):
         try:
             budget.spend("llm", 1)
             llm_res = llm_manager.generate_structured(
@@ -262,7 +281,7 @@ def create_research_plan(
             if llm_res.available and isinstance(llm_res.parsed, QueryRefinementOutput):
                 for q in llm_res.parsed.additional_queries[:2]:
                     clean_q = " ".join((q or "").strip().split())
-                    if clean_q and not budget.is_duplicate_or_failed(clean_q) and budget.can_spend("search", 1):
+                    if clean_q and not budget.is_duplicate_or_failed(clean_q) and budget.can_spend("search", 1 + search_reserve):
                         llm_refined.append(clean_q)
                         _add_search_task(
                             f"task-refined-{len(llm_refined)}",

@@ -138,7 +138,7 @@ def test_held_unit_survives_until_its_agent_runs():
 
 def test_unused_allocations_return_to_the_pool():
     budget = SharedResearchBudget(depth="standard", search_total=3)
-    budget.allocate_search("A4_BUSINESS")  # A4 never searches
+    budget.allocate_search("A4_BUSINESS")
     budget.release_allocations(keep=("A7_FINANCIAL", "A8_REGULATORY"))
     assert budget.acquire_search("acme funding", agent="A7_FINANCIAL")
 

@@ -87,10 +87,12 @@ def evaluate_research_quality_gate(
         reasons.append(f"Entity resolution is {entity_resolution.status} (confidence={entity_resolution.confidence:.2f}).")
 
     # 2. Required research categories
+    # A1 does not pick a website from search while the identity is ambiguous, so only a known URL is worth retrying.
+    can_discover_website = search_configured and not (entity_resolution and entity_resolution.status == "AMBIGUOUS")
     if not website_report.reachable:
         missing_categories.append("website")
         if website_report.http_status not in (401, 403, 429) and website_report.access_status not in ("BLOCKED", "RESTRICTED") and (
-            search_configured or website_report.supplied_url or website_report.discovered_url
+            can_discover_website or website_report.supplied_url or website_report.discovered_url
         ):
             stages_to_retry.append("a1_website")
     if legal_report.coverage_status == "COVERED" and legal_report.lookup_outcome == "REGISTRY_UNAVAILABLE":

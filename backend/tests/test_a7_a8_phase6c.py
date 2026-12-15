@@ -43,6 +43,9 @@ class _StubSession:
     def scalar(self, *_args, **_kwargs) -> None:
         return None
 
+    def scalars(self, *_args, **_kwargs) -> SimpleNamespace:
+        return SimpleNamespace(all=lambda: [])
+
 
 def test_a7_unavailable_financial_data_and_labeled_size_estimate(monkeypatch: pytest.MonkeyPatch) -> None:
     provider_manager.reset_runtime_guards()

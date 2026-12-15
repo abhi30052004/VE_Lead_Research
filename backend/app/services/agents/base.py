@@ -3,14 +3,41 @@ from __future__ import annotations
 import hashlib
 import uuid
 from datetime import datetime, timezone
+from typing import Any
 from urllib.parse import urlparse
 from app.services.providers.source_roles import classify_source
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.security import enforce_legal_safe_language, sanitize_untrusted_text
-from app.db.models import Evidence
+from app.db.models import Evidence, ResearchJob
 from app.services.pipeline.curator import is_source_stale, normalize_source_url, rank_source_authority
+from app.services.pipeline.run_scope import current_run_cutoff
+
+
+def registry_excerpt(res: Any) -> str:
+    """One wording for a registry record, so entity resolution and A2 share a single evidence row."""
+    return (
+        f"Legal name: {res.legal_name or 'N/A'} | Record ID: {res.registration_number or 'N/A'} | "
+        f"Status: {res.legal_status or 'N/A'} | Address: {res.registered_address or 'N/A'}"
+    )
+
+
+def _same_evidence_this_run(
+    db: Session, *, job_id: uuid.UUID, normalized_url: str, source_type: str, verification_status: str, excerpt: str
+) -> Evidence | None:
+    """A row already holding this exact observation. Any difference in content or status is new evidence."""
+    stmt = select(Evidence).where(Evidence.job_id == job_id, Evidence.normalized_url == normalized_url)
+    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
+    if job is not None:
+        # Rows from before a retry belong to the earlier run's audit trail.
+        stmt = stmt.where(Evidence.retrieved_at >= current_run_cutoff(job))
+    wanted = (normalized_url, source_type, verification_status, excerpt)
+    for row in db.scalars(stmt).all():
+        if (row.normalized_url, row.source_type, row.verification_status, row.excerpt) == wanted:
+            return row
+    return None
 
 
 def create_evidence(
@@ -34,12 +61,24 @@ def create_evidence(
     provider: str | None = None,
     entity_matches: bool = True,
 ) -> Evidence:
-    """Persist an immutable, job-versioned Evidence record."""
+    """Persist an immutable, job-versioned Evidence record, or return the one this run already has."""
     if not entity_matches:
         raise ValueError("Evidence belongs to an unrelated legal entity")
     safe_summary = enforce_legal_safe_language(sanitize_untrusted_text(summary, max_len=1500))
     safe_excerpt = sanitize_untrusted_text(excerpt, max_len=1200)
     content_hash = hashlib.sha256(f"{url}|{title}|{safe_excerpt}".encode("utf-8")).hexdigest()
+    normalized_url = normalize_source_url(url)[:1024]
+
+    existing = _same_evidence_this_run(
+        db, job_id=job_id, normalized_url=normalized_url, source_type=source_type[:64],
+        verification_status=verification_status, excerpt=safe_excerpt,
+    )
+    if existing is not None:
+        if existing.published_at is None and published_at is not None:
+            existing.published_at = published_at
+            existing.is_stale = is_source_stale(published_at)
+            db.flush()
+        return existing
 
     ev = Evidence(
         company_id=company_id,
@@ -63,7 +102,7 @@ def create_evidence(
         related_score_factor=related_score_factor,
         is_primary_source=is_primary_source,
         content_hash=content_hash,
-        normalized_url=normalize_source_url(url)[:1024],
+        normalized_url=normalized_url,
         authority_rank=rank_source_authority(claim_type="general", source_type=source_type, url=url, is_primary_source=is_primary_source),
         is_stale=is_source_stale(published_at),
     )

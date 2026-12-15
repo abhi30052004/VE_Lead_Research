@@ -743,6 +743,11 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             valid_ids = {str(eid) for eid in db.scalars(select(Evidence.id).where(
                 Evidence.job_id == job_uuid, Evidence.retrieved_at >= job.started_at,
             )).all()}
+            budget = _restore_budget(state)
+            planned_queries = [
+                t["query"] for t in (state.get("research_plan") or {}).get("tasks", [])
+                if t.get("agent") == "A4_BUSINESS" and t.get("status") == "PLANNED" and t.get("query")
+            ]
             t0 = time.perf_counter()
             try:
                 rep, prov, model, tokens = run_a4_business_investigator(
@@ -758,6 +763,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     valid_evidence_ids=valid_ids,
                     legal_report=l_rep,
                     reputation_report=r_rep,
+                    planned_queries=planned_queries,
+                    budget=budget,
                 )
                 lat = int((time.perf_counter() - t0) * 1000)
                 _record_agent_run(
@@ -774,7 +781,6 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 )
                 if job:
                     _update_job_progress(db, job, stage="A4_BUSINESS_DONE", progress_pct=72, partial_key="a4_business", partial_value=rep.model_dump())
-                budget = _restore_budget(state)
                 if tokens:
                     budget.record_llm_call()
                 return {"business_report": rep.model_dump(), "budget_snapshot": budget.snapshot()}
@@ -785,7 +791,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 fallback = BusinessActivityReport()
                 if job:
                     _update_job_progress(db, job, stage="A4_BUSINESS_FAILED", progress_pct=72, partial_key="a4_business", partial_value=fallback.model_dump())
-                return {"business_report": fallback.model_dump(), "had_failures": True}
+                return {"business_report": fallback.model_dump(), "budget_snapshot": budget.snapshot(), "had_failures": True}
 
     def node_a7_a8(state: ResearchState) -> ResearchState:
         if state.get("cancelled") or not _inputs_changed(state, "website", "legal", "reputation"):

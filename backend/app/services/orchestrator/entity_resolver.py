@@ -12,7 +12,7 @@ from app.core.security import SSRFError, validate_url_ssrf
 from app.db.models import EntityCandidateRecord
 from app.schemas.research import CanonicalEntity, EntityCandidate, EntityResolutionResult, WebsiteValidation
 from app.services.agents.a1_website import _is_official_candidate
-from app.services.agents.base import create_evidence
+from app.services.agents.base import create_evidence, registry_excerpt
 from app.services.pipeline.identity import (
     any_name_matches,
     normalize_cik,
@@ -407,7 +407,10 @@ def resolve_company_entity(
                         summary=reg_res.match_reasoning or f"Registry match {reg_res.legal_name}",
                         url=reg_res.source_url,
                         source_type=f"registry_{reg_res.registry_name}",
-                        excerpt=f"Legal name: {reg_res.legal_name} | Reg#: {reg_res.registration_number or 'N/A'} | Country: {reg_res.country}",
+                        source_entity=reg_res.legal_name,
+                        target_entity=company_name,
+                        provider=reg_res.registry_name,
+                        excerpt=registry_excerpt(reg_res),
                         verification_status="VERIFIED",
                         confidence=reg_res.match_confidence or 0.8,
                         related_score_factor="entity_resolution",

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Officer, RegistryRecord
 from app.schemas.research import LegalReport, OfficerInfo, WebsiteReport
-from app.services.agents.base import create_evidence
+from app.services.agents.base import create_evidence, registry_excerpt
 from app.services.providers.registry import lookup_company_registry
 
 
@@ -41,10 +41,7 @@ def run_a2_legal_investigator(
             url=res.source_url,
             source_type=f"registry_{res.registry_name}",
             source_entity=res.legal_name, target_entity=company_name, provider=res.registry_name,
-            excerpt=(
-                f"Legal name: {res.legal_name or 'N/A'} | Record ID: {res.registration_number or 'N/A'} | "
-                f"Status: {res.legal_status or 'N/A'} | Address: {res.registered_address or 'N/A'}"
-            ),
+            excerpt=registry_excerpt(res),
             verification_status="VERIFIED",
             confidence=res.match_confidence,
             related_score_factor="legal_registration",
