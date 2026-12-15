@@ -48,6 +48,8 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
+    from alembic.script import ScriptDirectory
+    from app.db.alembic_reconcile import reconcile_unknown_alembic_revision
     from app.db.session import build_connect_args
 
     settings = get_settings()
@@ -60,7 +62,11 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
         connect_args=build_connect_args(url, connect_timeout=settings.db_connect_timeout_seconds, application_name="ve-alembic"),
     )
+    known_revisions = {rev.revision for rev in ScriptDirectory.from_config(config).walk_revisions()}
     with connectable.connect() as connection:
+        reconcile_unknown_alembic_revision(connection, known_revisions)
+        if connection.in_transaction():
+            connection.commit()
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
