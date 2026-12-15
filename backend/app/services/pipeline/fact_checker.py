@@ -7,7 +7,6 @@ from urllib.parse import urlsplit
 
 from app.schemas.reports import CompanyReport, ReportFinding
 from app.services.pipeline.claim_verifier import check_textual_evidence_support, validate_numerical_claim
-from app.services.pipeline.curator import parse_publication_date
 
 
 @dataclass
@@ -170,15 +169,10 @@ def run_final_fact_check(
             report.triage.tier = exp_tier  # type: ignore[assignment]
             report.triage.action = exp_action  # type: ignore[assignment]
 
-    # 3. Check date consistency across validated_claims
-    dates_by_type: dict[str, str] = {}
+    # 3. Surface conflicting claims
     for c in report.validated_claims:
         if c.get("verification_status") == "CONFLICTING":
             issues.append(f"Conflicting claim detected: {c.get('claim_text', c.get('claim_type'))}")
-        if c.get("claim_type") == "incorporation_date" and c.get("normalized_value"):
-            dt = parse_publication_date(str(c["normalized_value"]))
-            if dt:
-                dates_by_type["incorporation_date"] = dt.date().isoformat()
 
     passed = not bool(affected) and not any("Score mismatch" in i or "Triage decision mismatch" in i for i in issues)
     return FactCheckOutcome(

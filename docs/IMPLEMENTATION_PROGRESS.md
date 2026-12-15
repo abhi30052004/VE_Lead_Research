@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-15. Branch: `improve/batch-1`. Checkpoint commit: `ab8bacf` (docs only); last code before this work: `d15b5db`.
 
-**To resume:** read this file, then start at "Next batches". Batch 1 is commit `ad6982e`. Batch 2 is commit `d104e4f`. Batch 3 is commit `6ac05ab`. Batch 4 is commit `b75f722`. Batch 5 is the commit after it, or uncommitted if there is none. The edits to `frontend/src/components/Layout.tsx` and `frontend/src/index.css` belong to the user and are not part of this work.
+**To resume:** read this file, then start at "Next batches". Batch 1 is commit `ad6982e`. Batch 2 is commit `d104e4f`. Batch 3 is commit `6ac05ab`. Batch 4 is commit `b75f722`. Batch 5 is commit `66adf39`. Batch 6 is the commit after it, or uncommitted if there is none. The edits to `frontend/src/components/Layout.tsx` and `frontend/src/index.css` belong to the user and are not part of this work.
 
 Status values: VERIFIED_COMPLETE, PARTIALLY_IMPLEMENTED, PENDING, FAILED, BLOCKED, NOT_APPLICABLE. "Verified" below means covered by offline regression tests. No live research job has been run.
 
@@ -136,13 +136,38 @@ All browser tests use a mocked API. The 2 remaining failures are one issue: the 
 
 One batch 1 test (`test_planner_passes_db_and_job_to_llm`) passed only with the local `.env`, because it relied on a search limit above the default. It now sets its own limit. The whole backend suite also passes without a `.env` file.
 
+## Batch 6: approved removals and website check
+
+| ID | Requirement | Status | Files | Defect found | Correction |
+|---|---|---|---|---|---|
+| CLEAN-2 | Remove unused code (Group A) | VERIFIED_COMPLETE | See cleanup report | Unused imports, functions, schemas, settings and frontend API methods | Removed. No API route changed |
+| CLEAN-3 | Remove Ollama and SearXNG (B1) | VERIFIED_COMPLETE | `config.py`, `llm.py`, `manager.py`, `diagnose_providers.py`, `render.yaml`, `.env.example` | Blocked but still present | Removed; tests check that old settings cannot reactivate them |
+| PIPE-19 | Review sites accepted as official website | VERIFIED_COMPLETE | `a1_website.py`, `entity_resolver.py`, `test_improve_batch6.py` | A1 accepted Trustpilot, BBB, G2, Capterra, Clutch and GoodFirms pages found by search | One shared host list |
+| PIPE-20 | Website legal names ignored by registry lookup | NOT_APPLICABLE | None | Wrongly reported as a bug in batch 5 | Deliberate identity safeguard from `c9d7037`; left as it is |
+
+### Results
+
+| Check | Before | After |
+|---|---|---|
+| Backend tests | 297 passed, 27 skipped | 308 passed, 27 skipped |
+| Frontend unit tests | 13 passed | 13 passed |
+| Playwright, with the owner's uncommitted sidebar edit | 12 of 14 | 12 of 14 |
+| 100-company benchmark (mocked), average coverage | 67.8 | 67.8 |
+| 11-archetype benchmark (mocked) | Batch 3 result | No differences |
+
+All results are mocked or offline. The 2 browser failures are the "Workspace" label contrast issue from batch 4.
+
+### Behaviour changes to know about
+
+- `LLM_PROVIDER=ollama` now fails at startup. The repository's deploy file uses `groq`.
+- `/providers` and `/providers/health` no longer list Ollama or SearXNG, and the LLM status no longer includes `ollama_base_url` or `ollama_model`.
+- Older overview documents such as `CODEBASE_SUMMARY.md` still mention both providers.
+
 ## Next batches
 
 | ID | Requirement | Status | Notes |
 |---|---|---|---|
-| CLEAN-1 | Code cleanup (Step 6) | PARTIALLY_IMPLEMENTED | Inventory done; removals wait for approval |
-| PIPE-19 | Review sites accepted as official website | PENDING | A1 accepts Trustpilot and BBB pages (cleanup report C1) |
-| PIPE-20 | Website legal names ignored by registry lookup | PENDING | `candidate_names` is never used (cleanup report C2) |
+| CLEAN-1 | Code cleanup (Step 6) | PARTIALLY_IMPLEMENTED | Group A, B1 and C1 done. B2 to B4, C3 and C4 wait for approval |
 | REVIEW-1 | Human review page missing | PENDING | Page deleted in `d15b5db`; API still works. Owner to confirm |
 | RET-1 | Retention task not scheduled | PENDING | Would delete research older than 365 days. Owner decision |
 | TOOLS-1 | Tool evaluation (Step 7) | PENDING | |

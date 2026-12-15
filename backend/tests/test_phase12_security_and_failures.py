@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import time
 import uuid
 from pathlib import Path
@@ -138,7 +137,6 @@ def test_infrastructure_failures_handled_gracefully(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(provider_manager, "finalize_reservation", lambda *_a, **_kw: None)
     # 1. Search quota exhausted / all search providers unavailable -> raises SearchUnavailable cleanly
     monkeypatch.setenv("TAVILY_MONTHLY_LIMIT", "0")
-    monkeypatch.setenv("SEARXNG_BASE_URL", "")
     monkeypatch.setattr(
         "app.services.providers.search.httpx.Client",
         lambda **_kw: (_ for _ in ()).throw(httpx.ConnectError("Search unavailable")),

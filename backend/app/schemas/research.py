@@ -199,68 +199,6 @@ class OpportunityReport(BaseModel):
     model_used: str | None = None
 
 
-class EvidenceOut(BaseModel):
-    id: UUID
-    company_id: UUID
-    job_id: UUID
-    agent: str
-    title: str
-    summary: str
-    url: str
-    source_type: str
-    published_at: datetime | None
-    retrieved_at: datetime
-    excerpt: str
-    verification_status: str
-    confidence: float
-    related_score_factor: str | None
-    is_primary_source: bool
-
-
-class ConflictOut(BaseModel):
-    id: UUID
-    field: str
-    values: list[dict[str, Any]]
-    evidence_ids: list[str]
-    confidence: float
-    severity: str
-    description: str
-    resolved: bool
-
-
-class ScoreFactorOut(BaseModel):
-    score_name: str
-    factor: str
-    weight: float
-    contribution: float
-    reasoning: str
-    evidence_ids: list[str]
-    confidence: float
-    missing_info: str | None = None
-
-
-class ScorecardOut(BaseModel):
-    identity_confidence: float
-    credibility: float
-    risk: float
-    opportunity: float
-    research_coverage: float
-    rationale: str
-    missing_information: list[str]
-    factors: list[ScoreFactorOut] = Field(default_factory=list)
-
-
-class TriageOut(BaseModel):
-    tier: Literal["LOW", "MEDIUM", "HIGH"]
-    action: Literal["PROCEED", "REVIEW", "ESCALATE"]
-    insufficient_data: bool
-    rule_fired: str
-    decided_by: str
-    is_override: bool
-    override_reason: str | None = None
-    updated_at: datetime
-
-
 class ReviewOverrideRequest(BaseModel):
     decision: Literal["CONFIRM", "OVERRIDE"]
     tier: Literal["LOW", "MEDIUM", "HIGH"] | None = None
@@ -273,50 +211,11 @@ class FeedbackRequest(BaseModel):
     reason: str = Field(default="", max_length=2000)
 
 
-class AgentRunOut(BaseModel):
-    id: UUID
-    agent: str
-    attempt: int
-    status: str
-    provider: str | None
-    model: str | None
-    latency_ms: int | None
-    tokens_used: int
-    error: str | None
-    result: dict[str, Any] | None
-    created_at: datetime
-    completed_at: datetime | None
-
-
 class ResearchStartRequest(BaseModel):
     company_id: UUID | None = None
     lead_id: UUID | None = None
     depth: str = Field(default="standard", pattern="^(quick|standard|deep)$")
     idempotency_key: str | None = Field(default=None, max_length=128)
-
-
-class ResearchJobDetail(BaseModel):
-    id: UUID
-    company_id: UUID
-    company_name: str
-    company_domain: str | None
-    company_country: str
-    lead_id: UUID | None
-    status: str
-    depth: str
-    progress_pct: int
-    current_stage: str
-    retry_count: int
-    execution_id: str
-    request_id: str
-    error_message: str | None
-    partial_results: dict[str, Any]
-    agent_runs: list[AgentRunOut] = Field(default_factory=list)
-    scorecard: ScorecardOut | None = None
-    triage: TriageOut | None = None
-    started_at: datetime | None
-    completed_at: datetime | None
-    created_at: datetime
 
 
 class EntityCandidate(BaseModel):

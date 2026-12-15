@@ -20,7 +20,6 @@ from app.core.config import get_settings
 
 _password_hasher = PasswordHasher()
 
-VALID_ROLES = ("admin", "manager", "analyst", "viewer", "service")
 ROLE_LEVELS = {
     "viewer": 10,
     "analyst": 20,

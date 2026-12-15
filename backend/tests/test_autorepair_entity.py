@@ -8,7 +8,6 @@ from __future__ import annotations
 import uuid
 from types import SimpleNamespace
 
-import pytest
 
 from app.services.orchestrator import entity_resolver as er
 from app.services.providers import knowledge

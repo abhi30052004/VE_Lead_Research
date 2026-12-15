@@ -27,7 +27,7 @@
    ```bash
    docker compose up -d --build
    ```
-4. Configure Groq as the only LLM. Keep `ENABLE_OLLAMA=false`, `OLLAMA_BASE_URL=`, `OLLAMA_MODEL=` and `ENABLE_DUCKDUCKGO_FALLBACK=false`. Restart API and worker after configuration changes.
+4. Configure Groq as the only LLM. Keep `ENABLE_DUCKDUCKGO_FALLBACK=false`. Old `OLLAMA_*` and `SEARXNG_*` variables are ignored and can be deleted; `LLM_PROVIDER=ollama` now stops startup. Restart API and worker after configuration changes.
 
 ---
 

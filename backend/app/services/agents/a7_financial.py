@@ -4,7 +4,6 @@ import base64
 import re
 import time
 import uuid
-from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -32,7 +31,7 @@ logger = get_logger(__name__)
 _FUNDING_RE = re.compile(r"\b(?:raised|series\s+[a-d]|seed\s+round|funding|acquired|acquisition|ipo|annual\s+report)\b", re.I)
 
 
-def _fetch_sec_company_facts(db: Session, cik_raw: str, user_agent: str, timeout: int, job_id: uuid.UUID | None) -> dict[str, Any] | None:
+def _fetch_sec_company_facts(db: Session, cik_raw: str, job_id: uuid.UUID | None) -> dict[str, Any] | None:
     from app.services.providers.sec import sec_json, financial_metrics
     cik_digits = re.sub(r"\D", "", cik_raw or "")
     if not cik_digits or len(cik_digits) > 10:
@@ -197,8 +196,6 @@ def run_a7_financial_investigator(
         facts = _fetch_sec_company_facts(
             db,
             legal_report.registration_number,
-            settings.sec_edgar_user_agent,
-            settings.provider_timeout_seconds,
             job_id,
         )
         if facts and facts.get("entity_name") and normalize_company_name(facts["entity_name"]) != normalize_company_name(legal_report.legal_name or company_name):

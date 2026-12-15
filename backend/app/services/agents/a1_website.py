@@ -43,7 +43,8 @@ def _parse_iso_dt(raw: str | None) -> datetime | None:
     except Exception:
         return None
 
-_NON_OFFICIAL_HOSTS = {
+# Social, review and directory sites: never a company's own website, whoever supplied the URL.
+THIRD_PARTY_PROFILE_HOSTS = frozenset({
     "linkedin.com",
     "facebook.com",
     "twitter.com",
@@ -55,6 +56,16 @@ _NON_OFFICIAL_HOSTS = {
     "bloomberg.com",
     "glassdoor.com",
     "yelp.com",
+    "bbb.org",
+    "trustpilot.com",
+})
+
+# Also refused when the URL is only a search guess. A lead may legitimately supply one of these (e.g. a council on gov.uk).
+_NON_OFFICIAL_HOSTS = THIRD_PARTY_PROFILE_HOSTS | {
+    "g2.com",
+    "capterra.com",
+    "clutch.co",
+    "goodfirms.co",
     "gleif.org",
     "sec.gov",
     "companieshouse.gov.uk",

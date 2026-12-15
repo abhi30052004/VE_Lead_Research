@@ -344,68 +344,6 @@ def diag_tavily(neon_usage: dict[str, Any]) -> ProviderDiagResult:
         )
 
 
-def diag_searxng(neon_usage: dict[str, Any]) -> ProviderDiagResult:
-    s = get_settings()
-    base = s.searxng_base_url.strip()
-    if not base:
-        return ProviderDiagResult(
-            provider="searxng",
-            intended_category="web_search",
-            status="MISSING_CONFIGURATION",
-            enabled_in_policy=True,
-            config_present=False,
-            quota_status=_quota_label("searxng", neon_usage),
-            request_attempted="skipped (SEARXNG_BASE_URL not configured)",
-            sanitized_endpoint="<unset: SEARXNG_BASE_URL>",
-            fallback_reason="SEARXNG_BASE_URL empty",
-        )
-    endpoint = f"{base.rstrip('/')}/search"
-    t0 = time.perf_counter()
-    try:
-        with httpx.Client(timeout=s.provider_timeout_seconds, trust_env=False) as client:
-            r = client.get(endpoint, params={"q": f'"{DIAG_COMPANY}" official website', "format": "json"})
-            lat = int((time.perf_counter() - t0) * 1000)
-            r.raise_for_status()
-            data = r.json()
-        results = data.get("results") or []
-        urls = [str(it.get("url") or "") for it in results[:5]]
-        has_ms = any("microsoft.com" in u.lower() for u in urls)
-        return ProviderDiagResult(
-            provider="searxng",
-            intended_category="web_search",
-            status="SUCCESS" if results else "EMPTY_RESULT",
-            enabled_in_policy=True,
-            config_present=True,
-            quota_status=_quota_label("searxng", neon_usage),
-            request_attempted=f'GET /search?q="{DIAG_COMPANY}"&format=json',
-            sanitized_endpoint=_sanitize_url(endpoint),
-            http_status=r.status_code,
-            response_time_ms=lat,
-            result_count=len(results),
-            extracted_fields={"urls": urls, "discovered_microsoft_com": has_ms},
-            parsing_success=True,
-            useful_for_category=has_ms,
-        )
-    except Exception as exc:
-        lat = int((time.perf_counter() - t0) * 1000)
-        st, et, ed = _classify_http_error(exc)
-        return ProviderDiagResult(
-            provider="searxng",
-            intended_category="web_search",
-            status=st,
-            enabled_in_policy=True,
-            config_present=True,
-            quota_status=_quota_label("searxng", neon_usage),
-            request_attempted="GET /search",
-            sanitized_endpoint=_sanitize_url(endpoint),
-            http_status=exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None,
-            response_time_ms=lat,
-            parsing_success=False,
-            error_type=et,
-            fallback_reason=ed,
-        )
-
-
 def diag_duckduckgo(neon_usage: dict[str, Any]) -> ProviderDiagResult:
     from bs4 import BeautifulSoup
 
@@ -991,108 +929,6 @@ def diag_playwright(neon_usage: dict[str, Any]) -> ProviderDiagResult:
         )
 
 
-def diag_ollama(neon_usage: dict[str, Any]) -> ProviderDiagResult:
-    s = get_settings()
-    if s.llm_provider == "disabled":
-        return ProviderDiagResult(
-            provider="ollama",
-            intended_category="llm_synthesis",
-            status="DISABLED",
-            enabled_in_policy=False,
-            config_present=False,
-            quota_status=_quota_label("ollama", neon_usage),
-            request_attempted="skipped (LLM_PROVIDER=disabled)",
-            sanitized_endpoint=_sanitize_url(s.ollama_base_url),
-            fallback_reason="LLM_PROVIDER=disabled",
-        )
-    base = s.ollama_base_url.strip().rstrip("/")
-    if not base or not s.ollama_model.strip():
-        return ProviderDiagResult(
-            provider="ollama",
-            intended_category="llm_synthesis",
-            status="MISSING_CONFIGURATION",
-            enabled_in_policy=True,
-            config_present=False,
-            quota_status=_quota_label("ollama", neon_usage),
-            request_attempted="skipped (OLLAMA_BASE_URL or OLLAMA_MODEL missing)",
-            sanitized_endpoint=base or "<unset>",
-        )
-    tags_url = f"{base}/api/tags"
-    chat_url = f"{base}/api/chat"
-    t0 = time.perf_counter()
-    try:
-        with httpx.Client(timeout=min(15, s.llm_timeout_seconds), trust_env=False) as client:
-            r = client.get(tags_url)
-            lat = int((time.perf_counter() - t0) * 1000)
-            r.raise_for_status()
-            models = [m.get("name") for m in (r.json().get("models") or []) if isinstance(m, dict)]
-            model_pulled = s.ollama_model in models or any(m and m.split(":")[0] == s.ollama_model.split(":")[0] for m in models)
-            if not model_pulled:
-                return ProviderDiagResult(
-                    provider="ollama",
-                    intended_category="llm_synthesis",
-                    status="MISSING_CONFIGURATION",
-                    enabled_in_policy=True,
-                    config_present=True,
-                    quota_status=_quota_label("ollama", neon_usage),
-                    request_attempted=f"GET {tags_url}",
-                    sanitized_endpoint=_sanitize_url(tags_url),
-                    http_status=r.status_code,
-                    response_time_ms=lat,
-                    result_count=len(models),
-                    extracted_fields={"configured_model": s.ollama_model, "available_models": models},
-                    parsing_success=True,
-                    fallback_reason=f"Model '{s.ollama_model}' is not pulled in local Ollama",
-                )
-            r_chat = client.post(
-                chat_url,
-                json={
-                    "model": s.ollama_model,
-                    "stream": False,
-                    "format": "json",
-                    "messages": [{"role": "user", "content": 'Return JSON {"ok": true}'}],
-                },
-            )
-            lat_chat = int((time.perf_counter() - t0) * 1000)
-            r_chat.raise_for_status()
-            content = (r_chat.json().get("message") or {}).get("content", "")
-            parsed_json = json.loads(content)
-        return ProviderDiagResult(
-            provider="ollama",
-            intended_category="llm_synthesis",
-            status="SUCCESS",
-            enabled_in_policy=True,
-            config_present=True,
-            quota_status=_quota_label("ollama", neon_usage),
-            request_attempted=f"GET {tags_url} + POST {chat_url} (model={s.ollama_model})",
-            sanitized_endpoint=_sanitize_url(chat_url),
-            http_status=r_chat.status_code,
-            response_time_ms=lat_chat,
-            result_count=1,
-            extracted_fields={"configured_model": s.ollama_model, "available_models": models, "sample_json_ok": parsed_json},
-            parsing_success=True,
-            useful_for_category=True,
-        )
-    except Exception as exc:
-        lat = int((time.perf_counter() - t0) * 1000)
-        st, et, ed = _classify_http_error(exc)
-        return ProviderDiagResult(
-            provider="ollama",
-            intended_category="llm_synthesis",
-            status=st,
-            enabled_in_policy=True,
-            config_present=True,
-            quota_status=_quota_label("ollama", neon_usage),
-            request_attempted=f"GET {tags_url}",
-            sanitized_endpoint=_sanitize_url(tags_url),
-            http_status=exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None,
-            response_time_ms=lat,
-            parsing_success=False,
-            error_type=et,
-            fallback_reason=ed,
-        )
-
-
 def diag_groq(neon_usage: dict[str, Any]) -> ProviderDiagResult:
     s = get_settings()
     q_stat = _quota_label("groq", neon_usage)
@@ -1234,7 +1070,6 @@ def run_diagnostics() -> dict[str, Any]:
 
     providers = [
         diag_tavily(usage),
-        diag_searxng(usage),
         diag_duckduckgo(usage),
         diag_wikidata(),
         diag_gleif(usage),
@@ -1243,7 +1078,6 @@ def run_diagnostics() -> dict[str, Any]:
         diag_httpx_crawler(usage),
         diag_crawl4ai(usage),
         diag_playwright(usage),
-        diag_ollama(usage),
         diag_groq(usage),
         diag_gdelt(usage),
     ]
@@ -1254,12 +1088,10 @@ def run_diagnostics() -> dict[str, Any]:
             "app_env": s.app_env,
             "free_only_mode": s.free_only_mode,
             "llm_provider": s.llm_provider,
-            "ollama_model": s.ollama_model,
             "groq_free_tier_enabled": s.groq_free_tier_enabled,
             "groq_primary_model": s.groq_primary_model,
             "tavily_key_configured": bool(s.tavily_api_key.strip()),
             "tavily_monthly_limit": s.tavily_monthly_limit,
-            "searxng_configured": bool(s.searxng_base_url.strip()),
             "enable_duckduckgo_fallback": s.enable_duckduckgo_fallback,
             "firecrawl_monthly_limit": s.firecrawl_monthly_limit,
             "enable_crawl4ai": s.enable_crawl4ai,

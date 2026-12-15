@@ -6,7 +6,7 @@ import uuid
 from sqlalchemy import select
 
 from app.core.config import get_settings
-from app.db.models import AgentRun, Evidence, OutboxEvent, Report, ResearchJob
+from app.db.models import Evidence, OutboxEvent, Report, ResearchJob
 from app.schemas.research import BusinessActivityReport
 from app.services.llm import LLMManager
 from app.services.orchestrator.graph import execute_research_workflow

@@ -4,7 +4,6 @@ import hashlib
 import uuid
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urlparse
 from app.services.providers.source_roles import classify_source
 
 from sqlalchemy import select

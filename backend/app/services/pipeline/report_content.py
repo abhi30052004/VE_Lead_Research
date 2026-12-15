@@ -445,6 +445,7 @@ def build_company_report(
         completion_status=job.status,
         research_outcome="SUPPORTED" if sources and website.reachable and registry.match_found else "LIMITED",
         provider_failures=[text for text in limitations if any(word in text.lower() for word in ("unavailable", "failed", "provider failure"))],
+        # Retired providers are still named on older stored runs; keep them out of regenerated reports.
         providers_used=list(dict.fromkeys(p for p in (providers_used or []) if p and p not in ("disabled", "ollama", "searxng"))),
     )
     report_scores = ReportScores.model_validate(scorecard, from_attributes=True) if scorecard else None

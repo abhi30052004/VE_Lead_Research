@@ -71,7 +71,7 @@ class Settings(BaseSettings):
     rate_limit_mcp_per_min: int = 60
 
     # --- Groq only; deterministic analysis when unavailable ---
-    llm_provider: Literal["auto", "ollama", "groq", "disabled"] = "groq"
+    llm_provider: Literal["auto", "groq", "disabled"] = "groq"
     groq_api_key: str = ""
     groq_free_tier_enabled: bool = True
     groq_free_allowance_confirmed: bool = False
@@ -80,10 +80,6 @@ class Settings(BaseSettings):
     groq_daily_limit: int = Field(default=200, ge=-1)
     groq_monthly_limit: int = Field(default=3000, ge=-1)
     groq_rpm_limit: int = Field(default=20, ge=1)
-    enable_ollama: bool = False
-    ollama_base_url: str = ""
-    ollama_model: str = ""
-    ollama_rpm_limit: int = Field(default=60, ge=1)
     llm_max_input_chars: int = Field(default=24000, ge=1000, le=100000)
     llm_max_output_tokens: int = Field(default=2048, ge=128, le=8192)
     llm_timeout_seconds: int = 30
@@ -101,7 +97,6 @@ class Settings(BaseSettings):
     tavily_api_key: str = ""
     tavily_monthly_limit: int = 0
     tavily_daily_limit: int = Field(default=50, ge=-1)
-    searxng_base_url: str = ""
     enable_duckduckgo_fallback: bool = False
 
     firecrawl_api_key: str = ""
@@ -136,7 +131,6 @@ class Settings(BaseSettings):
     max_pages_per_job: int = 12
     max_llm_calls_per_job: int = Field(default=12, ge=1, le=50)
     max_provider_calls_per_job: int = Field(default=40, ge=1, le=200)
-    max_crawl_depth: int = 2
     entity_max_website_validations: int = Field(default=3, ge=1, le=6)
     max_curated_sources_per_category: int = 6
     cache_ttl_search_seconds: int = 86400

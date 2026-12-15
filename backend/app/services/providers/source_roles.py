@@ -1,8 +1,6 @@
 """Central source-role routing. Authority is claim-specific, never inferred from search rank."""
 from urllib.parse import urlparse
 
-ROLES = {"OFFICIAL_WEBSITE", "LEGAL_REGISTRY", "FINANCIAL_FILING", "SOCIAL_PROFILE", "CUSTOMER_REVIEW",
-         "NEWS_ARTICLE", "REGULATORY_NOTICE", "CAREERS_PAGE", "PROCUREMENT_PAGE", "DOMAIN_RECORD", "SUPPORTING_REFERENCE"}
 REGISTRIES = ("gleif.org", "company-information.service.gov.uk", "company-information.service.gov.uk",
               "find-and-update.company-information.service.gov.uk", "mca.gov.in", "abr.business.gov.au")
 

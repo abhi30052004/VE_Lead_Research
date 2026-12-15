@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import re
 import uuid
-from urllib.parse import urlparse
 
 from sqlalchemy.orm import Session
 
@@ -11,7 +10,7 @@ from app.core.logging import get_logger
 from app.core.security import SSRFError, validate_url_ssrf
 from app.db.models import EntityCandidateRecord
 from app.schemas.research import CanonicalEntity, EntityCandidate, EntityResolutionResult, WebsiteValidation
-from app.services.agents.a1_website import _is_official_candidate
+from app.services.agents.a1_website import THIRD_PARTY_PROFILE_HOSTS, _is_official_candidate
 from app.services.agents.base import create_evidence, registry_excerpt
 from app.services.pipeline.identity import (
     any_name_matches,
@@ -34,22 +33,6 @@ from app.services.providers.knowledge import discover_company, wikipedia_descrip
 
 logger = get_logger(__name__)
 
-_NON_OFFICIAL_HOSTS = {
-    "linkedin.com",
-    "facebook.com",
-    "twitter.com",
-    "x.com",
-    "instagram.com",
-    "youtube.com",
-    "wikipedia.org",
-    "crunchbase.com",
-    "bloomberg.com",
-    "glassdoor.com",
-    "yelp.com",
-    "bbb.org",
-    "trustpilot.com",
-}
-
 _SUBSIDIARY_RE = re.compile(r"\b(?:subsidiary\s+of|a\s+[\w\s.&-]{2,40}\s+company|division\s+of|wholly\s+owned\s+by)\b", re.IGNORECASE)
 _PARENT_RE = re.compile(r"\b(?:parent\s+company|holding\s+company|holdings|group\s+plc|group\s+inc)\b", re.IGNORECASE)
 _TRADING_AS_RE = re.compile(r"\b(?:trading\s+as|t/a|d/?b/?a|doing\s+business\s+as)\s+([A-Za-z0-9\s.&'\-]{2,60})", re.IGNORECASE)
@@ -61,7 +44,7 @@ def _is_official_search_host(url: str) -> bool:
     host = psl.get("host") or ""
     if not psl["valid"] or not host:
         return False
-    return not any(reg == d or host == d or host.endswith(f".{d}") for d in _NON_OFFICIAL_HOSTS)
+    return not any(reg == d or host == d or host.endswith(f".{d}") for d in THIRD_PARTY_PROFILE_HOSTS)
 
 
 def detect_relationship_type(

@@ -17,7 +17,6 @@ from app.schemas.research import (
     LegalReport,
     RegulatoryNewsItem,
     RegulatoryNewsReport,
-    ReputationReport,
     WebsiteReport,
 )
 from app.services.agents.base import create_evidence, filter_valid_evidence_ids

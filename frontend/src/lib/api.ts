@@ -452,37 +452,6 @@ export interface ReviewQueueItem {
   updated_at: string;
 }
 
-export interface ProviderItem {
-  provider: string;
-  capability?: string;
-  cost_policy?: string;
-  free_verified?: boolean;
-  docs_url?: string;
-  configured: boolean;
-  monthly_limit: number;
-  monthly_limit_meaning: string;
-  monthly_used: number;
-  monthly_remaining?: number | null;
-  daily_limit?: number;
-  daily_used?: number;
-  daily_remaining?: number | null;
-  per_job_limit?: number;
-  cache_hits?: number;
-  circuit_state?: "OPEN" | "CLOSED";
-  disabled_reason?: string | null;
-  fallback_reason?: string | null;
-  status: string;
-  detail: string;
-  latency_ms?: number | null;
-  checked_at: string | null;
-}
-
-export interface FreePolicySummary {
-  free_only_mode: boolean;
-  allow_paid_providers: boolean;
-  max_paid_api_cost_usd: number;
-}
-
 export const TERMINAL_JOB_STATUSES = new Set(["COMPLETED", "PARTIAL", "FAILED", "CANCELLED"]);
 
 export const api = {
@@ -492,7 +461,6 @@ export const api = {
   logout: () => request<{ logged_out: boolean }>("/auth/logout", { method: "POST", keepalive: true }),
   getMe: () => request<UserInfo>("/auth/me"),
   getHealthReady: () => request<HealthReady>("/health/ready"),
-  triggerOutboxRecover: () => request<{ recovered_count: number }>("/research/outbox/recover", { method: "POST" }),
   getDashboardStats: ({ signal }: { signal?: AbortSignal } = {}) =>
     request<DashboardStats>("/research/dashboard/stats", { signal }),
   listLeads: (params?: { q?: string; status?: string; triage_tier?: string }) => {
@@ -566,23 +534,4 @@ export const api = {
     if (!res.ok) throw new ApiError(res.status, `HTTP_${res.status}`, "Failed to download report");
     return res.blob();
   },
-  getProviders: () => request<{ providers: ProviderItem[]; llm: Record<string, any>; policy?: FreePolicySummary }>("/providers"),
-  probeProvidersHealth: () => request<{ providers: ProviderItem[]; llm: Record<string, any>; policy?: FreePolicySummary }>("/providers/health"),
-  getProvidersUsage: () =>
-    request<{
-      month: string;
-      usage: {
-        provider: string;
-        month: string;
-        total_calls: number;
-        live_calls?: number;
-        cache_hits?: number;
-        billable_units: number;
-        monthly_limit: number;
-        monthly_remaining?: number | null;
-      }[];
-      cache: { total_entries: number; active_entries: number; total_hits_month?: number };
-      llm: Record<string, any>;
-      policy?: FreePolicySummary;
-    }>("/providers/usage"),
 };

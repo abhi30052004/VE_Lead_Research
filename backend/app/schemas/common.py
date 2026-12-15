@@ -1,24 +1,9 @@
 from __future__ import annotations
 
-from typing import Any, Generic, TypeVar
+from typing import Any, TypeVar
 
-from pydantic import BaseModel, Field
 
 T = TypeVar("T")
-
-
-class ApiError(BaseModel):
-    code: str
-    message: str
-    details: Any = None
-
-
-class ApiResponse(BaseModel, Generic[T]):
-    success: bool = True
-    data: T | None = None
-    error: ApiError | None = None
-    request_id: str = "-"
-    meta: dict[str, Any] = Field(default_factory=dict)
 
 
 def ok_response(data: Any, request_id: str = "-", meta: dict[str, Any] | None = None) -> dict[str, Any]:

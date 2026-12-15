@@ -75,15 +75,6 @@ class ProviderSpec:
 PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
     "wikidata": ProviderSpec("wikidata", "registry", "free_public", True, "https://www.wikidata.org/w/api.php", 8, "Supporting company discovery; not legal verification"),
     "wikipedia": ProviderSpec("wikipedia", "registry", "free_public", True, "https://en.wikipedia.org/w/api.php", 4, "Supporting business descriptions and references"),
-    "ollama": ProviderSpec(
-        provider="ollama",
-        capability="llm",
-        cost_policy="free_local",
-        free_verified=True,
-        docs_url="https://ollama.com/",
-        default_per_job_limit=12,
-        description="Local Ollama LLM runtime (zero external API cost).",
-    ),
     "groq": ProviderSpec(
         provider="groq",
         capability="llm",
@@ -101,15 +92,6 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
         docs_url="https://docs.tavily.com/",
         default_per_job_limit=8,
         description="Tavily Search API (strictly disabled when TAVILY_MONTHLY_LIMIT=0).",
-    ),
-    "searxng": ProviderSpec(
-        provider="searxng",
-        capability="search",
-        cost_policy="free_local",
-        free_verified=True,
-        docs_url="https://docs.searxng.org/",
-        default_per_job_limit=8,
-        description="Self-hosted SearXNG metasearch instance.",
     ),
     "duckduckgo": ProviderSpec(
         provider="duckduckgo",
@@ -341,8 +323,6 @@ class ProviderManager:
         settings = get_settings()
         if provider == "groq":
             return settings.groq_rpm_limit
-        if provider == "ollama":
-            return settings.ollama_rpm_limit
         return settings.provider_default_rpm_limit
 
     def is_provider_allowed(self, provider: str) -> tuple[bool, str | None]:
@@ -362,8 +342,6 @@ class ProviderManager:
     def has_credentials(self, provider: str) -> bool:
         """Return whether required credentials or endpoint configuration are present."""
         settings = get_settings()
-        if provider == "ollama":
-            return False  # Retained implementation is inactive under Groq-only policy
         if provider == "groq":
             return bool(settings.groq_free_tier_enabled and settings.groq_free_allowance_confirmed and settings.groq_api_key.strip())
         if provider == "sec_edgar":
@@ -373,8 +351,6 @@ class ProviderManager:
             return bool(settings.tavily_api_key.strip())
         if provider == "firecrawl":
             return bool(settings.firecrawl_api_key.strip())
-        if provider == "searxng":
-            return False  # Removed from runtime provider chain
         if provider == "duckduckgo":
             return bool(settings.enable_duckduckgo_fallback)
         if provider == "crawl4ai":
@@ -1024,20 +1000,8 @@ class ProviderManager:
         return self.get_all_providers_status(db, force_probe=True)
 
     def _live_probe(self, provider: str, settings: Any) -> tuple[str, str]:
-        if provider in ("ollama", "searxng"):
-            return "DISABLED", "Provider inactive under Groq-only/public-source policy"
         try:
             with httpx.Client(timeout=5.0, trust_env=False) as client:
-                if provider == "ollama" and settings.ollama_base_url.strip():
-                    r = client.get(settings.ollama_base_url.strip().rstrip("/") + "/api/tags")
-                    if not r.is_success:
-                        return "ERROR", f"Ollama HTTP {r.status_code}"
-                    models = {m.get("name") for m in (r.json().get("models") or []) if isinstance(m, dict)}
-                    if settings.ollama_model in models or any(
-                        m and m.split(":")[0] == settings.ollama_model.split(":")[0] for m in models
-                    ):
-                        return "ENABLED", f"Local Ollama ready ({settings.ollama_model})"
-                    return "ERROR", f"Ollama running, model '{settings.ollama_model}' not pulled"
                 if provider == "groq":
                     r = client.get(
                         "https://api.groq.com/openai/v1/models",
@@ -1062,9 +1026,6 @@ class ProviderManager:
                     return self._interpret_firecrawl_probe(r)
                 if provider == "gleif":
                     r = client.get("https://api.gleif.org/api/v1/lei-records?page[size]=1")
-                    return ("ENABLED" if r.is_success else "ERROR", f"HTTP {r.status_code}")
-                if provider == "searxng" and settings.searxng_base_url.strip():
-                    r = client.get(settings.searxng_base_url.strip().rstrip("/") + "/healthz")
                     return ("ENABLED" if r.is_success else "ERROR", f"HTTP {r.status_code}")
         except Exception as exc:
             return "ERROR", f"Connection failed: {type(exc).__name__}"

@@ -10,7 +10,7 @@ from app.core.logging import get_logger
 from app.db.models import AccessToken, ResearchJob, SourceFetch, WebhookReplay
 from app.db.session import session_scope
 from app.services.orchestrator.graph import execute_research_workflow
-from app.services.orchestrator.outbox import dispatch_outbox_events, recover_outbox_events
+from app.services.orchestrator.outbox import recover_outbox_events
 from app.workers.celery_app import celery_app
 
 logger = get_logger(__name__)

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from app.core.config import get_settings
@@ -72,7 +72,6 @@ class SharedResearchBudget:
         }
         self.executed_queries: set[str] = set()
         self.failed_requests: set[str] = set()
-        self.completed_tasks: list[str] = []
         # Units already counted as spent by the planner but held for a named agent.
         self.allocations: dict[str, int] = {}
         # Normalised query -> agent that ran it during execution.

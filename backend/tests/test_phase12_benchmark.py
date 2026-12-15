@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
+from datetime import datetime, timezone
 
 from app.core.config import get_settings
 from app.db.models import Company, Conflict, Evidence, ResearchJob, Scorecard, TriageDecision
@@ -11,7 +10,6 @@ from app.schemas.research import (
     BusinessActivityReport,
     FinancialReport,
     LegalReport,
-    OpportunityReport,
     RegulatoryNewsReport,
     ReputationReport,
     WebsiteReport,

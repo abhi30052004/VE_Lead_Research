@@ -182,7 +182,6 @@ export const LeadsPage: React.FC = () => {
       }
       qc.invalidateQueries({ queryKey: ["leads"] });
       qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
-      qc.invalidateQueries({ queryKey: ["review-queue"] });
       qc.invalidateQueries({ queryKey: ["companies"] });
       qc.invalidateQueries({ queryKey: ["company-intel"] });
       qc.invalidateQueries({ queryKey: ["research-job"] });

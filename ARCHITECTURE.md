@@ -32,7 +32,7 @@ React 19 + TypeScript + Vite (TanStack Query + SSE)
 1. Groq free tier (`GROQ_PRIMARY_MODEL`, when enabled and configured).
 2. Limited deterministic Python analysis when Groq is unavailable; no alternative model or provider.
 
-Ollama code remains dormant for future work. SearXNG has no active search path or Docker service. DuckDuckGo requires explicit opt-in.
+Ollama and SearXNG have been removed; their names are only filtered out of older stored runs. DuckDuckGo requires explicit opt-in.
 
 Before every external LLM call, `filter_private_lead_data` strips `contact_email`, `phone`, `notes`, and CRM payloads, `wrap_untrusted_content` isolates scraped web text inside `<untrusted_data>` delimiters, and Pydantic post-validation rejects malformed JSON, invalid enums, unsupported `evidence_ids`, and fabricated source URLs.
 

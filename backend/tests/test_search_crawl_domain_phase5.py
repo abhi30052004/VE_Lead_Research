@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import uuid
 from types import SimpleNamespace
 
@@ -16,7 +15,7 @@ from app.services.providers import crawl as crawl_mod
 from app.services.providers import domain as domain_mod
 from app.services.providers import search as search_mod
 from app.services.providers.crawl import CrawledPage, crawl_company_site, extract_page_signals, fetch_page
-from app.services.providers.domain import inspect_domain, match_rdap_server_from_bootstrap
+from app.services.providers.domain import match_rdap_server_from_bootstrap
 from app.services.providers.manager import PROVIDER_REGISTRY, provider_manager
 from app.services.providers.search import SearchHit, search_web_public
 
@@ -55,7 +54,7 @@ def test_search_tavily_first_and_disabled_legacy_provider(
     monkeypatch.setattr(provider_manager, "finalize_reservation", lambda *_a, **_kw: None)
 
     monkeypatch.setattr(search_mod, "verify_tavily_free_account", lambda *_a: True)
-    # 1. Legacy SearXNG configuration cannot take precedence over Tavily.
+    # 1. A leftover SearXNG setting has no effect; Tavily is used.
     monkeypatch.setenv("SEARXNG_BASE_URL", "https://searx.internal.example")
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-test")
     monkeypatch.setenv("TAVILY_MONTHLY_LIMIT", "100")
@@ -90,8 +89,7 @@ def test_search_tavily_first_and_disabled_legacy_provider(
     assert len(hits) == 1  # deduplicated normalized URL
     assert hits[0].verified is False and hits[0].is_search_snippet is True
 
-    # 2. If SearXNG and DuckDuckGo are disabled/unavailable and Tavily limit=0, falls back to authoritative GLEIF
-    monkeypatch.setenv("SEARXNG_BASE_URL", "")
+    # 2. DuckDuckGo disabled and Tavily limit=0: search is reported as unavailable
     monkeypatch.setenv("TAVILY_MONTHLY_LIMIT", "0")
     monkeypatch.setenv("ENABLE_DUCKDUCKGO_FALLBACK", "false")
     get_settings.cache_clear()

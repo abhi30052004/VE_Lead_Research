@@ -10,27 +10,6 @@ from rapidfuzz import fuzz
 _PSL_EXTRACTOR = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
 _SYNTHETIC_TEST_TLDS = {"example", "test", "invalid", "localhost"}
 
-_LEGAL_SUFFIXES = (
-    "incorporated",
-    "corporation",
-    "private limited",
-    "pvt ltd",
-    "pty ltd",
-    "limited",
-    "company",
-    "corp",
-    "inc",
-    "llc",
-    "llp",
-    "ltd",
-    "plc",
-    "gmbh",
-    "sarl",
-    "bv",
-    "ag",
-    "sa",
-)
-
 FREE_MAIL_DOMAINS = {
     "gmail.com",
     "googlemail.com",

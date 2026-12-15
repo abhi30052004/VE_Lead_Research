@@ -4,7 +4,6 @@ import json
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
 from typing import Literal
 
 import httpx
@@ -39,8 +38,8 @@ def test_strict_free_only_policy_and_unknown_cost_blocking(monkeypatch):
 
     mgr = ProviderManager()
     # Centralized registry covers core capabilities
-    assert "ollama" in PROVIDER_REGISTRY and "groq" in PROVIDER_REGISTRY
-    assert PROVIDER_REGISTRY["ollama"].cost_policy == "free_local"
+    assert "groq" in PROVIDER_REGISTRY
+    assert "ollama" not in PROVIDER_REGISTRY and "searxng" not in PROVIDER_REGISTRY
 
     # Unknown / unverified providers are disabled automatically
     allowed_fca, reason_fca = mgr.is_provider_allowed("fca")
@@ -186,8 +185,6 @@ def test_parallel_singleflight_deduplication_and_quota_exhaustion(monkeypatch):
 def test_groq_only_deterministic_final_and_strict_validation(monkeypatch):
     provider_manager.reset_runtime_guards()
     monkeypatch.setenv("LLM_PROVIDER", "auto")
-    monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    monkeypatch.setenv("OLLAMA_MODEL", "llama3.2:3b")
     monkeypatch.setenv("GROQ_FREE_TIER_ENABLED", "true")
     monkeypatch.setenv("GROQ_API_KEY", "gsk_testkey1234567890")
     monkeypatch.setenv("GROQ_PRIMARY_MODEL", "openai/gpt-oss-120b")
@@ -303,18 +300,22 @@ def test_atomic_neon_quota_reservation_and_reconciliation(db_session, monkeypatc
 
 
 @pytest.mark.parametrize("provider", ["ollama", "searxng"])
-def test_inactive_providers_never_probe_network(monkeypatch, provider):
+def test_removed_providers_cannot_be_reactivated_by_old_settings(monkeypatch, provider):
     monkeypatch.setenv("ENABLE_OLLAMA", "true")
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:11434")
     monkeypatch.setenv("OLLAMA_MODEL", "legacy-model")
     monkeypatch.setenv("SEARXNG_BASE_URL", "https://legacy.example")
     get_settings.cache_clear()
-    def forbidden(*args, **kwargs):
-        pytest.fail("Inactive provider attempted network access")
-    monkeypatch.setattr(httpx, "Client", forbidden)
+    monkeypatch.setattr(LLMManager, "_request", lambda *a, **k: pytest.fail("Removed provider attempted network access"))
+    assert provider not in PROVIDER_REGISTRY
+    assert not provider_manager.is_provider_allowed(provider)[0]
     assert not provider_manager.is_provider_configured(provider)
-    assert provider_manager._live_probe(provider, get_settings())[0] == "DISABLED"
-    if provider == "ollama":
-        with pytest.raises(ValueError, match="Ollama disabled"):
-            LLMManager()._call_provider("ollama", "legacy-model", "", "")
+    assert all(name == "groq" for name, _model in LLMManager()._build_chain())
+    with pytest.raises(ValueError, match="Unsupported LLM provider"):
+        LLMManager()._call_provider(provider, "legacy-model", "", "")
     get_settings.cache_clear()
+
+
+def test_ollama_is_rejected_as_llm_provider():
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, app_env="test", llm_provider="ollama")

@@ -27,7 +27,6 @@ from app.db.models import (
     Claim,
     Company,
     Conflict,
-    Evidence,
     ProviderUsageLog,
     QuotaReservation,
     Report,

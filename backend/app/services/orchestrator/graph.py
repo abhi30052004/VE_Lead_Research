@@ -36,7 +36,6 @@ from app.schemas.research import (
     OpportunityReport,
     RegulatoryNewsReport,
     ReputationReport,
-    ResearchPlan,
     RiskReport,
     WebsiteReport,
 )
@@ -45,7 +44,7 @@ from app.services.agents.a2_legal import run_a2_legal_investigator
 from app.services.agents.a3_reputation import run_a3_reputation_investigator
 from app.services.agents.a4_business import run_a4_business_investigator
 from app.services.agents.a5_risk import run_a5_risk_investigator
-from app.services.agents.a6_opportunity import run_a6_opportunity_investigator, run_a6_with_session
+from app.services.agents.a6_opportunity import run_a6_with_session
 from app.services.agents.a7_financial import run_a7_financial_investigator
 from app.services.agents.a8_regulatory import run_a8_regulatory_investigator
 from app.services.orchestrator.budget_manager import SharedResearchBudget
@@ -123,8 +122,6 @@ class ResearchState(TypedDict, total=False):
     re_research_updated: list[str]
     risk_report: dict[str, Any]
     opportunity_report: dict[str, Any]
-    scorecard_draft: dict[str, Any]
-    triage_draft: dict[str, Any]
     fact_check_passed: bool
     had_failures: Annotated[bool, or_]
     cancelled: Annotated[bool, or_]

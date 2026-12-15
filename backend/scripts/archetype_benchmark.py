@@ -13,7 +13,6 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 REPO_BACKEND = Path(os.environ.get("BENCHMARK_BACKEND_DIR") or Path(__file__).resolve().parents[1])
@@ -26,17 +25,7 @@ os.environ["ALLOW_PAID_PROVIDERS"] = "false"
 for _key in ("DATABASE_URL", "DIRECT_DATABASE_URL", "TEST_DATABASE_URL", "TEST_DIRECT_DATABASE_URL"):
     os.environ[_key] = ""
 
-from app.db.models import Company, Conflict, Evidence, ResearchJob, Scorecard, TriageDecision
-from app.schemas.research import (
-    BusinessActivityReport,
-    FinancialReport,
-    LegalReport,
-    OpportunityReport,
-    RegulatoryNewsReport,
-    ReputationReport,
-    RiskReport,
-    WebsiteReport,
-)
+from app.db.models import Company, Evidence, ResearchJob, Scorecard, TriageDecision
 from app.services.agents.a1_website import run_a1_website_investigator
 from app.services.agents.a2_legal import run_a2_legal_investigator
 from app.services.agents.a3_reputation import run_a3_reputation_investigator

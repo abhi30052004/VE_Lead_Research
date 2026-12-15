@@ -116,7 +116,7 @@ class LLMManager:
         chain = self._build_chain()
         groq_unavailable_reason = None
         if not chain:
-            if settings.llm_provider not in ("auto", "groq"):
+            if settings.llm_provider == "disabled":
                 groq_unavailable_reason = f"LLM_PROVIDER={settings.llm_provider}"
             elif not settings.groq_api_key.strip():
                 groq_unavailable_reason = "GROQ_API_KEY is not set"
@@ -140,8 +140,6 @@ class LLMManager:
             "groq_primary_in_catalogue": settings.groq_primary_model in VERIFIED_GROQ_CATALOGUE,
             "groq_secondary_model": settings.groq_secondary_model,
             "groq_secondary_in_catalogue": settings.groq_secondary_model in VERIFIED_GROQ_CATALOGUE,
-            "ollama_base_url": settings.ollama_base_url,
-            "ollama_model": settings.ollama_model,
             "fallback_chain": chain,
             "last_fallback_reason": last_reason,
         }
@@ -150,46 +148,9 @@ class LLMManager:
         settings = get_settings()
         if settings.llm_provider == "disabled":
             return []
-        # Legacy modes remain parseable, but cannot activate another LLM.
-        if settings.llm_provider not in ("auto", "groq"):
-            return []
         if provider_manager.is_provider_configured("groq"):
             return [("groq", settings.groq_primary_model)]
         return []
-
-    def verify_groq_catalogue(self) -> dict[str, Any]:
-        """Verify configured Groq model IDs against Groq's /openai/v1/models endpoint."""
-        settings = get_settings()
-        if not settings.groq_free_tier_enabled:
-            return {
-                "verified_live": False,
-                "reason": "GROQ_FREE_TIER_ENABLED is false",
-                "primary_known": settings.groq_primary_model in VERIFIED_GROQ_CATALOGUE,
-                "secondary_known": settings.groq_secondary_model in VERIFIED_GROQ_CATALOGUE,
-            }
-        if not settings.groq_api_key:
-            return {
-                "verified_live": False,
-                "reason": "GROQ_API_KEY not configured",
-                "primary_known": settings.groq_primary_model in VERIFIED_GROQ_CATALOGUE,
-                "secondary_known": settings.groq_secondary_model in VERIFIED_GROQ_CATALOGUE,
-            }
-        try:
-            resp = self._request(
-                "GET",
-                "https://api.groq.com/openai/v1/models",
-                headers={"Authorization": f"Bearer {settings.groq_api_key}"},
-            )
-            resp.raise_for_status()
-            ids = {item["id"] for item in resp.json().get("data", []) if "id" in item}
-            return {
-                "verified_live": True,
-                "primary_valid": settings.groq_primary_model in ids,
-                "secondary_valid": settings.groq_secondary_model in ids,
-                "available_count": len(ids),
-            }
-        except Exception as exc:
-            return {"verified_live": False, "reason": type(exc).__name__}
 
     @staticmethod
     def _validate_references(
@@ -403,29 +364,6 @@ class LLMManager:
             data = resp.json()
             content = data["choices"][0]["message"]["content"]
             tokens = int(data.get("usage", {}).get("total_tokens", 0))
-            return content, tokens
-
-        if provider == "ollama":
-            if not provider_manager.is_provider_configured("ollama"):
-                raise ValueError("Ollama disabled; no request sent")
-            base = settings.ollama_base_url.rstrip("/")
-            resp = self._request(
-                "POST",
-                f"{base}/api/chat",
-                json={
-                    "model": model,
-                    "stream": False,
-                    "format": "json",
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            content = data.get("message", {}).get("content", "")
-            tokens = int(data.get("eval_count", 0)) + int(data.get("prompt_eval_count", 0))
             return content, tokens
 
         raise ValueError(f"Unsupported LLM provider: {provider}")

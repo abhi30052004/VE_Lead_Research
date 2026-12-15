@@ -5,7 +5,6 @@ Providers are mocked. Rows go to the throwaway SQLite file from batch 2; Neon is
 """
 from __future__ import annotations
 
-import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 

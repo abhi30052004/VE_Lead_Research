@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from configparser import ConfigParser
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -10,7 +9,6 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import NullPool, QueuePool
 
 from app.core.config import Settings, get_settings
-from app.core.logging import mask_secrets
 from app.db import session as db_session
 
 

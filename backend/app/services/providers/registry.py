@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import json
-import re
 import time
 import uuid
 from abc import ABC, abstractmethod
@@ -795,21 +794,6 @@ def get_jurisdiction_adapters(country: str) -> tuple[str, list[RegistryAdapter]]
     coverage_status, keys = get_country_coverage(country)
     adapters = [ADAPTER_REGISTRY[k] for k in keys if k in ADAPTER_REGISTRY]
     return coverage_status, adapters
-
-
-def _query_companies_house(db: Session, name: str, api_key: str, timeout: int, job_id: uuid.UUID | None) -> RegistryLookupResult | None:
-    res = ADAPTER_REGISTRY["companies_house"].lookup(db, company_name=name, country_iso="GB", timeout=timeout, job_id=job_id)
-    return res if res.match_found else None
-
-
-def _query_sec_edgar(db: Session, name: str, user_agent: str, timeout: int, job_id: uuid.UUID | None) -> RegistryLookupResult | None:
-    res = ADAPTER_REGISTRY["sec_edgar"].lookup(db, company_name=name, country_iso="US", timeout=timeout, job_id=job_id)
-    return res if res.match_found else None
-
-
-def _query_gleif(db: Session, name: str, timeout: int, job_id: uuid.UUID | None, *, country: str = "") -> RegistryLookupResult | None:
-    res = ADAPTER_REGISTRY["gleif"].lookup(db, company_name=name, country_iso=country, timeout=timeout, job_id=job_id)
-    return res if res.match_found else None
 
 
 def lookup_company_registry(
