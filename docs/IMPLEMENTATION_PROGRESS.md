@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-15. Branch: `improve/batch-1`. Checkpoint commit: `ab8bacf` (docs only); last code before this work: `d15b5db`.
 
-**To resume:** read this file, then start at "Next batches". Batch 1 is commit `ad6982e`. Batch 2 is commit `d104e4f`. Batch 3 is commit `6ac05ab`. Batch 4 is the commit after it, or uncommitted if there is none. The edits to `frontend/src/components/Layout.tsx` and `frontend/src/index.css` belong to the user and are not part of this work.
+**To resume:** read this file, then start at "Next batches". Batch 1 is commit `ad6982e`. Batch 2 is commit `d104e4f`. Batch 3 is commit `6ac05ab`. Batch 4 is commit `b75f722`. Batch 5 is the commit after it, or uncommitted if there is none. The edits to `frontend/src/components/Layout.tsx` and `frontend/src/index.css` belong to the user and are not part of this work.
 
 Status values: VERIFIED_COMPLETE, PARTIALLY_IMPLEMENTED, PENDING, FAILED, BLOCKED, NOT_APPLICABLE. "Verified" below means covered by offline regression tests. No live research job has been run.
 
@@ -130,11 +130,21 @@ Only tests and test fixtures changed. No application code changed.
 
 All browser tests use a mocked API. The 2 remaining failures are one issue: the "Workspace" label in the uncommitted `Layout.tsx` uses `text-slate-400`, contrast 2.63 where WCAG AA needs 4.5. The committed `text-slate-500` passes. Left for the owner.
 
+## Batch 5: cleanup inventory
+
+`docs/CODE_CLEANUP_REPORT.md` lists every candidate with evidence and a recommendation. No code was removed. Group A (items A1 to A7) was tried in a throwaway copy: 231 lines removed, 297 tests passed, 27 skipped.
+
+One batch 1 test (`test_planner_passes_db_and_job_to_llm`) passed only with the local `.env`, because it relied on a search limit above the default. It now sets its own limit. The whole backend suite also passes without a `.env` file.
+
 ## Next batches
 
 | ID | Requirement | Status | Notes |
 |---|---|---|---|
-| CLEAN-1 | Code cleanup (Step 6) | PENDING | |
+| CLEAN-1 | Code cleanup (Step 6) | PARTIALLY_IMPLEMENTED | Inventory done; removals wait for approval |
+| PIPE-19 | Review sites accepted as official website | PENDING | A1 accepts Trustpilot and BBB pages (cleanup report C1) |
+| PIPE-20 | Website legal names ignored by registry lookup | PENDING | `candidate_names` is never used (cleanup report C2) |
+| REVIEW-1 | Human review page missing | PENDING | Page deleted in `d15b5db`; API still works. Owner to confirm |
+| RET-1 | Retention task not scheduled | PENDING | Would delete research older than 365 days. Owner decision |
 | TOOLS-1 | Tool evaluation (Step 7) | PENDING | |
 | REQ-1 | Remaining `improvement.md` requirements (Step 8) | PENDING | Optional country/email, Research Sources & Evidence section, missing report sections |
 | MEAS-1 | Live accuracy comparison (Step 9) | BLOCKED | Needs real companies with hand-checked facts |

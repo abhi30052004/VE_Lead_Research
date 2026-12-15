@@ -224,6 +224,8 @@ def test_planner_passes_db_and_job_to_llm(monkeypatch):
         return SimpleNamespace(available=False, parsed=None)
 
     monkeypatch.setattr(research_planner.llm_manager, "generate_structured", fake)
+    # Deep depth plans six searches; leave room for a refined one whatever the local .env says.
+    monkeypatch.setattr(get_settings(), "max_search_calls_per_job", 12)
     db, jid = StubDB(), uuid.uuid4()
     research_planner.create_research_plan(
         db, company_id=uuid.uuid4(), job_id=jid, company_name="Acme", country="US", industry=None, depth="deep",
