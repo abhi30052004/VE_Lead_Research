@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
+from app.schemas.research import SocialProfileOut
 
 Verification = Literal["VERIFIED", "PARTIALLY_VERIFIED", "CONFLICTING", "INFERRED", "UNKNOWN"]
 
@@ -116,6 +117,7 @@ class SourceActivity(BaseModel):
     key: str = ""  # stable id, e.g. "gleif" or "linkedin"
     method: str = ""
     references: list[str] = Field(default_factory=list)  # report sources this row produced
+    profiles: list[SocialProfileOut] = Field(default_factory=list)
 
 
 class SourceSummary(BaseModel):

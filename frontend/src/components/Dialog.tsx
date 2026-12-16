@@ -1,8 +1,8 @@
 import React, { useEffect, useRef } from "react";
 
 /** Native modal semantics, focus containment, Escape dismissal and focus restoration. */
-export function Dialog({ titleId, onClose, children }: {
-  titleId: string; onClose: () => void; children: React.ReactNode;
+export function Dialog({ titleId, onClose, children, wide = false }: {
+  titleId: string; onClose: () => void; children: React.ReactNode; wide?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -26,7 +26,7 @@ export function Dialog({ titleId, onClose, children }: {
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }}
-    className="app-dialog w-[calc(100%-2rem)] max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-xl">
+    className={`app-dialog max-h-[85vh] overflow-y-auto w-[calc(100%-2rem)] ${wide ? "max-w-3xl" : "max-w-md"} rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-xl`}>
     {children}
   </dialog>;
 }

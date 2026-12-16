@@ -22,7 +22,9 @@ from app.schemas.research import (
     RegulatoryNewsReport,
     ReputationReport,
     WebsiteReport,
+    SocialCollectedItem,
 )
+from app.services.providers.source_roles import normalize_platform_url
 from app.services.agents.a6_opportunity import VE_SERVICE_CATALOG
 from app.services.llm import llm_manager
 from app.services.pipeline.curator import is_third_party_homepage, normalize_source_url
@@ -75,6 +77,7 @@ _SOURCE_KINDS = (
     ("website_code", "Website", "Read from the page code"),
     ("official_social_link", "Social profile", "Link found on the company website"),
     ("social_search_", "Social profile", "Search result excerpt"),
+    ("social_profile_", "Social profile", "Public page extraction"),
     ("registry_", "Company registry", "Public registry API"),
     ("rdap_dns_tls", "Domain records", "Domain, DNS and TLS lookup"),
     ("archive_", "Website history", "Public web archive lookup"),
@@ -120,7 +123,27 @@ def _update_stored_sources(report: CompanyReport) -> None:
         if source.direct_link and source.source_type != "official_website" and is_third_party_homepage(source.url, report.company.domain):
             source.direct_link, source.record_id = False, _record_id(source.excerpt)
     for row in report.source_activity:
-        if row.references and not row.attempts:
+        for profile in row.profiles:
+            if any(item.section == "about" for item in profile.collected):
+                continue
+            target = normalize_platform_url(profile.url)
+            for source in report.sources:
+                match = normalize_platform_url(source.url)
+                if (not target or not match or match.canonical_url != target.canonical_url
+                    or not source.source_type.startswith("social_search_") or not source.excerpt
+                    or source.status == "CONFLICTING" or source.reference not in row.references
+                    or re.search(r"/(posts|status|reel)/", urlsplit(source.url).path)):
+                    continue
+                profile.collected.append(SocialCollectedItem(section="about", text=source.excerpt, url=source.url,
+                    method="Indexed search excerpt", retrieved_at=source.retrieved_at.isoformat(), evidence_id=source.evidence_ids[0]))
+                profile.about_summary = profile.about_summary or source.excerpt[:300]
+                for section in profile.sections:
+                    if section.section == "about":
+                        section.status = "PARTIAL"
+                        section.reason = "Indexed description reused from existing discovery evidence."
+                row.status = "PARTIAL"
+                break
+        if row.references and not row.attempts and not any(profile.collected for profile in row.profiles):
             row.status = "LINK_ONLY"
     report.source_summary = _summarise_sources(report.source_activity, report.sources)
 
@@ -500,6 +523,18 @@ def build_company_report(
         limitations.append("Some research stages could not be completed.")
     sections = [ReportSection(key=key, title=title, findings=_deduplicate(grouped[key])) for key, title in CATEGORIES]
     activity = link_sources(source_activity or [], sources)
+    for profile in reputation.profiles:
+        row = next((row for row in activity if row.key == profile.platform and row.category == "Social profile"), None)
+        if row is None and profile.sections:
+            row = SourceActivity(source=profile.platform.title(), category="Social profile", key=profile.platform,
+                                 status="PARTIAL" if profile.collected else "LINK_ONLY", method="Public pages and indexed search")
+            activity.append(row)
+        if row is not None:
+            row.profiles.append(profile)
+            if profile.collected:
+                row.method = "Public pages and indexed search"
+                if any(section.status != "COLLECTED" for section in profile.sections):
+                    row.status = "PARTIAL"
     intelligence, unavailable = build_intelligence_sections(
         company=company, website=website, registry=registry, reputation=reputation, business=business,
         financial=financial, reg_news=reg_news, finding=finding, source_index=source_index,

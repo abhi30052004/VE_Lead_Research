@@ -39,6 +39,48 @@ afterEach(() => {
 const names = () => within(screen.getByRole("list", { name: "Sources checked" }));
 
 describe("SourcesEvidence", () => {
+  it("opens only the selected source's collected records and restores focus on close", async () => {
+    vi.spyOn(api, "getJobEvidence").mockResolvedValue([
+      { id: "S1", title: "Homepage", summary: "Website business details", excerpt: "sales@acme.com" },
+      { id: "S2", title: "Registry", summary: "Registry-only detail", excerpt: "Registration 123" },
+    ] as never);
+    show(report);
+    const trigger = screen.getByRole("button", { name: "Details for Company website" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog");
+    expect(await within(dialog).findByText("Website business details")).toBeInTheDocument();
+    expect(within(dialog).getByText("sales@acme.com")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Registry-only detail")).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it("shows a blocked section alongside indexed results and dismisses with Escape", () => {
+    vi.spyOn(api, "getJobEvidence").mockResolvedValue([]);
+    show({ ...report, source_activity: [{ source: "LinkedIn", key: "linkedin", category: "Social profile", status: "PARTIAL",
+      attempts: 1, succeeded: 0, from_cache: 0, reason: "Login is required.", profiles: [{ platform: "linkedin", url: "https://www.linkedin.com/company/acme",
+        sections: [{ section: "about", status: "PARTIAL", direct_status: "LOGIN_WALL", reason: "Login is required." },
+          { section: "posts", status: "NOT_FOUND", direct_status: "RESTRICTED" }],
+        collected: [{ section: "about", text: "Acme indexed business description", url: "https://www.linkedin.com/company/acme/about", method: "Indexed search excerpt", retrieved_at: "2026-12-01", evidence_id: "e1" }],
+      }] }] });
+    fireEvent.click(screen.getByRole("button", { name: "Details for LinkedIn" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Acme indexed business description")).toBeInTheDocument();
+    expect(within(dialog).getByText(/Direct access: LOGIN WALL/)).toBeInTheDocument();
+    expect(within(dialog).getByText("No details collected for this section.")).toBeInTheDocument();
+    fireEvent(dialog, new Event("cancel", { bubbles: false, cancelable: true }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("explains when the selected source collected nothing", () => {
+    vi.spyOn(api, "getJobEvidence").mockResolvedValue([]);
+    show(report);
+    fireEvent.click(screen.getByRole("button", { name: "Details for GDELT news index" }));
+    expect(within(screen.getByRole("dialog")).getByText("No details were collected from this source in this run.")).toBeInTheDocument();
+  });
+
   it("shows totals that match the rows, the failure reason and the exact evidence link", () => {
     vi.spyOn(api, "getJobEvidence").mockResolvedValue([]);
     show(report);

@@ -37,9 +37,6 @@ def _extract_profile_details(title: str, meta_desc: str, text: str, published_at
     fol_m = _FOLLOWER_RE.search(blob)
     about = (meta_desc or "").strip() or (text[:280].strip() if text else "")
     latest_post: str | None = None
-    if published_at and text:
-        snippet = " ".join(text[:220].split())
-        latest_post = f"[{published_at[:10]}] {snippet}" if snippet else None
     return {
         "about_summary": about[:300] or None,
         "employee_signal": f"{emp_m.group(1)} employees" if emp_m else None,
@@ -333,6 +330,7 @@ def run_a3_reputation_investigator(
             published_at=_parse_iso_dt(hit.published_at),
         )
         evidence_ids.append(str(ev.id))
+        existing_evs.append(ev)
         handle = _extract_handle(canonical_url, platform)
         db.add(
             SocialProfile(
@@ -415,115 +413,24 @@ def run_a3_reputation_investigator(
         if cls in ("UNVERIFIED_ALLEGATION", "CONFIRMED_REGULATORY_FINDING"):
             complaints_or_news.append(enforce_legal_safe_language(f"[{cls}] {hit.title}: {hit.snippet[:200]}"))
 
-    # 4. When Playwright is enabled, inspect up to 6 discovered public profile pages
-    #    (strictly obeying robots.txt, SSRF, and stopping immediately on 401/403/429/login walls).
-    profile_fetch_blocked = False
-    restricted_platforms: list[str] = []
-    if provider_manager.is_provider_configured("playwright") and profiles_out:
-        inspected = 0
-        for prof in profiles_out:
-            if inspected >= 6 or prof.ownership_status == "INCONSISTENT":
-                continue
-            inspected += 1
-            try:
-                page = fetch_page(db, prof.url, job_id=job_id)
-            except Exception as exc:
-                profile_fetch_blocked = True
-                prof.fetch_status = "RESTRICTED"
-                restricted_platforms.append(prof.platform)
-                provider_manager.finalize_reservation(
-                    db, None, provider=prof.platform, operation="social_profile", job_id=job_id,
-                    success=False, error=str(exc), affect_health=False,
-                )
-                continue
-            if page is None:
-                continue
-            final_url = page.final_url or page.url
-            text_blob = f"{page.title} {page.meta_description} {page.text[:2000]}"
-            is_login_wall = bool(_LOGIN_URL_RE.search(urlparse(final_url).path) or (len(page.text.strip()) < 400 and _LOGIN_WALL_RE.search(text_blob)))
-            if (
-                page.page_status in ("BLOCKED", "ROBOTS_DISALLOWED", "NOT_FOUND", "INACCESSIBLE")
-                or page.status_code in (401, 403, 404, 410, 429)
-                or not (200 <= page.status_code < 300)
-                or is_login_wall
-                or len(page.text.strip()) < 80
-            ):
-                profile_fetch_blocked = True
-                prof.fetch_status = "LOGIN_WALL" if is_login_wall else "RESTRICTED"
-                restricted_platforms.append(prof.platform)
-                err_msg = "403 blocked by login wall" if is_login_wall else (page.error_detail or f"HTTP {page.status_code} ({page.page_status})")
-                provider_manager.finalize_reservation(
-                    db, None, provider=prof.platform, operation="social_profile", job_id=job_id,
-                    success=False, error=err_msg, affect_health=False,
-                )
-                continue
-
-            prof.fetch_status = "EXTRACTED"
-            provider_manager.finalize_reservation(
-                db, None, provider=prof.platform, operation="social_profile", job_id=job_id,
-                success=True, affect_health=False,
-            )
-            details = _extract_profile_details(page.title, page.meta_description, page.text, page.published_at)
-            prof.about_summary = details["about_summary"]
-            prof.follower_signal = details["follower_signal"]
-            if details["employee_signal"] and not prof.employee_signal:
-                prof.employee_signal = details["employee_signal"]
-                employee_signals.append(f"{details['employee_signal']} ({prof.platform})")
-            prof.latest_post = details["latest_post"]
-
-            clean_dom = (domain or "").lower().removeprefix("www.")
-            has_backlink = bool(clean_dom and re.search(rf"(?<![\w.-]){re.escape(clean_dom)}(?![\w.-])", text_blob.lower()))
-            excerpt_parts = [p for p in (prof.about_summary, prof.follower_signal, prof.employee_signal, prof.latest_post) if p]
-            ev_prof = create_evidence(
-                db,
-                company_id=company_id,
-                job_id=job_id,
-                agent="A3_REPUTATION",
-                title=page.title or f"{prof.platform.title()} public profile",
-                summary=(
-                    f"Public {prof.platform} profile rendered via {page.provider}; backlink to {clean_dom} {'confirmed' if has_backlink else 'not observed'}."
-                ),
-                url=prof.url,
-                source_type=f"social_profile_{prof.platform}",
-                excerpt=" | ".join(excerpt_parts)[:600] or page.text[:500],
-                verification_status="VERIFIED" if has_backlink else "PARTIALLY_VERIFIED",
-                confidence=0.88 if has_backlink else 0.65,
-                related_score_factor="social_presence",
-                is_primary_source=True,
-                provider=page.provider,
-            )
-            evidence_ids.append(str(ev_prof.id))
-            if has_backlink:
-                prof.links_to_official_domain = True
-                prof.verified = True
-                prof.ownership_status = "VERIFIED_OWNERSHIP"
-                prof.outbound_from_official_site = False
-            prof.evidence_id = str(ev_prof.id)
-
-    # 5. For login-walled/restricted profiles that had no search snippet yet, try 1 public search snippet query
-    #    to capture indexed About / follower / post excerpts without bypassing login walls.
-    if restricted_platforms:
-        clauses = [_PLATFORM_SITE_FILTERS[p] for p in dict.fromkeys(restricted_platforms) if p in _PLATFORM_SITE_FILTERS]
-        if clauses:
-            enrich_q = f'"{company_name}"{country_hint} ({" OR ".join(clauses[:4])})'
-            if budget is None or budget.acquire_search(enrich_q, agent="A3_REPUTATION"):
-                try:
-                    enrich_hits = search_web_public(db, enrich_q, job_id=job_id, max_results=5)
-                    for hit in enrich_hits:
-                        if not _matches_target_entity(hit, company_name, domain):
-                            continue
-                        m = normalize_platform_url(hit.url)
-                        if not m:
-                            continue
-                        for prof in profiles_out:
-                            if prof.platform == m.platform and not prof.about_summary and hit.snippet:
-                                prof.about_summary = hit.snippet[:300]
-                                d = _extract_profile_details(hit.title, "", hit.snippet, hit.published_at)
-                                prof.follower_signal = prof.follower_signal or d["follower_signal"]
-                                prof.employee_signal = prof.employee_signal or d["employee_signal"]
-                                prof.latest_post = prof.latest_post or d["latest_post"]
-                except SearchUnavailable:
-                    pass
+    # Collect each section independently; search evidence survives direct access failures.
+    from app.services.agents.social_enrichment import enrich_profiles
+    collected_ids, collected_hits, enrichment_budget_exhausted, enrichment_search_available = enrich_profiles(
+        profiles_out, db=db, company_id=company_id, job_id=job_id, company_name=company_name,
+        domain=domain, budget=budget, fetch=fetch_page, search=search_web_public,
+        evidence=create_evidence, manager=provider_manager, details=_extract_profile_details,
+        matches_entity=_matches_target_entity, seed_evidence=existing_evs,
+    )
+    evidence_ids.extend(collected_ids)
+    social_hits.extend(collected_hits)
+    for profile in profiles_out:
+        if profile.employee_signal:
+            signal = f"{profile.employee_signal} ({profile.platform})"
+            if signal not in employee_signals:
+                employee_signals.append(signal)
+    search_budget_exhausted = search_budget_exhausted or enrichment_budget_exhausted
+    search_available = search_available and enrichment_search_available
+    profile_fetch_blocked = any(s.direct_status in ("RESTRICTED", "LOGIN_WALL") for p in profiles_out for s in p.sections)
 
     db.flush()
 
@@ -558,7 +465,7 @@ def run_a3_reputation_investigator(
         "Customer reviews, unverified complaints/allegations, and confirmed regulatory findings are kept distinct; negative opinions alone do not establish misconduct.",
     ]
     if profile_fetch_blocked:
-        limitations.append("One or more social profile pages were login-walled, disallowed by robots.txt, or restricted; kept as link-only.")
+        limitations.append("Some social sections could not be read directly. Available indexed excerpts are recorded separately with their sources.")
     if not search_available:
         limitations.append("One or more public searches were unavailable. Coverage and absence of results could not be established.")
         if not profiles_out and not mentions_out:

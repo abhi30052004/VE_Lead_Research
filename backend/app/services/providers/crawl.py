@@ -31,6 +31,7 @@ from app.services.providers.job_boards import find_job_board_links
 from app.services.providers.page_technology import find_page_technologies
 from app.services.providers.manager import parse_retry_after, provider_manager
 from app.services.providers.source_roles import extract_social_links
+from app.services.providers.website_details import extract_website_details
 
 logger = get_logger(__name__)
 
@@ -85,6 +86,7 @@ class CrawledPage:
     page_status: str = "ACCESSIBLE"
     is_js_only: bool = False
     error_detail: str = ""
+    collected_details: list[dict[str, str]] = field(default_factory=list)
 
 
 def _normalize_crawl_url(url: str) -> str:
@@ -652,7 +654,7 @@ def extract_page_signals(url: str, final_url: str, status_code: int, html: str, 
     published_at = _extract_published_at(soup, json_ld_org)
 
     text_soup = BeautifulSoup(html or "", "html.parser")
-    for tag in text_soup.select("script, style, noscript"):
+    for tag in text_soup.select("script, style, noscript, nav, header, footer"):
         tag.decompose()
     extracted = text_soup.get_text(" ", strip=True)
     if len(extracted.strip()) < 150:
@@ -681,7 +683,9 @@ def extract_page_signals(url: str, final_url: str, status_code: int, html: str, 
     emails = sorted(set(_EMAIL_RE.findall(html or "")))[:10]
     if json_ld_org.get("email") and "@" in json_ld_org["email"] and json_ld_org["email"] not in emails:
         emails = sorted(set([*emails, json_ld_org["email"]]))[:10]
-    phones = sorted({m.strip() for m in _PHONE_RE.findall(clean_text) if len(re.sub(r"\D", "", m)) >= 7})[:8]
+    phone_links = [re.sub(r"^tel:", "", str(a.get("href")), flags=re.I).strip() for a in soup.select('a[href^="tel:"]')]
+    phones = list(dict.fromkeys([*phone_links, *(m.strip() for m in _PHONE_RE.findall(clean_text)
+        if 9 <= len(re.sub(r"\D", "", m)) <= 15 and not re.fullmatch(r"\d{4}\s*[-–]\s*\d{4}", m.strip()))]))[:8]
     if json_ld_org.get("telephone") and json_ld_org["telephone"] not in phones:
         phones = sorted(set([*phones, json_ld_org["telephone"]]))[:8]
 
@@ -701,12 +705,15 @@ def extract_page_signals(url: str, final_url: str, status_code: int, html: str, 
         if target_host != origin_host or target.scheme != origin.scheme:
             continue
         clean_link = target._replace(fragment="", query="").geturl()
-        if any(keyword in target.path.lower() for keyword in _IMPORTANT_PAGE_KEYWORDS):
+        if any(keyword in target.path.lower() for keyword in _IMPORTANT_PAGE_KEYWORDS) or (
+            origin_host in ("linkedin.com", "facebook.com", "instagram.com", "x.com", "twitter.com", "youtube.com")
+            and re.search(r"/(posts|status|p|reel|shorts)/", target.path)
+        ):
             relevant_links.append(clean_link)
         if _CAREERS_PATH_RE.search(target.path) and (careers_link is None or len(clean_link) < len(careers_link)):
             careers_link = clean_link
-    if careers_link:  # visited first: it names the job board, and busy sites use up the page limit before reaching it
-        relevant_links.insert(0, careers_link)
+    priorities = ("about", "contact", "team", "leadership", "service", "career")
+    relevant_links.sort(key=lambda link: next((i for i, word in enumerate(priorities) if word in urlparse(link).path.lower()), len(priorities)))
 
     addresses = []
     for addr_el in soup.select("address"):
@@ -755,6 +762,7 @@ def extract_page_signals(url: str, final_url: str, status_code: int, html: str, 
         json_ld_org=json_ld_org,
         page_status=page_status,
         is_js_only=is_js_only,
+        collected_details=[] if is_captcha_or_blocked else extract_website_details(soup, final_url),
     )
 
 
@@ -773,7 +781,7 @@ def crawl_company_site(
     root_page = fetch_page(db, root_url, job_id=job_id, http_client=http_client, robots_cache=robots_cache)
     if root_page is None:
         return []
-    if not 200 <= root_page.status_code < 300 or root_page.page_status == "BLOCKED":
+    if not 200 <= root_page.status_code < 300 or root_page.page_status != "ACCESSIBLE":
         return [root_page]
 
     pages: list[CrawledPage] = [root_page]
@@ -782,7 +790,7 @@ def crawl_company_site(
 
     parsed_root = urlparse(root_page.final_url or root_url)
     base = f"{parsed_root.scheme}://{parsed_root.netloc}"
-    candidate_paths = ["/about", "/about-us", "/services", "/contact", "/contact-us", "/team", "/careers", "/portfolio", "/products", "/leadership", "/case-studies", "/investors", "/procurement"]
+    candidate_paths = ["/about-us/", "/contact-us/", "/our-team/", "/services/", "/careers/", "/about", "/contact", "/team", "/portfolio", "/products", "/leadership"]
 
     targets: list[str] = []
     for path in (*root_page.relevant_links, *candidate_paths):
@@ -799,6 +807,9 @@ def crawl_company_site(
             continue
         if _is_allowed_by_robots(safe_target, safe_target, settings.provider_timeout_seconds, robots_cache=robots_cache):
             targets.append(safe_target)
+        elif len(pages) < cap:
+            pages.append(CrawledPage(url=safe_target, final_url=safe_target, status_code=0, title="", text="",
+                                     page_status="ROBOTS_DISALLOWED", error_detail="The site's robots rules disallow automated collection."))
 
     uncached_targets: list[str] = []
     for target in targets:
@@ -839,7 +850,12 @@ def crawl_company_site(
         for t_url in fetch_batch:
             sub, lat, err = fetched_results.get(t_url, (None, 0, "Fetch skipped"))
             if sub is not None:
-                ok = 200 <= sub.status_code < 400 and sub.page_status != "BLOCKED"
+                if sub.is_js_only or sub.page_status == "JS_REQUIRED":
+                    # Dynamic subpages get the same renderer path as the homepage, never on access blocks.
+                    rendered = fetch_page(db, t_url, job_id=job_id, http_client=http_client, robots_cache=robots_cache)
+                    if rendered is not None:
+                        sub = rendered
+                ok = 200 <= sub.status_code < 300 and sub.page_status == "ACCESSIBLE" and bool(sub.text.strip())
                 provider_manager.finalize_reservation(
                     db, None, provider="http_crawler", operation="crawl", job_id=job_id, success=ok, latency_ms=lat,
                     error=None if ok else _failure_text(sub), affect_health=False,
@@ -853,9 +869,14 @@ def crawl_company_site(
                         if chash:
                             seen_hashes.add(chash)
                         pages.append(sub)
+                elif len(pages) < cap:
+                    pages.append(sub)
             else:
                 provider_manager.finalize_reservation(
                     db, None, provider="http_crawler", operation="crawl", job_id=job_id, success=False, latency_ms=lat, error=err, affect_health=False
                 )
+                if len(pages) < cap:
+                    pages.append(CrawledPage(url=t_url, final_url=t_url, status_code=0, title="", text="",
+                                             page_status="INACCESSIBLE", error_detail="The page request failed."))
 
     return pages

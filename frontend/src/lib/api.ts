@@ -290,6 +290,14 @@ export interface ReportSource {
 }
 
 export interface SourceActivity {
+  profiles?: {
+    url: string;
+    platform: string;
+    about_summary?: string | null;
+    latest_post?: string | null;
+    sections: { section: string; status: string; direct_status: string; reason?: string | null }[];
+    collected: { section: string; text: string; url: string; method: string; retrieved_at: string; published_at?: string | null; evidence_id: string }[];
+  }[];
   source: string;
   category: string;
   status: "SUCCESS" | "PARTIAL" | "RESTRICTED" | "NOT_FOUND" | "NOT_CONFIGURED" | "DISABLED" | "QUOTA_EXCEEDED" | "FAILED" | "LINK_ONLY";

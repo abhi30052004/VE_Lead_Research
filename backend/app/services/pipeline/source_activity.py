@@ -58,6 +58,10 @@ _TOGGLED = {"duckduckgo", "gdelt", "wayback", "commoncrawl", "ca_orgbook", "gree
 def classify_failure(error: str | None) -> tuple[str, str]:
     """Map a logged error to a status and a fixed public reason. Raw errors can hold URLs with keys in them."""
     text = re.sub(r"https?://\S+", "", error or "").lower()
+    if "login" in text or "authwall" in text or re.search(r"\b401\b", text):
+        return "RESTRICTED", "Login is required to read this source."
+    if "robots" in text:
+        return "RESTRICTED", "The site's robots rules disallow automated collection."
     if re.search(r"\b(401|403|451)\b|captcha|robots|blocked|forbidden", text):
         return "RESTRICTED", "The source refused automated access."
     if re.search(r"\b(402|429)\b|quota|rate.?limit", text):
@@ -169,9 +173,13 @@ def link_sources(activity: list[SourceActivity], sources: list[ReportSource]) ->
                 source.source_type in ("official_website", "website_code") if row.key == "website"
                 else source.source_type.startswith(("archive_", "archived_")) if row.category == "Website history"
                 else row.key == source.provider or row.key in source.source_type
+                or (bool(info) and row.key == info[0] and source.source_type.startswith("social_search_"))
             )
             if matches:
                 row.references.append(source.reference)
+                if source.source_type.startswith("social_search_") and row.category == "Social profile" and row.status in ("RESTRICTED", "FAILED", "QUOTA_EXCEEDED"):
+                    row.status = "PARTIAL"
+                    row.method = "Direct access attempted; indexed search excerpts collected"
     used = [row for row in rows if row.attempts]
     return [*used, *platforms.values(), *(row for row in rows if not row.attempts)]
 

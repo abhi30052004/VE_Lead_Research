@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.models import WebsiteSnapshot
-from app.schemas.research import EntityResolutionResult, JobBoard, WebsiteReport
+from app.schemas.research import EntityResolutionResult, JobBoard, WebsiteReport, WebsiteDetail
 from app.services.agents.base import create_evidence
 from app.services.pipeline.curator import analyze_website_authenticity
 from app.services.pipeline.normalization import (
@@ -339,9 +339,13 @@ def run_a1_website_investigator(
     contact_sources: dict[str, str] = {}
     extracted_names: list[str] = []
     merged_json_ld: dict[str, Any] = {}
+    collected_details: list[WebsiteDetail] = []
+    page_outcomes = []
 
     for page in pages:
-        successful = 200 <= page.status_code < 300 and bool(page.text.strip()) and getattr(page, "page_status", "ACCESSIBLE") not in ("BLOCKED", "JS_REQUIRED")
+        successful = 200 <= page.status_code < 300 and bool(page.text.strip()) and getattr(page, "page_status", "ACCESSIBLE") == "ACCESSIBLE"
+        page_outcomes.append({"url": page.final_url or page.url, "status": page.page_status,
+                              "reason": page.error_detail or ("" if successful else f"HTTP {page.status_code}")})
         page_jld = getattr(page, "json_ld_org", None) or {}
         if page_jld and not merged_json_ld:
             merged_json_ld = {**page_jld, "source_url": page.final_url or page.url}
@@ -357,6 +361,8 @@ def run_a1_website_investigator(
                 contact_sources.setdefault(contact, page.final_url or page.url)
             sections_detected.update(getattr(page, "sections_detected", []) or [])
             social_links.update(page.social_links)
+        if not successful:
+            continue  # Access failures are outcomes, not factual company evidence.
         ev = create_evidence(
             db,
             company_id=company_id,
@@ -366,14 +372,30 @@ def run_a1_website_investigator(
             summary=f"HTTP {page.status_code} ({getattr(page, 'page_status', 'ACCESSIBLE')}) via {page.provider}; extracted {len(page.text)} chars.",
             url=page.final_url or page.url,
             source_type="official_website",
-            excerpt=page.text[:600],
+            excerpt=page.text[:1100],
             verification_status="VERIFIED" if successful else "UNVERIFIED",
             confidence=0.9 if successful else 0.4,
             related_score_factor="website_content",
             is_primary_source=True,
             published_at=_parse_iso_dt(getattr(page, "published_at", None)),
+            provider=page.provider,
         )
         evidence_ids.append(str(ev.id))
+        for detail in getattr(page, "collected_details", []):
+            detail_ev = create_evidence(db, company_id=company_id, job_id=job_id, agent="A1_WEBSITE",
+                title=detail["label"], summary=detail["text"], excerpt=detail["text"], url=page.final_url or page.url,
+                source_type="official_website", verification_status="PARTIALLY_VERIFIED", confidence=0.75,
+                is_primary_source=True, provider=page.provider)
+            evidence_ids.append(str(detail_ev.id))
+            collected_details.append(WebsiteDetail(**detail, url=page.final_url or page.url, evidence_id=str(detail_ev.id)))
+
+    if domain and any(outcome["status"] in ("BLOCKED", "ROBOTS_DISALLOWED", "INACCESSIBLE", "JS_REQUIRED") for outcome in page_outcomes):
+        from app.services.agents.website_enrichment import indexed_website_details
+        recovered, recovery_reason = indexed_website_details(db, domain=domain, company_id=company_id, job_id=job_id, budget=budget)
+        collected_details.extend(recovered)
+        evidence_ids.extend(item.evidence_id for item in recovered)
+        if recovery_reason:
+            limitations.append(recovery_reason)
 
     available_pages = [
         page for page in pages
@@ -585,6 +607,8 @@ def run_a1_website_investigator(
         w_ver_status = "UNVERIFIED"
 
     report = WebsiteReport(
+        collected_details=collected_details,
+        page_outcomes=page_outcomes,
         supplied_url=supplied_website,
         discovered_url=discovered_url,
         final_url=first_page.final_url if first_page else None,

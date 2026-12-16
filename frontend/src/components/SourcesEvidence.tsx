@@ -6,6 +6,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { api, type CompanyReportData, type ReportFinding, type ReportSource, type SourceActivity, type EvidenceItem } from "../lib/api";
 import { PageLoader } from "./PageLoader";
+import { Dialog } from "./Dialog";
 
 export const statusStyles: Record<ReportFinding["status"], [string, string]> = {
   VERIFIED: ["Verified", "bg-emerald-50 text-emerald-800"],
@@ -140,6 +141,7 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
   const [category, setCategory] = useState("");
   const [search, setSearch] = useState("");
   const [opened, setOpened] = useState(false);
+  const [selected, setSelected] = useState<{ source: string; reason?: string | null; sources: ReportSource[]; profiles?: SourceActivity["profiles"] } | null>(null);
   const evidence = useQuery({
     queryKey: ["job-evidence", report.job.id],
     queryFn: () => api.getJobEvidence(report.job.id),
@@ -179,12 +181,12 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
 
   const linked = new Set(activity.flatMap((row) => row.references ?? []));
   const checked = activity
-    .filter((row) => row.attempts > 0 || row.references?.length)
+    .filter((row) => row.attempts > 0 || row.references?.length || row.profiles?.length)
     .map((row) => ({ ...row, sources: (row.references ?? []).flatMap((ref) => byReference.get(ref) ?? []) }));
-  const unused = activity.filter((row) => !(row.attempts > 0 || row.references?.length));
+  const unused = activity.filter((row) => !(row.attempts > 0 || row.references?.length || row.profiles?.length));
   const other = report.sources.filter((source) => !linked.has(source.reference));
-  const attempted = checked.filter((row) => row.status !== "LINK_ONLY").length;
-  const count = (group: Group) => checked.filter((row) => groupOf(row.status) === group).length;
+  const attempted = checked.filter((row) => row.attempts > 0).length;
+  const count = (group: Group) => checked.filter((row) => row.attempts > 0 && groupOf(row.status) === group).length;
   const share = (group: Group) => `${attempted ? (count(group) / attempted) * 100 : 0}%`;
 
   const text = search.trim().toLowerCase();
@@ -207,6 +209,10 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
       </ul>
     </>
   );
+  const showDetails = (row: NonNullable<typeof selected>) => {
+    setOpened(true);
+    setSelected(row);
+  };
 
   return (
     <section ref={container} aria-labelledby="sources-evidence-heading" className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4">
@@ -281,12 +287,14 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
                   <span className="block text-xs text-slate-600">{row.method || row.category}</span>
                 </span>
                 <span className={`shrink-0 text-xs font-medium ${activityStyles[row.status][1]}`}>{activityStyles[row.status][0]}</span>
+                <button type="button" aria-label={`Details for ${row.source}`} className="rounded-lg border border-slate-300 px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
+                  onClick={(event) => { event.preventDefault(); event.stopPropagation(); showDetails(row); }}>Details</button>
                 <ChevronDown aria-hidden className="size-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180" />
               </summary>
               <div className="space-y-2 border-t border-slate-100 px-3 py-2.5">
                 <p className="text-xs text-slate-600">
                   {row.category}
-                  {row.attempts > 0 && ` · ${row.succeeded} of ${row.attempts} request${row.attempts === 1 ? "" : "s"} succeeded`}
+                  {row.attempts > 0 && ` · ${row.succeeded} of ${row.attempts} ${row.category === "Social profile" ? "direct page " : ""}request${row.attempts === 1 ? "" : "s"} succeeded`}
                   {row.from_cache > 0 && ` · ${row.from_cache} from cache`}
                 </p>
                 {row.reason && <p className="text-sm text-slate-700">{row.reason}</p>}
@@ -303,7 +311,12 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
                 <span className="flex-1 text-sm font-semibold text-slate-900">{checked.length ? "Other evidence" : "Evidence sources"} ({otherRows.length})</span>
                 <ChevronDown aria-hidden className="size-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180" />
               </summary>
-              <div className="border-t border-slate-100 px-3 py-2.5">{evidenceList(otherRows)}</div>
+              <div className="space-y-3 border-t border-slate-100 px-3 py-2.5">
+                {otherRows.map(source => <div key={source.reference}>
+                  <button type="button" onClick={() => showDetails({ source: source.title, sources: [source] })} className="rounded-lg border border-slate-300 px-2 py-1 text-xs text-indigo-700">Details for {source.title}</button>
+                  {evidenceList([source])}
+                </div>)}
+              </div>
             </details>
           </li>
         )}
@@ -314,11 +327,46 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
         <details className="mt-3 text-sm">
           <summary className="cursor-pointer text-slate-700">Not used in this run ({unused.length})</summary>
           <ul className="mt-1 space-y-1 text-xs text-slate-600">
-            {unused.map((row) => <li key={`${row.category}-${row.source}`}><span className="font-medium text-slate-800">{row.source}:</span> {row.reason}</li>)}
+            {unused.map((row) => <li key={`${row.category}-${row.source}`}><span className="font-medium text-slate-800">{row.source}:</span> {row.reason} <button type="button" className="text-indigo-700 underline" onClick={() => showDetails({ ...row, sources: [] })}>Details for {row.source}</button></li>)}
           </ul>
         </details>
       )}
       <p className="mt-3 text-xs text-slate-600">Links open the exact company profile, article or record used as evidence. Pages that were only linked to are not counted as attempted.</p>
+      {selected && <Dialog titleId="source-details-title" wide onClose={() => setSelected(null)}>
+        <div className="flex items-start justify-between gap-4">
+          <h2 id="source-details-title" className="text-lg font-semibold">{selected.source} — Collected details</h2>
+          <button type="button" onClick={() => setSelected(null)} className="rounded-lg border px-3 py-1.5 text-sm">Close</button>
+        </div>
+        {selected.reason && <p className="mt-3 text-sm text-slate-600">{selected.reason}</p>}
+        {selected.profiles?.map(profile => <div key={profile.url} className="mt-4 space-y-3">
+          {isWebUrl(profile.url) && <a href={profile.url} target="_blank" rel="noreferrer" className="break-all text-sm text-indigo-700 underline">{profile.url}</a>}
+          {profile.sections.map(section => <section key={section.section} className="rounded-xl border border-slate-200 p-3">
+            <h3 className="font-semibold">{{ about: "About", contacts: "Business contacts and lead excerpts", posts: "Recent posts found" }[section.section] || section.section}</h3>
+            <p className="mt-1 text-xs text-slate-600">{section.status.replaceAll("_", " ")} · Direct access: {section.direct_status.replaceAll("_", " ")}</p>
+            {section.reason && <p className="mt-1 text-sm text-slate-600">{section.reason}</p>}
+            {profile.collected.filter(item => item.section === section.section).map(item => <div key={item.evidence_id} className="mt-3 border-t border-slate-100 pt-3">
+              <p className="whitespace-pre-wrap break-words text-sm">{item.text}</p>
+              <p className="mt-2 text-xs text-slate-600">{item.method} · Collected {utcTime(item.retrieved_at)}{item.published_at ? ` · Published ${item.published_at}` : section.section === "posts" ? " · Publication date unavailable" : ""}</p>
+              {isWebUrl(item.url) && <a href={item.url} target="_blank" rel="noreferrer" className="break-all text-xs text-indigo-700 underline">View source</a>}
+            </div>)}
+            {!profile.collected.some(item => item.section === section.section) && <p className="mt-2 text-sm text-slate-600">No details collected for this section.</p>}
+          </section>)}
+        </div>)}
+        <div className="mt-4 space-y-3">
+          {evidence.isLoading && <PageLoader inline label="Loading collected details..." />}
+          {evidence.error && <p role="alert" className="text-sm text-rose-700">Could not load full evidence records. <button type="button" className="underline" onClick={() => evidence.refetch()}>Retry</button></p>}
+          {selected.sources.map(source => <article key={source.reference} className="rounded-xl border border-slate-200 p-3">
+            <SourceLink source={source} label={source.title} />
+            <p className="mt-1 text-xs text-slate-600">{source.collection_method} · via {source.provider} · Collected {utcTime(source.retrieved_at)}</p>
+            {source.evidence_ids.map(id => {
+              const record = records.get(id);
+              return record ? <div key={id} className="mt-2 text-sm"><p>{record.summary}</p>{record.excerpt && <blockquote className="mt-2 whitespace-pre-wrap break-words border-l-2 pl-3">{record.excerpt}</blockquote>}</div> : null;
+            })}
+            {!source.evidence_ids.some(id => records.has(id)) && <p className="mt-2 whitespace-pre-wrap break-words text-sm">{source.excerpt || "Only the source reference was recorded."}</p>}
+          </article>)}
+          {!selected.sources.length && !selected.profiles?.some(profile => profile.collected.length) && <p className="text-sm text-slate-600">No details were collected from this source in this run.</p>}
+        </div>
+      </Dialog>}
     </section>
   );
 }

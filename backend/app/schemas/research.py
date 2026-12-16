@@ -23,7 +23,18 @@ class JobBoard(BaseModel):
     evidence_id: str | None = None
 
 
+class WebsiteDetail(BaseModel):
+    section: str
+    label: str
+    text: str
+    url: str
+    evidence_id: str
+    method: str = "Public page"
+
+
 class WebsiteReport(BaseModel):
+    collected_details: list[WebsiteDetail] = Field(default_factory=list)
+    page_outcomes: list[dict[str, str]] = Field(default_factory=list)
     supplied_url: str | None = None
     discovered_url: str | None = None
     final_url: str | None = None
@@ -108,6 +119,23 @@ class LegalReport(BaseModel):
     evidence_ids: list[str] = Field(default_factory=list)
 
 
+class SocialCollectedItem(BaseModel):
+    section: Literal["about", "contacts", "posts"]
+    text: str
+    url: str
+    method: str
+    retrieved_at: str
+    published_at: str | None = None
+    evidence_id: str
+
+
+class SocialSectionOutcome(BaseModel):
+    section: Literal["about", "contacts", "posts"]
+    status: str = "NOT_ATTEMPTED"
+    reason: str | None = None
+    direct_status: str = "NOT_ATTEMPTED"
+
+
 class SocialProfileOut(BaseModel):
     platform: str
     url: str
@@ -120,7 +148,9 @@ class SocialProfileOut(BaseModel):
     follower_signal: str | None = None
     about_summary: str | None = None
     latest_post: str | None = None
-    fetch_status: Literal["NOT_ATTEMPTED", "EXTRACTED", "RESTRICTED", "LOGIN_WALL"] = "NOT_ATTEMPTED"
+    fetch_status: Literal["NOT_ATTEMPTED", "EXTRACTED", "RESTRICTED", "LOGIN_WALL", "NOT_FOUND", "RATE_LIMITED", "FAILED", "PARTIAL"] = "NOT_ATTEMPTED"
+    collected: list[SocialCollectedItem] = Field(default_factory=list)
+    sections: list[SocialSectionOutcome] = Field(default_factory=list)
     evidence_id: str | None = None
 
 
@@ -156,6 +186,8 @@ class ReputationReport(BaseModel):
 
 
 class BusinessActivityReport(BaseModel):
+    confirmed_hiring: bool = False
+    hiring_evidence_ids: list[str] = Field(default_factory=list)
     industry: str = "Unknown"
     business_model: str = "Unknown"
     services_and_products: list[str] = Field(default_factory=list)

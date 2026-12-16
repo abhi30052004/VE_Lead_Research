@@ -87,9 +87,15 @@ def normalize_platform_url(url: str) -> PlatformMatch | None:
     if _host_matches(host, "facebook.com") or host == "fb.com":
         if not parts or first in _FACEBOOK_EXCLUDED:
             return None
+        if first == "p":
+            if len(parts) < 2:
+                return None
+            handle = parts[1]
+            return PlatformMatch("facebook", "Facebook", "social", f"https://www.facebook.com/p/{handle}", handle)
         if first == "pages" and len(parts) >= 2:
             handle = parts[1][:80]
-            return PlatformMatch("facebook", "Facebook", "social", f"https://www.facebook.com/pages/{handle}", handle)
+            page_path = "/".join(parts[:3]) if len(parts) >= 3 and parts[2].isdigit() else "/".join(parts[:2])
+            return PlatformMatch("facebook", "Facebook", "social", f"https://www.facebook.com/{page_path}", handle)
         handle = parts[0][:80]
         return PlatformMatch("facebook", "Facebook", "social", f"https://www.facebook.com/{handle}", handle)
 

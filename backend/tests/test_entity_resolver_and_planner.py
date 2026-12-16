@@ -439,6 +439,28 @@ def test_research_planner_jurisdictions_priorities_dedup_and_llm_refinement(
     assert plan_quick.llm_refined_queries == []
 
 
+def test_standard_plan_protects_social_searches_through_snapshot(monkeypatch):
+    monkeypatch.setattr("app.services.orchestrator.budget_manager.get_settings", lambda: SimpleNamespace(
+        max_search_calls_per_job=8, max_pages_per_job=8, max_llm_calls_per_job=8))
+    _, budget = create_research_plan(_StubSession(), company_id=uuid.uuid4(), job_id=uuid.uuid4(),
+        company_name="Acme", country="GB", industry=None, depth="standard",
+        entity_resolution=EntityResolutionResult(status="RESOLVED", confidence=0.9), enable_llm_refinement=False)
+    assert budget.allocations["A3_SOCIAL"] == 2
+    budget = SharedResearchBudget.from_snapshot(budget.snapshot())
+    budget.begin_execution()
+    for agent, units in list(budget.allocations.items()):
+        if agent != "A3_SOCIAL":
+            for index in range(units):
+                assert budget.acquire_search(f"{agent} planned search {index}", agent=agent)
+    while budget.spend("search"):
+        pass
+    assert not budget.acquire_search("extra discovery", agent="A3_REPUTATION")
+    assert budget.acquire_search("social contacts", agent="A3_SOCIAL")
+    assert budget.acquire_search("social posts", agent="A3_SOCIAL")
+    assert not budget.acquire_search("extra social search", agent="A3_SOCIAL")
+    assert budget.pools["search"].spent <= 8
+
+
 def test_langgraph_includes_entity_resolution_and_planner_before_agents() -> None:
     compiled = _build_langgraph(attempt_no=1)
     graph_repr = compiled.get_graph()
