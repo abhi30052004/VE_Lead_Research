@@ -123,8 +123,8 @@ class Settings(BaseSettings):
     provider_circuit_breaker_cooldown_seconds: int = Field(default=60, ge=5, le=600)
     provider_default_rpm_limit: int = Field(default=30, ge=1, le=300)
     research_job_budget_seconds: int = 480
-    max_search_calls_per_job: int = 8
-    max_pages_per_job: int = 12
+    max_search_calls_per_job: int = 16
+    max_pages_per_job: int = 16
     max_llm_calls_per_job: int = Field(default=12, ge=1, le=50)
     max_provider_calls_per_job: int = Field(default=40, ge=1, le=200)
     entity_max_website_validations: int = Field(default=3, ge=1, le=6)

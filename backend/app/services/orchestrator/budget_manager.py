@@ -60,9 +60,9 @@ class SharedResearchBudget:
             l_cap = settings.max_llm_calls_per_job
             s_res, p_res, l_res = min(2, s_cap), min(3, p_cap), min(3, l_cap)
         else:
-            s_cap = min(8, settings.max_search_calls_per_job)
-            p_cap = min(8, settings.max_pages_per_job)
-            l_cap = min(8, settings.max_llm_calls_per_job)
+            s_cap = min(16, settings.max_search_calls_per_job)
+            p_cap = min(16, settings.max_pages_per_job)
+            l_cap = min(10, settings.max_llm_calls_per_job)
             s_res, p_res, l_res = min(2, s_cap), min(2, p_cap), min(2, l_cap)
 
         self.pools: dict[str, BudgetPool] = {

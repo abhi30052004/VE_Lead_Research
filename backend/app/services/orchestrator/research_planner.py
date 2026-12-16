@@ -56,10 +56,13 @@ def create_research_plan(
     """
     norm_depth = depth if depth in ("quick", "standard", "deep") else "standard"
     budget = SharedResearchBudget(depth=norm_depth)
-    # Each core social platform gets discovery capacity before optional enrichment.
-    for platform in ("linkedin", "facebook", "instagram", "x"):
+    # Reserve search capacity for social enrichment (contacts/posts) and per-platform discovery.
+    for _ in range(2):
         if budget.can_spend("search", 2):
-            budget.allocate_search(f"A3_DISCOVERY_{platform}")
+            budget.allocate_search("A3_SOCIAL")
+    for _platform in ("linkedin", "facebook", "instagram", "x"):
+        if budget.can_spend("search", 2):
+            budget.allocate_search("A3_REPUTATION")
     if norm_depth != "quick" and budget.can_spend("search", 2):
         budget.allocate_search("A1_WEBSITE")
     for q in prior_executed_queries or []:
