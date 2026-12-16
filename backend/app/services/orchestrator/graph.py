@@ -74,6 +74,7 @@ from app.services.pipeline.scoring import compute_deterministic_scores
 from app.services.pipeline.triage import TriageDraft, evaluate_triage
 from app.services.providers.archived_homepage import SOURCE_TYPE as ARCHIVED_HOMEPAGE
 from app.services.providers.crawl import CrawledPage
+from app.services.providers.github import collect_github_company_signals
 from app.services.providers.manager import provider_manager
 from app.services.providers.search import SearchHit
 
@@ -110,6 +111,7 @@ class ResearchState(TypedDict, total=False):
     pages: list[CrawledPage]
     reputation_report: dict[str, Any]
     reputation_hits: list[SearchHit]
+    github_signals: dict[str, Any]
     legal_report: dict[str, Any]
     curated_sources: list[CuratedSource]
     evidence_bundle: dict[str, Any]
@@ -596,6 +598,8 @@ def _build_langgraph(*, attempt_no: int) -> Any:
             budget = _restore_budget(state)
             t0 = time.perf_counter()
             try:
+                er_state = state.get("entity_resolution")
+                er_model = EntityResolutionResult.model_validate(er_state) if er_state else None
                 rep, hits = run_a3_reputation_investigator(
                     db,
                     company_id=comp_uuid,
@@ -606,11 +610,41 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                     budget=budget,
                     evidence_since=current_run_cutoff(job) if job else None,
                 )
+                gh_res = collect_github_company_signals(
+                    db,
+                    company_id=comp_uuid,
+                    job_id=job_uuid,
+                    company_name=_search_name(state),
+                    website_report=w_rep,
+                    reputation_report=rep,
+                    entity_resolution=er_model,
+                )
+                gh_dump = {
+                    "status": gh_res.status,
+                    "organization": gh_res.organization,
+                    "organization_url": gh_res.organization_url,
+                    "reason": gh_res.reason,
+                    "evidence_ids": gh_res.evidence_ids,
+                    "items": [
+                        {
+                            "source": "github",
+                            "organization": item.organization,
+                            "repository": item.repository,
+                            "description": item.description,
+                            "url": item.url,
+                            "last_pushed_at": item.last_pushed_at,
+                            "match_reason": item.match_reason,
+                            "evidence_id": item.evidence_id,
+                        }
+                        for item in gh_res.items
+                    ],
+                }
                 lat = int((time.perf_counter() - t0) * 1000)
                 _record_agent_run(db, job_id=job_uuid, agent="A3_REPUTATION", attempt=attempt_no, status="COMPLETED", result=rep.model_dump(), latency_ms=lat)
                 if job:
                     _update_job_progress(db, job, stage="A3_REPUTATION_DONE", progress_pct=35, partial_key="a3_reputation", partial_value=rep.model_dump())
-                return {"reputation_report": rep.model_dump(), "reputation_hits": hits, "budget_snapshot": budget.snapshot()}
+                    _update_job_progress(db, job, stage="A3_REPUTATION_DONE", progress_pct=35, partial_key="github_signals", partial_value=gh_dump)
+                return {"reputation_report": rep.model_dump(), "reputation_hits": hits, "github_signals": gh_dump, "budget_snapshot": budget.snapshot()}
             except Exception as exc:
                 db.rollback()
                 lat = int((time.perf_counter() - t0) * 1000)
@@ -1378,7 +1412,10 @@ def _build_langgraph(*, attempt_no: int) -> Any:
 
             f_rep = FinancialReport.model_validate(state.get("financial_report") or {})
             rn_rep = RegulatoryNewsReport.model_validate(state.get("regulatory_news_report") or {})
-            current_ids = {uuid.UUID(eid) for report in (w_rep, l_rep, r_rep, f_rep, rn_rep) for eid in report.evidence_ids}
+            gh_ids = (state.get("github_signals") or {}).get("evidence_ids") or []
+            current_ids = {uuid.UUID(eid) for report in (w_rep, l_rep, r_rep, f_rep, rn_rep) for eid in report.evidence_ids} | {
+                uuid.UUID(eid) for eid in gh_ids
+            }
             ev_rows = list(db.scalars(select(Evidence).where(Evidence.job_id == job_uuid, Evidence.id.in_(current_ids))).all())
             if not state.get("claim_summary"):
                 all_job_ev = list(
@@ -1439,7 +1476,7 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 risk_report=rk_rep,
                 opportunity_report=op_rep,
                 conflicts=conflicts,
-                total_evidence_count=len({normalize_source_url(ev.url) for ev in ev_rows if ev.verification_status != "UNVERIFIED" and ev.source_type != ARCHIVED_HOMEPAGE}),
+                total_evidence_count=len({normalize_source_url(ev.url) for ev in ev_rows if ev.verification_status != "UNVERIFIED" and ev.source_type not in (ARCHIVED_HOMEPAGE, "github_repository")}),
                 evidence_items=ev_rows,
                 regulatory_news_report=rn_rep,
             )

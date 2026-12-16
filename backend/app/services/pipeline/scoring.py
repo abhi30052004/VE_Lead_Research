@@ -224,9 +224,13 @@ def compute_deterministic_scores(
             )
         )
 
-    linked_socials = [p for p in reputation_report.profiles if p.links_to_official_domain]
+    linked_socials = [
+        p for p in reputation_report.profiles
+        if p.links_to_official_domain and not getattr(p, "outbound_from_official_site", False)
+    ]
     if linked_socials:
-        _, s_evs = _evidence_weight(reputation_report.evidence_ids[:2], ev_map)
+        backlink_ids = [p.evidence_id for p in linked_socials if p.evidence_id]
+        _, s_evs = _evidence_weight(backlink_ids[:2], ev_map)
         contrib = 15.0
         id_score += contrib
         factors.append(
@@ -593,11 +597,15 @@ def compute_deterministic_scores(
         missing_info.append(f"Registry provider unavailable for {legal_report.country}.")
     # The summary text is always populated, so it only counts when a search actually completed.
     if reputation_report.profiles or reputation_report.mentions or (
-        reputation_report.search_available and reputation_report.public_reviews_summary
+        reputation_report.search_available
+        and not getattr(reputation_report, "search_budget_exhausted", False)
+        and reputation_report.public_reviews_summary
     ):
         cov += 15.0
     elif not reputation_report.search_available:
         missing_info.append("Public reputation search unavailable.")
+    elif getattr(reputation_report, "search_budget_exhausted", False):
+        missing_info.append("Public reputation search skipped due to job budget.")
     if business_report.services_and_products or business_report.industry != "Unknown":
         cov += 10.0
     if total_evidence_count >= 3:

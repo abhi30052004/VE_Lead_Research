@@ -1,0 +1,110 @@
+name: Playwright Worker Validation (Pass 4)
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_neon_db_tests:
+        description: "Run skipped Neon DB integration tests (requires TEST_DATABASE_URL secret)"
+        type: boolean
+        default: false
+      test_concurrency_two:
+        description: "Also run concurrency=2 check after concurrency=1"
+        type: boolean
+        default: false
+
+jobs:
+  validate-playwright-worker:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+      ci-pg:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_smoke_password
+          POSTGRES_DB: ve_smoke
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build browser-enabled worker image (INSTALL_BROWSER=true)
+        run: |
+          docker build \
+            --build-arg INSTALL_BROWSER=true \
+            -t ve-lead-research-worker:pw-pilot \
+            ./backend
+
+      - name: Verify Playwright and Chromium launch inside worker container
+        run: |
+          docker run --rm \
+            -e APP_ENV=test \
+            -e DATABASE_URL="" \
+            -e DIRECT_DATABASE_URL="" \
+            ve-lead-research-worker:pw-pilot \
+            python scripts/check_worker_runtime.py
+
+      - name: Run full backend unit test suite inside worker container
+        run: |
+          docker run --rm \
+            -e APP_ENV=test \
+            ve-lead-research-worker:pw-pilot \
+            pytest tests -q
+
+      - name: Run queued Celery + Playwright validation (concurrency=1)
+        run: |
+          docker network create ve-pilot-net || true
+          NETWORK_ID=$(docker ps --filter "name=redis" --format "{{.Networks}}" | head -n1)
+          echo "Using runner host network for service access"
+          docker run -d --name ve-worker-c1 --network host \
+            -e APP_ENV=development \
+            -e CELERY_TASK_ALWAYS_EAGER=false \
+            -e ENABLE_PLAYWRIGHT=true \
+            -e ENABLE_CRAWL4AI=false \
+            -e LLM_PROVIDER=disabled \
+            -e FREE_ONLY_MODE=true \
+            -e ALLOW_PAID_PROVIDERS=false \
+            -e TAVILY_MONTHLY_LIMIT=0 \
+            -e FIRECRAWL_MONTHLY_LIMIT=0 \
+            -e DATABASE_URL="postgresql+psycopg://postgres:ci_smoke_password@ci-pg:5432/ve_smoke" \
+            -e DIRECT_DATABASE_URL="postgresql+psycopg://postgres:ci_smoke_password@ci-pg:5432/ve_smoke" \
+            -e REDIS_URL="redis://127.0.0.1:6379/0" \
+            -e CELERY_BROKER_URL="redis://127.0.0.1:6379/1" \
+            -e CELERY_RESULT_BACKEND="redis://127.0.0.1:6379/2" \
+            --add-host ci-pg:127.0.0.1 \
+            ve-lead-research-worker:pw-pilot \
+            sh -c "alembic upgrade head && celery -A app.workers.celery_app worker -l info -c 1"
+
+          sleep 8
+          docker stats --no-stream ve-worker-c1
+          docker exec ve-worker-c1 python scripts/validate_playwright_worker.py
+          docker stats --no-stream ve-worker-c1
+          docker rm -f ve-worker-c1
+
+      - name: Run skipped Neon DB tests (optional, when TEST_DATABASE_URL secret is set)
+        if: ${{ inputs.run_neon_db_tests && secrets.TEST_DATABASE_URL != '' }}
+        env:
+          TEST_DATABASE_URL: ${{ secrets.TEST_DATABASE_URL }}
+          TEST_DIRECT_DATABASE_URL: ${{ secrets.TEST_DIRECT_DATABASE_URL }}
+        run: |
+          docker run --rm \
+            -e APP_ENV=test \
+            -e TEST_DATABASE_URL \
+            -e TEST_DIRECT_DATABASE_URL \
+            ve-lead-research-worker:pw-pilot \
+            pytest tests -q

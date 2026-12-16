@@ -78,6 +78,25 @@ class UnavailableSection(BaseModel):
     reason: str
 
 
+class PublicCompanySignalItem(BaseModel):
+    source: str = "github"
+    organization: str
+    repository: str
+    description: str | None = None
+    url: str
+    last_pushed_at: str | None = None
+    match_reason: str = ""
+    references: list[str] = Field(default_factory=list)
+
+
+class PublicCompanySignals(BaseModel):
+    status: Literal["COLLECTED", "EMPTY", "UNAVAILABLE", "NOT_ATTEMPTED"] = "NOT_ATTEMPTED"
+    organization: str | None = None
+    organization_url: str | None = None
+    reason: str | None = None
+    items: list[PublicCompanySignalItem] = Field(default_factory=list)
+
+
 SourceStatus = Literal[
     "SUCCESS", "PARTIAL", "RESTRICTED", "NOT_FOUND", "NOT_CONFIGURED", "DISABLED", "QUOTA_EXCEEDED", "FAILED",
     "LINK_ONLY",  # a link was found but the page was never opened, so it is not an attempt
@@ -147,6 +166,7 @@ class CompanyReport(BaseModel):
     source_summary: SourceSummary | None = None
     financial_intelligence: dict[str, Any] | None = None
     regulatory_news_intelligence: dict[str, Any] | None = None
+    public_company_signals: PublicCompanySignals | None = None
     validated_claims: list[dict[str, Any]] = Field(default_factory=list)
     research_metadata: ReportMetadata | None = None
     limitations: list[str]
@@ -166,6 +186,10 @@ class CompanyReport(BaseModel):
             not references.issuperset(finding.references) for finding in findings
         ):
             raise ValueError("Report contains an unknown source reference")
+        if self.public_company_signals and any(
+            not references.issuperset(item.references) for item in self.public_company_signals.items
+        ):
+            raise ValueError("Public company signals contain an unknown source reference")
         return self
 
 

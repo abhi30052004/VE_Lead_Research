@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { type CompanyReportData, type ReportFinding, type ReportSource } from "../lib/api";
 import { SourcesEvidence, statusStyles, type SourcesEvidenceHandle } from "./SourcesEvidence";
+import { PublicCompanySignals } from "./PublicCompanySignals";
 import { TriageBadge } from "./TriageBadge";
 
 const scoreLabels = {
@@ -237,6 +238,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
         </section>
       )}
       <SourcesEvidence ref={evidence} report={report} />
+      <PublicCompanySignals report={report} onReveal={reveal} />
       <p className="text-xs text-slate-500">{report.disclaimer}</p>
     </article>
   );

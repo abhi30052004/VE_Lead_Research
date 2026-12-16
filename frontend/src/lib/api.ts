@@ -276,10 +276,30 @@ export interface SourceActivity {
   references?: string[];
 }
 
+export interface PublicCompanySignalItem {
+  source: string;
+  organization: string;
+  repository: string;
+  description?: string | null;
+  url: string;
+  last_pushed_at?: string | null;
+  match_reason?: string;
+  references: string[];
+}
+
+export interface PublicCompanySignals {
+  status: "COLLECTED" | "EMPTY" | "UNAVAILABLE" | "NOT_ATTEMPTED";
+  organization?: string | null;
+  organization_url?: string | null;
+  reason?: string | null;
+  items: PublicCompanySignalItem[];
+}
+
 export interface CompanyReportData {
   intelligence_sections?: { key: string; title: string; findings: ReportFinding[] }[];
   unavailable_sections?: { key: string; title: string; reason: string }[];
   source_activity?: SourceActivity[];
+  public_company_signals?: PublicCompanySignals | null;
   source_summary?: {
     attempted: number;
     successful: number;

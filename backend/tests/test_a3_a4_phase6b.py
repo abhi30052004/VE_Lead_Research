@@ -64,7 +64,7 @@ def test_a3_ownership_misleading_profiles_unrelated_filter_and_mention_classific
     )
 
     def _mock_search(_db, query: str, **_kw):
-        if "linkedin.com" in query:
+        if "facebook.com" in query:
             return [
                 # Misleading profile claiming same company name but linking to another domain
                 SearchHit(
@@ -117,10 +117,11 @@ def test_a3_ownership_misleading_profiles_unrelated_filter_and_mention_classific
         website_report=w_rep,
     )
 
-    # Verified ownership profiles from site + JSON-LD
-    verified_urls = {p.url for p in rep.profiles if p.ownership_status == "VERIFIED_OWNERSHIP"}
-    assert "https://www.linkedin.com/company/northbridge-systems" in verified_urls
-    assert "https://github.com/northbridge-systems" in verified_urls
+    # Outbound links from site + JSON-LD are recorded without claiming platform backlinks
+    outbound_urls = {p.url for p in rep.profiles if p.outbound_from_official_site}
+    assert "https://www.linkedin.com/company/northbridge-systems" in outbound_urls
+    assert "https://github.com/northbridge-systems" in outbound_urls
+    assert not any(p.links_to_official_domain for p in rep.profiles if p.outbound_from_official_site)
 
     # Misleading profile flagged in inconsistent_profiles & surfaced to CrossVerifier
     assert len(rep.inconsistent_profiles) == 1
