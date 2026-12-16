@@ -99,7 +99,13 @@ def search_web_public(
             raise SearchBudgetExceeded(f"Per-job search budget ({settings.max_search_calls_per_job}) reached")
 
     # 2. Tavily free tier if explicitly enabled and quota remains
-    if provider_manager.is_provider_configured("tavily") and verify_tavily_free_account(settings.tavily_api_key, settings.provider_timeout_seconds):
+    tavily_ready = provider_manager.is_provider_configured("tavily")
+    tavily_verified = tavily_ready and verify_tavily_free_account(settings.tavily_api_key, settings.provider_timeout_seconds)
+    if tavily_ready and not tavily_verified:
+        reason = provider_manager.get_fallback_reason("tavily") or "Tavily free-only account verification failed"
+        provider_manager.finalize_reservation(db, None, provider="tavily", operation="search_gate", job_id=job_id,
+                                             success=False, error=reason, affect_health=False)
+    if tavily_verified:
         res = provider_manager.reserve_quota(db, "tavily", job_id=job_id, units=1)
         if res is not None:
             t0 = time.perf_counter()
@@ -129,6 +135,12 @@ def search_web_public(
                     db, res, provider="tavily", operation="search", job_id=job_id, success=False, latency_ms=lat, error=str(exc)
                 )
                 logger.warning("Tavily search failed, falling back: %s", exc)
+
+        else:
+            reason = provider_manager.get_fallback_reason("tavily") or "Tavily local quota reservation unavailable"
+            logger.warning("Tavily search skipped: %s", reason)
+            provider_manager.finalize_reservation(db, None, provider="tavily", operation="search_gate", job_id=job_id,
+                                                 success=False, error=reason, affect_health=False)
 
     # 3. Free no-key fallback: DuckDuckGo HTML (when automated commercial fallback is enabled)
     if provider_manager.is_provider_configured("duckduckgo"):
@@ -278,7 +290,16 @@ def verify_tavily_free_account(api_key: str, timeout: int = 10) -> bool:
         remaining = int(account["plan_limit"]) - int(account["plan_usage"])
         key_limit = key.get("limit")
         key_available = key_limit is None or int(key_limit) > int(key.get("usage", 0))
-        return free and account.get("paygo_limit") == 0 and account.get("paygo_usage") == 0 and remaining > 0 and key_available
+        reason = (
+            "Tavily free-only policy: account plan is not a verified free plan" if not free else
+            "Tavily free-only policy: disabled paid overage could not be verified" if account.get("paygo_limit") != 0 or account.get("paygo_usage") != 0 else
+            "Tavily account quota exhausted" if remaining <= 0 else
+            "Tavily API key quota exhausted" if not key_available else None
+        )
+        if reason:
+            provider_manager.record_fallback_reason("tavily", reason)
+            logger.warning("Tavily search skipped: %s", reason)
+        return reason is None
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         provider_manager.record_fallback_reason("tavily", "Free account allowance or disabled paid overage could not be verified")
         return False

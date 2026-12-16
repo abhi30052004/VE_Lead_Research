@@ -28,7 +28,7 @@ PROVIDER_NAMES = {
     "linkedin": "LinkedIn", "facebook": "Facebook", "instagram": "Instagram", "x": "X", "youtube": "YouTube",
 }
 OPERATION_CATEGORIES = {
-    "crawl": "Website", "domain_check": "Domain records", "search": "Web search", "news": "News",
+    "search_gate": "Web search", "crawl": "Website", "domain_check": "Domain records", "search": "Web search", "news": "News",
     "registry_lookup": "Company registry", "financial_filing": "Financial filings", "archive": "Website history",
     "entity_discovery": "Public knowledge base", "job_board": "Job board", "public_signal": "Public technical signal",
     "social_profile": "Social profile",
@@ -58,6 +58,8 @@ _TOGGLED = {"duckduckgo", "gdelt", "wayback", "commoncrawl", "ca_orgbook", "gree
 def classify_failure(error: str | None) -> tuple[str, str]:
     """Map a logged error to a status and a fixed public reason. Raw errors can hold URLs with keys in them."""
     text = re.sub(r"https?://\S+", "", error or "").lower()
+    if "tavily free-only policy" in text:
+        return "DISABLED", "Tavily account did not pass the free-only policy check. Check the account plan and paid-overage settings."
     if "login" in text or "authwall" in text or re.search(r"\b401\b", text):
         return "RESTRICTED", "Login is required to read this source."
     if "robots" in text:
