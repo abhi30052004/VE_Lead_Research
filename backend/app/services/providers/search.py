@@ -102,7 +102,7 @@ def search_web_public(
 
     # 2. Tavily free tier if explicitly enabled and quota remains
     tavily_ready = provider_manager.is_provider_configured("tavily")
-    tavily_verified = tavily_ready and verify_tavily_free_account(settings.tavily_api_key, settings.provider_timeout_seconds)
+    tavily_verified = tavily_ready and _verify_tavily_cached(settings.tavily_api_key, settings.provider_timeout_seconds)
     if tavily_ready and not tavily_verified:
         reason = provider_manager.get_fallback_reason("tavily") or "Tavily free-only account verification failed"
         provider_manager.finalize_reservation(db, None, provider="tavily", operation="search_gate", job_id=job_id,
@@ -359,6 +359,23 @@ def _unwrap_ddg_url(href: str) -> str:
         if uddg:
             return unquote(uddg[0])
     return href
+
+
+_TAVILY_ACCOUNT_CACHE: dict[tuple[str, bool], tuple[float, bool]] = {}
+
+
+def _verify_tavily_cached(api_key: str, timeout: int = 10) -> bool:
+    """Cache successful Tavily free-account checks for 5 minutes to avoid /usage 429 rate limits."""
+    cache_key = (api_key.strip(), bool(get_settings().tavily_paygo_disabled_confirmed))
+    now = time.monotonic()
+    cached = _TAVILY_ACCOUNT_CACHE.get(cache_key)
+    if cached is not None:
+        expires_at, ok = cached
+        if now < expires_at:
+            return ok
+    ok = verify_tavily_free_account(api_key, timeout)
+    _TAVILY_ACCOUNT_CACHE[cache_key] = (now + (300.0 if ok else 30.0), ok)
+    return ok
 
 
 def verify_tavily_free_account(api_key: str, timeout: int = 10) -> bool:

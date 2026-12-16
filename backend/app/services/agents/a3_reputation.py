@@ -94,14 +94,13 @@ _PLATFORM_SITE_FILTERS: dict[str, str] = {
     "instagram": "site:instagram.com",
     "x": "site:x.com OR site:twitter.com",
     "youtube": "site:youtube.com",
-    "github": "site:github.com",
-    "google_business": "site:google.com/maps",
+}
+_REVIEW_PLATFORM_FILTERS: dict[str, str] = {
     "glassdoor": "site:glassdoor.com",
     "trustpilot": "site:trustpilot.com/review",
     "g2": "site:g2.com/products",
-    "crunchbase": "site:crunchbase.com/organization",
 }
-_DISCOVERY_PLATFORMS: tuple[str, ...] = (*CANONICAL_SOCIAL_PLATFORMS, "google_business", "glassdoor", "trustpilot", "g2", "crunchbase")
+_DISCOVERY_PLATFORMS: tuple[str, ...] = ("linkedin", "facebook", "instagram", "x", "youtube")
 
 
 def _detect_platform(url: str) -> str:
@@ -278,6 +277,33 @@ def run_a3_reputation_investigator(
         except SearchUnavailable:
             search_available = False
             platform_outcomes[platform] = "SEARCH_FAILED"
+
+    # Combine review platforms (Glassdoor, Trustpilot, G2) into one search to conserve quota.
+    review_targets = [rp for rp in _REVIEW_PLATFORM_FILTERS if rp not in found_platforms]
+    if review_targets:
+        review_query = f"{search_name}{country_hint} ({' OR '.join(_REVIEW_PLATFORM_FILTERS[rp] for rp in review_targets)})"
+        if budget is not None and not budget.acquire_search(review_query, agent="A3_REPUTATION"):
+            search_budget_exhausted = True
+            for rp in review_targets:
+                platform_outcomes[rp] = "BUDGET_SKIPPED"
+        else:
+            try:
+                rev_hits = search_web_public(db, review_query, job_id=job_id, max_results=6)
+                completed_searches += 1
+                for rp in review_targets:
+                    platform_outcomes[rp] = "NOT_FOUND"
+                social_hits.extend(
+                    hit for hit in rev_hits
+                    if (m := normalize_platform_url(hit.url)) and m.platform in _REVIEW_PLATFORM_FILTERS
+                )
+            except SearchBudgetExceeded:
+                search_budget_exhausted = True
+                for rp in review_targets:
+                    platform_outcomes[rp] = "BUDGET_SKIPPED"
+            except SearchUnavailable:
+                search_available = False
+                for rp in review_targets:
+                    platform_outcomes[rp] = "SEARCH_FAILED"
 
     social_hits = [hit for hit in social_hits if not is_third_party_homepage(hit.url, domain)]
     for hit in social_hits:

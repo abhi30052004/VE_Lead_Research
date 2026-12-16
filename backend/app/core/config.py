@@ -91,7 +91,7 @@ class Settings(BaseSettings):
     tavily_api_key: str = ""
     tavily_paygo_disabled_confirmed: bool = False
     tavily_monthly_limit: int = 0
-    tavily_daily_limit: int = Field(default=50, ge=-1)
+    tavily_daily_limit: int = Field(default=200, ge=-1)
     enable_duckduckgo_fallback: bool = False
     serper_api_key: str = ""
 

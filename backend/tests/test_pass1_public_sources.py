@@ -507,15 +507,17 @@ def test_prepare_tavily_query_and_extended_platform_discovery(monkeypatch: pytes
     stub = _StubSession()
     w_rep = WebsiteReport(domain="teckvalley.co.in", reachable=True, http_status=200)
 
+    review_calls = 0
+
     def _mock_search(_db, query: str, **_kw):
-        if "glassdoor.com" in query:
-            return [SearchHit(title="TeckValley Reviews | Glassdoor", url="https://www.glassdoor.com/Overview/Working-at-TeckValley-EI_IE123.htm", snippet="TeckValley India", provider="tavily")]
-        if "trustpilot.com" in query:
-            return [SearchHit(title="TeckValley Reviews | Trustpilot", url="https://www.trustpilot.com/review/teckvalley.co.in", snippet="TeckValley customer reviews", provider="tavily")]
-        if "g2.com" in query:
-            return [SearchHit(title="TeckValley | G2", url="https://www.g2.com/products/teckvalley/reviews", snippet="TeckValley software", provider="tavily")]
-        if "crunchbase.com" in query:
-            return [SearchHit(title="TeckValley - Crunchbase Company Profile", url="https://www.crunchbase.com/organization/teckvalley", snippet="TeckValley funding", provider="tavily")]
+        nonlocal review_calls
+        if "glassdoor.com" in query and "trustpilot.com" in query and "g2.com" in query:
+            review_calls += 1
+            return [
+                SearchHit(title="TeckValley Reviews | Glassdoor", url="https://www.glassdoor.com/Overview/Working-at-TeckValley-EI_IE123.htm", snippet="TeckValley India", provider="tavily"),
+                SearchHit(title="TeckValley Reviews | Trustpilot", url="https://www.trustpilot.com/review/teckvalley.co.in", snippet="TeckValley customer reviews", provider="tavily"),
+                SearchHit(title="TeckValley | G2", url="https://www.g2.com/products/teckvalley/reviews", snippet="TeckValley software", provider="tavily"),
+            ]
         return []
 
     monkeypatch.setattr("app.services.agents.a3_reputation.search_web_public", _mock_search)
@@ -528,7 +530,8 @@ def test_prepare_tavily_query_and_extended_platform_discovery(monkeypatch: pytes
         website_report=w_rep,
         budget=SharedResearchBudget(depth="standard"),
     )
-    for plat in ("glassdoor", "trustpilot", "g2", "crunchbase"):
+    assert review_calls == 1
+    for plat in ("glassdoor", "trustpilot", "g2"):
         assert rep.platform_outcomes[plat] == "FOUND"
     assert any("trustpilot.com" in m.source_url for m in rep.mentions)
 
