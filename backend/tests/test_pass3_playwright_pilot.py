@@ -243,7 +243,14 @@ def test_pilot_case1_http_only_js_shell_vs_case2_playwright_full_pipeline(
             ProviderUsageLog(provider=provider, operation=operation, job_id=job_id, month_key="2026-12", success=success, latency_ms=latency_ms, cached=False, error=error)
         ),
     )
+    # In Case 2 (Playwright enabled), fetch_page tries Playwright FIRST; mock search_web_public and GitHub
     monkeypatch.setattr("app.services.agents.a3_reputation.search_web_public", lambda *_a, **_kw: [])
+    # Profile inspection in A3 also calls fetch_page; return blocked for social URLs so A3 stays on outbound links
+    orig_fetch = fetch_page
+    monkeypatch.setattr(
+        "app.services.agents.a3_reputation.fetch_page",
+        lambda *_a, **_kw: CrawledPage(url="https://social.example", final_url="https://social.example", status_code=403, title="", text="", page_status="BLOCKED"),
+    )
     monkeypatch.setattr(
         "app.services.providers.github._fetch_org_and_repos",
         lambda org, _timeout: {
@@ -346,53 +353,56 @@ def test_pilot_case1_http_only_js_shell_vs_case2_playwright_full_pipeline(
         source_activity=activity,
     )
     validated = CompanyReport.model_validate_json(report.model_dump_json())
+    # Case 2: Playwright enabled -> renders fixture and feeds A1 -> A3 -> GitHub -> Report
     website_row = next(r for r in validated.source_activity if r.key == "website")
-    assert website_row.status == "PARTIAL" or website_row.status == "SUCCESS"
+    assert website_row.status == "SUCCESS"
     assert "Playwright" in website_row.method
     assert validated.public_company_signals is not None and len(validated.public_company_signals.items) == 1
     get_settings.cache_clear()
 
 
-def test_pilot_case3_normal_html_and_case4_restricted_skip_playwright(
+def test_pilot_case3_http_when_disabled_and_case4_playwright_first_stops_on_blocked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stub = _StubSession()
-    monkeypatch.setenv("ENABLE_PLAYWRIGHT", "true")
-    monkeypatch.setenv("ENABLE_CRAWL4AI", "false")
-    get_settings.cache_clear()
-
-    pw_called = {"count": 0}
     monkeypatch.setattr("app.services.providers.crawl._is_allowed_by_robots", lambda *_a, **_kw: True)
     monkeypatch.setattr("app.services.providers.crawl.validate_url_ssrf", lambda url, **_kw: url)
     monkeypatch.setattr(provider_manager, "get_cached", lambda *_a, **_kw: None)
+    monkeypatch.setattr(provider_manager, "reserve_quota", lambda *_a, **_kw: object())
     monkeypatch.setattr(provider_manager, "finalize_reservation", lambda *_a, **_kw: None)
     monkeypatch.setattr(provider_manager, "put_cached", lambda *_a, **_kw: None)
+
+    pw_called = {"count": 0}
+    http_called = {"count": 0}
     monkeypatch.setattr(
         "app.services.providers.crawl._crawl_with_playwright",
-        lambda *_a, **_kw: pw_called.__setitem__("count", pw_called["count"] + 1),
+        lambda *_a, **_kw: (
+            pw_called.__setitem__("count", pw_called["count"] + 1),
+            CrawledPage(url="https://blocked.example", final_url="https://blocked.example", status_code=403, title="", text="", provider="playwright", page_status="BLOCKED"),
+        )[1],
     )
 
-    # Case 3: Normal HTML stays on HTTP path
+    # Case 3: When ENABLE_PLAYWRIGHT=false, normal HTML stays on HTTP path
+    monkeypatch.setenv("ENABLE_PLAYWRIGHT", "false")
+    monkeypatch.setenv("ENABLE_CRAWL4AI", "false")
+    get_settings.cache_clear()
     normal_page = extract_page_signals("https://normal.example", "https://normal.example/", 200, _HYDRATED_HTML, provider="http_crawler")
-    monkeypatch.setattr("app.services.providers.crawl._fetch_http_network", lambda *_a, **_kw: (normal_page, 10, None))
+    monkeypatch.setattr(
+        "app.services.providers.crawl._fetch_http_network",
+        lambda *_a, **_kw: (http_called.__setitem__("count", http_called["count"] + 1), (normal_page, 10, None))[1],
+    )
     res_normal = fetch_page(stub, "https://normal.example")
     assert res_normal is not None and res_normal.provider == "http_crawler"
     assert pw_called["count"] == 0
 
-    # Case 4: Restricted (403) and rate-limited (429) never invoke Playwright
-    for code in (403, 429):
-        blocked = CrawledPage(
-            url="https://blocked.example",
-            final_url="https://blocked.example",
-            status_code=code,
-            title="",
-            text="",
-            page_status="BLOCKED",
-        )
-        monkeypatch.setattr("app.services.providers.crawl._fetch_http_network", lambda *_a, _b=blocked, **_kw: (_b, 10, None))
-        res_blocked = fetch_page(stub, "https://blocked.example")
-        assert res_blocked is not None and res_blocked.status_code == code
-        assert pw_called["count"] == 0
+    # Case 4: When ENABLE_PLAYWRIGHT=true, Playwright runs first and stops immediately on 403/BLOCKED without calling HTTP fallback
+    monkeypatch.setenv("ENABLE_PLAYWRIGHT", "true")
+    get_settings.cache_clear()
+    http_called["count"] = 0
+    res_blocked = fetch_page(stub, "https://blocked.example")
+    assert res_blocked is not None and res_blocked.status_code == 403 and res_blocked.page_status == "BLOCKED"
+    assert pw_called["count"] == 1
+    assert http_called["count"] == 0
 
     get_settings.cache_clear()
 

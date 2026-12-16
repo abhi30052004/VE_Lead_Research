@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Clock, RotateCcw, Square, XCircle } from "lucide-react";
-import { api, ResearchJobDetail, TERMINAL_JOB_STATUSES } from "../lib/api";
+import { api, ApiError, ResearchJobDetail, TERMINAL_JOB_STATUSES } from "../lib/api";
 import { CompanyReport } from "./CompanyReport";
 
 const PIPELINE_STAGES = [
@@ -57,9 +57,10 @@ function getStageState(
 
 interface ResearchProgressPanelProps {
   jobId: string;
+  onNotFound?: () => void;
 }
 
-export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jobId }) => {
+export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jobId, onNotFound }) => {
   const qc = useQueryClient();
   const prevStatusRef = useRef<string | undefined>(undefined);
 
@@ -67,12 +68,23 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
     queryKey: ["research-job", jobId],
     queryFn: ({ signal }) => api.getResearchJob(jobId, { signal }),
     enabled: Boolean(jobId),
+    retry: (failureCount, err) =>
+      !(err instanceof ApiError && (err.status === 404 || err.status === 401 || err.status === 403)) &&
+      failureCount < 2,
     refetchInterval: (query) => {
+      const err = query.state.error;
+      if (err instanceof ApiError && (err.status === 404 || err.status === 401 || err.status === 403)) return false;
       const st = query.state.data?.status;
       if (st && TERMINAL_JOB_STATUSES.has(st)) return false;
       return 2000;
     },
   });
+
+  useEffect(() => {
+    if (isError && error instanceof ApiError && error.status === 404) {
+      onNotFound?.();
+    }
+  }, [isError, error, onNotFound]);
 
   useEffect(() => {
     const prev = prevStatusRef.current;

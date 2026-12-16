@@ -287,7 +287,39 @@ def fetch_page(
         )
         return CrawledPage(**cached["page"])
 
-    # 1. Free-first primary crawler: SafeHttpCrawler (httpx + trafilatura + BeautifulSoup + robots.txt)
+    # 1. Playwright first-priority renderer when explicitly enabled (respects robots.txt & SSRF, never bypasses blocks)
+    if provider_manager.is_provider_configured("playwright"):
+        res_pw = provider_manager.reserve_quota(db, "playwright", job_id=job_id, units=1)
+        if res_pw is not None:
+            t0 = time.perf_counter()
+            try:
+                page = provider_manager.execute_with_policy(
+                    "playwright",
+                    lambda: _crawl_with_playwright(safe_url, settings.provider_timeout_seconds, settings.crawler_max_response_bytes),
+                )
+                lat = int((time.perf_counter() - t0) * 1000)
+                usable = _is_usable_browser_page(page)
+                provider_manager.finalize_reservation(
+                    db,
+                    res_pw,
+                    provider="playwright",
+                    operation="crawl",
+                    job_id=job_id,
+                    success=usable,
+                    latency_ms=lat,
+                    error=None if usable else _failure_text(page),
+                    affect_health=False,
+                )
+                if usable:
+                    provider_manager.put_cached(db, "crawl", safe_url, safe_url, {"provider": "playwright", "page": page.__dict__}, settings.cache_ttl_crawl_seconds, page.status_code)
+                    return page
+                if page.page_status in ("BLOCKED", "NOT_FOUND") or page.status_code in (401, 403, 404, 410, 429):
+                    return page
+            except Exception as exc:
+                lat = int((time.perf_counter() - t0) * 1000)
+                provider_manager.finalize_reservation(db, res_pw, provider="playwright", operation="crawl", job_id=job_id, success=False, latency_ms=lat, error=str(exc), affect_health=False)
+
+    # 2. Free-first HTTP crawler: SafeHttpCrawler (httpx + trafilatura + BeautifulSoup + robots.txt)
     http_page, http_lat, http_err = _fetch_http_network(safe_url, settings.provider_timeout_seconds, http_client=http_client)
     if http_page is not None:
         http_ok = 200 <= http_page.status_code < 400 and http_page.page_status != "BLOCKED"
@@ -318,7 +350,7 @@ def fetch_page(
         if http_err and "SSRF_BLOCKED" in http_err:
             return None
 
-    # 2. Optional local dynamic-rendering adapters strictly for JS-required shells (never bypasses blocks/CAPTCHA)
+    # 3. Optional Crawl4AI fallback strictly for JS-required shells (never bypasses blocks/CAPTCHA)
     can_render_js = http_page is not None and (http_page.is_js_only or len(http_page.text.strip()) < 100) and http_page.page_status != "BLOCKED"
     if can_render_js and provider_manager.is_provider_configured("crawl4ai"):
         res_c4 = provider_manager.reserve_quota(db, "crawl4ai", job_id=job_id, units=1)
@@ -349,36 +381,6 @@ def fetch_page(
             except Exception as exc:
                 lat = int((time.perf_counter() - t0) * 1000)
                 provider_manager.finalize_reservation(db, res_c4, provider="crawl4ai", operation="crawl", job_id=job_id, success=False, latency_ms=lat, error=str(exc))
-
-    if can_render_js and provider_manager.is_provider_configured("playwright"):
-        res_pw = provider_manager.reserve_quota(db, "playwright", job_id=job_id, units=1)
-        if res_pw is not None:
-            t0 = time.perf_counter()
-            try:
-                page = provider_manager.execute_with_policy(
-                    "playwright",
-                    lambda: _crawl_with_playwright(safe_url, settings.provider_timeout_seconds, settings.crawler_max_response_bytes),
-                )
-                lat = int((time.perf_counter() - t0) * 1000)
-                usable = _is_usable_browser_page(page)
-                provider_manager.finalize_reservation(
-                    db,
-                    res_pw,
-                    provider="playwright",
-                    operation="crawl",
-                    job_id=job_id,
-                    success=usable,
-                    latency_ms=lat,
-                    error=None if usable else _failure_text(page),
-                )
-                if usable:
-                    provider_manager.put_cached(db, "crawl", safe_url, safe_url, {"provider": "playwright", "page": page.__dict__}, settings.cache_ttl_crawl_seconds, page.status_code)
-                    return page
-                if page.page_status in ("BLOCKED", "NOT_FOUND") or page.status_code in (401, 403, 404, 410, 429):
-                    return page
-            except Exception as exc:
-                lat = int((time.perf_counter() - t0) * 1000)
-                provider_manager.finalize_reservation(db, res_pw, provider="playwright", operation="crawl", job_id=job_id, success=False, latency_ms=lat, error=str(exc))
 
     # 3. Firecrawl fallback only when explicitly enabled, free-tier quota remains, and page was not explicitly blocked/404
     if provider_manager.is_provider_configured("firecrawl"):

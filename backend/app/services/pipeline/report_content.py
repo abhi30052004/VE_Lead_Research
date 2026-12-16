@@ -356,13 +356,15 @@ def build_company_report(
         is_outbound = row.outbound_from_official_site or (
             row.evidence_id in evidence_by_id and evidence_by_id[row.evidence_id].source_type == "official_social_link"
         )
-        detail = (
+        base_detail = (
             "Public profile corroborated by official domain reference."
             if row.links_to_official_domain and not is_outbound
             else "The public website links to this profile."
             if is_outbound
             else "Public search surfaced a candidate profile. Ownership remains unconfirmed."
         )
+        extras = [x for x in (row.about_summary, row.follower_signal, row.employee_signal, row.latest_post) if x]
+        detail = f"{base_detail} {' · '.join(extras)}" if extras else base_detail
         grouped["reputation"].append(finding(row.platform.replace("_", " ").title(), detail, "PARTIALLY_VERIFIED", [row.evidence_id]))
     if not profiles:
         grouped["reputation"].append(finding("Public profiles", "No attributable public profile was verified."))

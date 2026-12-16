@@ -117,6 +117,10 @@ class SocialProfileOut(BaseModel):
     ownership_status: Literal["VERIFIED_OWNERSHIP", "IDENTITY_MATCHED", "UNVERIFIED", "INCONSISTENT"] = "UNVERIFIED"
     outbound_from_official_site: bool = False
     employee_signal: str | None = None
+    follower_signal: str | None = None
+    about_summary: str | None = None
+    latest_post: str | None = None
+    fetch_status: Literal["NOT_ATTEMPTED", "EXTRACTED", "RESTRICTED", "LOGIN_WALL"] = "NOT_ATTEMPTED"
     evidence_id: str | None = None
 
 

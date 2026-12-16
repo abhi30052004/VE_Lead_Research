@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -104,8 +104,9 @@ const INDUSTRY_OPTIONS: string[] = [
 ];
 
 export const LeadsPage: React.FC = () => {
+  const navigate = useNavigate();
   const { jobId: routeJobId } = useParams();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const initialJobId = routeJobId || searchParams.get("job_id") || null;
 
   const qc = useQueryClient();
@@ -200,6 +201,16 @@ export const LeadsPage: React.FC = () => {
       setDeletedMessage(`Removed lead "${lead.company_name}".`);
       if (createdLead?.id === lead.id) {
         setCreatedLead(null);
+      }
+      if (lead.latest_job_id && expandedJobId === lead.latest_job_id) {
+        setExpandedJobId(null);
+        if (routeJobId === lead.latest_job_id) {
+          navigate("/leads", { replace: true });
+        } else if (searchParams.get("job_id") === lead.latest_job_id) {
+          const next = new URLSearchParams(searchParams);
+          next.delete("job_id");
+          setSearchParams(next, { replace: true });
+        }
       }
       qc.invalidateQueries({ queryKey: ["leads"] });
       qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
@@ -506,7 +517,19 @@ export const LeadsPage: React.FC = () => {
 
       {expandedJobId && !leads.some((l) => l.latest_job_id === expandedJobId) && (
         <div className="rounded-xl border border-indigo-200 bg-slate-50/70 p-5 shadow-xs">
-          <ResearchProgressPanel jobId={expandedJobId} />
+          <ResearchProgressPanel
+            jobId={expandedJobId}
+            onNotFound={() => {
+              setExpandedJobId(null);
+              if (routeJobId) {
+                navigate("/leads", { replace: true });
+              } else if (searchParams.has("job_id")) {
+                const next = new URLSearchParams(searchParams);
+                next.delete("job_id");
+                setSearchParams(next, { replace: true });
+              }
+            }}
+          />
         </div>
       )}
 

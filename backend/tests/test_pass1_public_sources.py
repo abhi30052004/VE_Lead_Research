@@ -351,21 +351,7 @@ def test_browser_blocked_or_empty_never_logs_success_or_caches(monkeypatch: pyte
     )
     monkeypatch.setattr("app.services.providers.crawl._fetch_http_network", lambda *_a, **_kw: (js_shell, 12, None))
 
-    # Case 1: Crawl4AI returns empty JS_REQUIRED -> logged as failure, does NOT short-circuit Playwright;
-    # Playwright returns BLOCKED -> also logged as failure, nothing cached.
-    monkeypatch.setattr(
-        "app.services.providers.crawl._crawl_with_crawl4ai",
-        lambda *_a, **_kw: CrawledPage(
-            url="https://spa.example",
-            final_url="https://spa.example",
-            status_code=200,
-            title="",
-            text="",
-            provider="crawl4ai",
-            page_status="JS_REQUIRED",
-            is_js_only=True,
-        ),
-    )
+    # Playwright runs first when enabled; if it returns BLOCKED, it stops immediately without logging success or caching.
     monkeypatch.setattr(
         "app.services.providers.crawl._crawl_with_playwright",
         lambda *_a, **_kw: CrawledPage(
@@ -380,7 +366,6 @@ def test_browser_blocked_or_empty_never_logs_success_or_caches(monkeypatch: pyte
     )
     page = fetch_page(stub, "https://spa.example")
     assert page is not None and page.page_status == "BLOCKED"
-    assert ("crawl4ai", False, "HTTP 200 (JS_REQUIRED)") in logged
     assert ("playwright", False, "HTTP 403 access blocked") in logged
     assert cached_writes == []
     get_settings.cache_clear()

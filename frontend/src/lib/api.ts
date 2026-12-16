@@ -37,12 +37,31 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function refreshCsrfFromSession(): Promise<string> {
+  try {
+    const me = await request<UserInfo>("/auth/me");
+    if (me?.csrf_token) {
+      setCsrfToken(me.csrf_token);
+    }
+    return csrfToken;
+  } catch {
+    return "";
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}, _csrfRetried = false): Promise<T> {
   const token = getAuthToken();
+  const method = (init.method || "GET").toUpperCase();
+  const isMutation = !["GET", "HEAD", "OPTIONS"].includes(method);
+  const skipCsrfHydrate = path === "/auth/login" || path === "/auth/logout" || path === "/auth/me";
+  if (!token && isMutation && !skipCsrfHydrate && !csrfToken) {
+    await refreshCsrfFromSession();
+  }
+
   const headers = new Headers(init.headers);
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
-  } else if (csrfToken && init.method && !["GET", "HEAD", "OPTIONS"].includes(init.method.toUpperCase())) {
+  } else if (csrfToken && isMutation) {
     headers.set("X-CSRF-Token", csrfToken);
   }
   if (!(init.body instanceof FormData) && !headers.has("Content-Type") && init.body) {
@@ -61,6 +80,13 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!res.ok || (parsed && !parsed.success)) {
     const code = parsed?.error?.code || `HTTP_${res.status}`;
     const msg = parsed?.error?.message || res.statusText || "Request failed";
+    if (res.status === 403 && !_csrfRetried && !token && isMutation && !skipCsrfHydrate && msg.toLowerCase().includes("csrf")) {
+      setCsrfToken("");
+      const refreshed = await refreshCsrfFromSession();
+      if (refreshed) {
+        return request<T>(path, init, true);
+      }
+    }
     throw new ApiError(res.status, code, msg);
   }
   if (!parsed) {
@@ -512,7 +538,11 @@ export const api = {
   login: (username: string, password: string) =>
     request<LoginResponse>("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
   logout: () => request<{ logged_out: boolean }>("/auth/logout", { method: "POST", keepalive: true }),
-  getMe: ({ signal }: { signal?: AbortSignal } = {}) => request<UserInfo>("/auth/me", { signal }),
+  getMe: async ({ signal }: { signal?: AbortSignal } = {}) => {
+    const me = await request<UserInfo>("/auth/me", { signal });
+    if (me?.csrf_token) setCsrfToken(me.csrf_token);
+    return me;
+  },
   getHealthReady: ({ signal }: { signal?: AbortSignal } = {}) => request<HealthReady>("/health/ready", { signal }),
   getDashboardStats: ({ signal }: { signal?: AbortSignal } = {}) =>
     request<DashboardStats>("/research/dashboard/stats", { signal }),

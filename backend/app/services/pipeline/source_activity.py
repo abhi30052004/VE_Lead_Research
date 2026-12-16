@@ -25,16 +25,19 @@ PROVIDER_NAMES = {
     "wayback": "Wayback Machine", "commoncrawl": "Common Crawl",
     "greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby",
     "github": "GitHub",
+    "linkedin": "LinkedIn", "facebook": "Facebook", "instagram": "Instagram", "x": "X", "youtube": "YouTube",
 }
 OPERATION_CATEGORIES = {
     "crawl": "Website", "domain_check": "Domain records", "search": "Web search", "news": "News",
     "registry_lookup": "Company registry", "financial_filing": "Financial filings", "archive": "Website history",
     "entity_discovery": "Public knowledge base", "job_board": "Job board", "public_signal": "Public technical signal",
+    "social_profile": "Social profile",
 }
 CATEGORY_METHODS = {
     "Domain records": "RDAP, DNS and TLS lookup", "Web search": "Search discovery", "News": "Public news index",
     "Company registry": "Public registry API", "Financial filings": "Public filing API", "Website history": "Public archive API",
     "Public knowledge base": "Public API", "Job board": "Public job board API", "Public technical signal": "Public API",
+    "Social profile": "Playwright browser",
 }
 _CRAWLERS = {"http_crawler": "HTML extraction", "crawl4ai": "Crawl4AI", "playwright": "Playwright", "firecrawl": "Firecrawl"}
 # Pages on these sites are linked as evidence but never opened by the crawler.
