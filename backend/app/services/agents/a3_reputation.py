@@ -243,6 +243,9 @@ def run_a3_reputation_investigator(
     # 2. Public search for missing enabled platforms (one targeted query per platform;
     #    core social platforms get budget priority before general reviews/contacts).
     search_name = normalize_company_name(company_name) or company_name
+    domain_stem = domain.lower().removeprefix("www.").split(".", 1)[0] if domain else ""
+    if len(domain_stem) >= 4 and search_name.startswith(domain_stem):
+        search_name = domain_stem
     country_clean = country.strip()
     country_hint = (
         ""

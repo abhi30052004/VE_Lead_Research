@@ -245,6 +245,9 @@ def _search_tavily(query: str, api_key: str, max_results: int, timeout: int) -> 
         payload["include_domains"] = include_domains
     with httpx.Client(timeout=timeout, trust_env=False) as client:
         resp = client.post("https://api.tavily.com/search", json=payload)
+        if resp.status_code == 429:
+            time.sleep(1.0)
+            resp = client.post("https://api.tavily.com/search", json=payload)
         resp.raise_for_status()
         data = resp.json()
     hits: list[SearchHit] = []
