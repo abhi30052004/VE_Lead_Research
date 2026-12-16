@@ -151,6 +151,7 @@ def run_a3_reputation_investigator(
     employee_signals: list[str] = []
     complaints_or_news: list[str] = []
     inconsistent_profiles: list[str] = []
+    potential_leads: list[str] = []
     seen_urls: set[str] = set()
     search_available = True
     search_budget_exhausted = False
@@ -231,31 +232,35 @@ def run_a3_reputation_investigator(
             )
         )
 
-    # 2. Public search for missing enabled platforms (public snippets only, no login)
+    # 2. Public search for missing enabled platforms (one targeted query per platform;
+    #    core social platforms get budget priority before general reviews/contacts).
     country_hint = "" if country.strip().upper() in ("WORLDWIDE", "GLOBAL", "") else f" {country.strip()}"
     social_hits: list[SearchHit] = []
     found_platforms = {p.platform for p in profiles_out}
-    missing_platforms = [p for p in _DISCOVERY_PLATFORMS if p not in found_platforms and p in _PLATFORM_SITE_FILTERS]
-    for i in range(0, len(missing_platforms), 4):
-        chunk = missing_platforms[i : i + 4]
-        site_clause = " OR ".join(_PLATFORM_SITE_FILTERS[p] for p in chunk)
-        social_query = f'"{company_name}"{country_hint} ({site_clause})'
+    core_social = ("linkedin", "facebook", "instagram", "x")
+    ordered_platforms = [*core_social, *(p for p in _DISCOVERY_PLATFORMS if p not in core_social)]
+    missing_platforms = [p for p in ordered_platforms if p not in found_platforms and p in _PLATFORM_SITE_FILTERS]
+    platform_outcomes: dict[str, str] = {platform: "FOUND" for platform in found_platforms}
+    for platform in missing_platforms:
+        social_query = f'"{company_name}"{country_hint} ({_PLATFORM_SITE_FILTERS[platform]})'
         if budget is not None and not budget.acquire_search(social_query, agent="A3_REPUTATION"):
             search_budget_exhausted = True
+            platform_outcomes[platform] = "BUDGET_SKIPPED"
             continue
         try:
-            batch_hits = search_web_public(
-                db,
-                social_query,
-                job_id=job_id,
-                max_results=5,
-            )
+            batch_hits = search_web_public(db, social_query, job_id=job_id, max_results=5)
             completed_searches += 1
-            social_hits.extend(batch_hits)
+            platform_outcomes[platform] = "NOT_FOUND"
+            social_hits.extend(
+                hit for hit in batch_hits
+                if (m := normalize_platform_url(hit.url)) and m.platform == platform
+            )
         except SearchBudgetExceeded:
             search_budget_exhausted = True
+            platform_outcomes[platform] = "BUDGET_SKIPPED"
         except SearchUnavailable:
             search_available = False
+            platform_outcomes[platform] = "SEARCH_FAILED"
 
     social_hits = [hit for hit in social_hits if not is_third_party_homepage(hit.url, domain)]
     for hit in social_hits:
@@ -263,6 +268,19 @@ def run_a3_reputation_investigator(
         if not match or match.category != "social":
             continue
         canonical_url = match.canonical_url
+        # Keep personal profiles (e.g. LinkedIn /in/...) under potential_leads, never as company accounts.
+        if match.platform == "linkedin" and "/in/" in canonical_url:
+            if _matches_target_entity(hit, company_name, domain):
+                seen_urls.add(canonical_url)
+                lead_label = f"{hit.title or match.handle or 'Personal profile'} — {canonical_url}"
+                if lead_label not in potential_leads:
+                    potential_leads.append(lead_label)
+            continue
+        normalized_title = normalize_company_name(hit.title)
+        normalized_company = normalize_company_name(company_name)
+        domain_match = bool(domain and domain.lower() in hit.snippet.lower())
+        if normalized_company not in normalized_title and not domain_match:
+            continue
         if canonical_url in seen_urls or canonical_url in reused_urls or hit.url in seen_urls or hit.url in reused_urls:
             continue
         platform = match.platform
@@ -272,6 +290,7 @@ def run_a3_reputation_investigator(
         name_in_blob = bool(norm_name and re.search(rf"(?<![\w]){re.escape(norm_name)}(?![\w])", f"{hit.title} {hit.snippet}".lower()))
         if conflict_dom and name_in_blob:
             seen_urls.add(canonical_url)
+            platform_outcomes[platform] = "FOUND"
             inconsistent_profiles.append(f"{platform}: {canonical_url} (references different domain '{conflict_dom}')")
             ev_inc = create_evidence(
                 db,
@@ -307,6 +326,7 @@ def run_a3_reputation_investigator(
             continue
 
         seen_urls.add(canonical_url)
+        platform_outcomes[platform] = "FOUND"
         mentions_domain = bool(domain and re.search(rf"(?<![\w.-]){re.escape(domain.lower())}(?![\w.-])", f"{hit.title} {hit.snippet}".lower()))
         emp_match = re.search(r"(\d[\d,]*\+?)\s+employees", hit.snippet or "", re.I) if mentions_domain else None
         emp_signal = f"{emp_match.group(1)} employees (public snippet)" if emp_match else None
@@ -357,6 +377,10 @@ def run_a3_reputation_investigator(
                 evidence_id=str(ev.id),
             )
         )
+
+    for profile in profiles_out:
+        if profile.ownership_status != "INCONSISTENT":
+            platform_outcomes[profile.platform] = "FOUND"
 
     # 3. Public reviews, complaints, news & regulatory warning search
     rep_hits: list[SearchHit] = []
@@ -475,8 +499,15 @@ def run_a3_reputation_investigator(
         if not profiles_out and not mentions_out and completed_searches == 0:
             reviews_summary = "Public social or review searches were skipped due to job search budget limits."
 
+    for prof in profiles_out:
+        if prof.fetch_status in ("RESTRICTED", "LOGIN_WALL") and not prof.about_summary and not prof.outbound_from_official_site:
+            platform_outcomes[prof.platform] = "RESTRICTED"
+        elif prof.platform not in platform_outcomes:
+            platform_outcomes[prof.platform] = "FOUND"
+
     return (
         ReputationReport(
+            platform_outcomes=platform_outcomes,  # type: ignore[arg-type]
             profiles=profiles_out,
             mentions=mentions_out,
             public_reviews_summary=reviews_summary,
@@ -486,6 +517,7 @@ def run_a3_reputation_investigator(
             complaints_or_news=complaints_or_news[:8],
             employee_presence_signals=employee_signals,
             inconsistent_profiles=inconsistent_profiles,
+            potential_leads=potential_leads[:8],
             verification_status=rep_ver_status,  # type: ignore[arg-type]
             missing_information=missing_info,
             evidence_ids=evidence_ids,

@@ -175,7 +175,7 @@ def link_sources(activity: list[SourceActivity], sources: list[ReportSource]) ->
                 source.source_type in ("official_website", "website_code", "website_search_indexed") if row.key == "website"
                 else source.source_type.startswith(("archive_", "archived_")) if row.category == "Website history"
                 else row.key == source.provider or row.key in source.source_type
-                or (bool(info) and row.key == info[0] and source.source_type.startswith("social_search_"))
+                or (bool(info) and row.key == info[0] and (source.source_type.startswith("social_search_") or source.source_type == "official_social_link"))
             )
             if matches:
                 row.references.append(source.reference)

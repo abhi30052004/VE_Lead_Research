@@ -290,6 +290,7 @@ export interface ReportSource {
 }
 
 export interface SourceActivity {
+  discovery_status?: string | null;
   profiles?: {
     url: string;
     platform: string;

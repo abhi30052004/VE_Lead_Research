@@ -170,6 +170,7 @@ class ReputationMention(BaseModel):
 
 
 class ReputationReport(BaseModel):
+    discovery_outcomes: dict[str, str] = Field(default_factory=dict)
     profiles: list[SocialProfileOut] = Field(default_factory=list)
     mentions: list[ReputationMention] = Field(default_factory=list)
     public_reviews_summary: str = ""
@@ -179,6 +180,8 @@ class ReputationReport(BaseModel):
     complaints_or_news: list[str] = Field(default_factory=list)
     employee_presence_signals: list[str] = Field(default_factory=list)
     inconsistent_profiles: list[str] = Field(default_factory=list)
+    potential_leads: list[str] = Field(default_factory=list)
+    platform_outcomes: dict[str, Literal["FOUND", "NOT_FOUND", "SEARCH_FAILED", "BUDGET_SKIPPED", "RESTRICTED"]] = Field(default_factory=dict)
     verification_status: Literal["VERIFIED", "PARTIALLY_VERIFIED", "UNVERIFIED", "CONFLICTING"] = "UNVERIFIED"
     missing_information: list[str] = Field(default_factory=list)
     evidence_ids: list[str] = Field(default_factory=list)

@@ -105,6 +105,7 @@ SourceStatus = Literal[
 
 
 class SourceActivity(BaseModel):
+    discovery_status: str | None = None
     """One source this run tried, or could not use."""
 
     source: str

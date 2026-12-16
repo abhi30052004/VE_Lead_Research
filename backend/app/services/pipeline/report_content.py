@@ -378,6 +378,7 @@ def build_company_report(
         grouped["registry"].append(finding("Registration status", detail))
 
     profiles = [row for row in reputation.profiles if row.evidence_id in source_index]
+    seen_profile_platforms = {row.platform for row in profiles}
     for row in profiles:
         is_outbound = row.outbound_from_official_site or (
             row.evidence_id in evidence_by_id and evidence_by_id[row.evidence_id].source_type == "official_social_link"
@@ -392,7 +393,22 @@ def build_company_report(
         extras = [x for x in (row.about_summary, row.follower_signal, row.employee_signal, row.latest_post) if x]
         detail = f"{base_detail} {' · '.join(extras)}" if extras else base_detail
         grouped["reputation"].append(finding(row.platform.replace("_", " ").title(), detail, "PARTIALLY_VERIFIED", [row.evidence_id]))
-    if not profiles:
+    _outcome_labels = {
+        "FOUND": "Profile link found.",
+        "NOT_FOUND": "No matching profile found.",
+        "SEARCH_FAILED": "Search failed.",
+        "BUDGET_SKIPPED": "Budget skipped.",
+        "RESTRICTED": "Access restricted.",
+    }
+    for plat in ("linkedin", "facebook", "instagram", "x"):
+        if plat in seen_profile_platforms:
+            continue
+        outcome = (reputation.platform_outcomes or {}).get(plat)
+        if outcome:
+            grouped["reputation"].append(finding(plat.replace("_", " ").title(), _outcome_labels.get(outcome, outcome)))
+    for lead_note in getattr(reputation, "potential_leads", []) or []:
+        grouped["reputation"].append(finding("Potential individual lead", lead_note))
+    if not profiles and not (reputation.platform_outcomes or {}):
         grouped["reputation"].append(finding("Public profiles", "No attributable public profile was verified."))
     # Reviews and news have their own sections below.
     sectioned = {row.evidence_id for row in reputation.mentions if row.classification in ("CUSTOMER_OPINION", "NEWS_MENTION")}
@@ -538,6 +554,21 @@ def build_company_report(
                 row.method = "Public pages and indexed search"
                 if any(section.status != "COLLECTED" for section in profile.sections):
                     row.status = "PARTIAL"
+    discovery_reasons = {
+        "NOT_FOUND": "No matching company profile found in the platform search.",
+        "SEARCH_FAILED": "Platform discovery search failed. Profile availability is unknown.",
+        "BUDGET_SKIPPED": "Platform discovery was skipped because the search budget was reached.",
+        "FOUND": "Company profile found; see the collected evidence and access status.",
+    }
+    for platform, outcome in reputation.discovery_outcomes.items():
+        row = next((r for r in activity if r.key == platform and r.category == "Social profile"), None)
+        if row is None:
+            row = SourceActivity(source={"linkedin": "LinkedIn", "facebook": "Facebook", "instagram": "Instagram", "x": "X"}.get(platform, platform.title()),
+                key=platform, category="Social profile", method="Platform discovery",
+                status={"NOT_FOUND": "NOT_FOUND", "SEARCH_FAILED": "FAILED", "BUDGET_SKIPPED": "DISABLED", "FOUND": "LINK_ONLY"}[outcome],
+                reason=discovery_reasons[outcome])
+            activity.append(row)
+        row.discovery_status = outcome
     intelligence, unavailable = build_intelligence_sections(
         company=company, website=website, registry=registry, reputation=reputation, business=business,
         financial=financial, reg_news=reg_news, finding=finding, source_index=source_index,

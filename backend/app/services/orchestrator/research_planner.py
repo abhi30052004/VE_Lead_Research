@@ -56,14 +56,12 @@ def create_research_plan(
     """
     norm_depth = depth if depth in ("quick", "standard", "deep") else "standard"
     budget = SharedResearchBudget(depth=norm_depth)
-    # Protect two batched enrichment queries from discovery and optional refinements.
-    # These remain inside the configured per-job limit and survive budget snapshots.
-    if norm_depth != "quick":
-        for _ in range(2):
-            if budget.can_spend("search", 3):
-                budget.allocate_search("A3_SOCIAL")
+    # Each core social platform gets discovery capacity before optional enrichment.
+    for platform in ("linkedin", "facebook", "instagram", "x"):
         if budget.can_spend("search", 2):
-            budget.allocate_search("A1_WEBSITE")
+            budget.allocate_search(f"A3_DISCOVERY_{platform}")
+    if norm_depth != "quick" and budget.can_spend("search", 2):
+        budget.allocate_search("A1_WEBSITE")
     for q in prior_executed_queries or []:
         budget.executed_queries.add(budget.normalize_key(q))
     for fk in prior_failed_requests or []:

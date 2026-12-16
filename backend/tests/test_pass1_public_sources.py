@@ -119,7 +119,8 @@ def test_four_existing_profiles_do_not_suppress_missing_enabled_platform(monkeyp
         website_report=w_rep,
         budget=SharedResearchBudget(depth="deep"),
     )
-    assert any("instagram.com" in q and "youtube.com" in q for q in queries)
+    assert any("instagram.com" in q for q in queries)
+    assert any("youtube.com" in q for q in queries)
     assert any(p.platform == "instagram" and p.url == "https://www.instagram.com/acmecorp" for p in rep.profiles)
 
 
@@ -181,6 +182,9 @@ def test_unrelated_similar_name_never_gains_verified_evidence(monkeypatch: pytes
                     snippet="Acme Robotics Logistics in Texas — visit acme-logistics.example",
                     provider="tavily",
                 ),
+            ]
+        if "x.com" in query:
+            return [
                 SearchHit(
                     title="Acme Robotics",
                     url="https://x.com/acmerobotics",
@@ -432,3 +436,62 @@ def test_existing_saved_report_still_renders_and_links() -> None:
     assert any(s.url == "https://www.linkedin.com/company/legacy-corp" for s in validated.sources)
     linked = link_sources([], validated.sources)
     assert isinstance(linked, list)
+
+
+def test_per_platform_search_personal_leads_and_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> None:
+    stub = _StubSession()
+    w_rep = WebsiteReport(
+        domain="teckvalley.co.in",
+        reachable=True,
+        http_status=200,
+        social_links={"linkedin": "https://www.linkedin.com/company/teckvalley"},
+    )
+    queries: list[str] = []
+
+    def _mock_search(_db, query: str, **_kw):
+        queries.append(query)
+        if "facebook.com" in query:
+            return [
+                SearchHit(
+                    title="TeckValley - Facebook",
+                    url="https://www.facebook.com/teckvalley",
+                    snippet="TeckValley official Facebook page — teckvalley.co.in",
+                    provider="tavily",
+                )
+            ]
+        if "instagram.com" in query:
+            return []
+        if "x.com" in query:
+            return [
+                SearchHit(
+                    title="Shreyasi Singh — LinkedIn",
+                    url="https://www.linkedin.com/in/shreyasi-singh",
+                    snippet="Shreyasi Singh at TeckValley (teckvalley.co.in)",
+                    provider="tavily",
+                )
+            ]
+        return []
+
+    monkeypatch.setattr("app.services.agents.a3_reputation.search_web_public", _mock_search)
+    monkeypatch.setenv("ENABLE_PLAYWRIGHT", "false")
+    get_settings.cache_clear()
+    budget = SharedResearchBudget(depth="standard")
+
+    rep, _ = run_a3_reputation_investigator(
+        stub,
+        company_id=uuid.uuid4(),
+        job_id=uuid.uuid4(),
+        company_name="TeckValley",
+        country="IN",
+        website_report=w_rep,
+        budget=budget,
+    )
+    # Facebook, Instagram, X each got their own separate query before reviews
+    assert any("site:facebook.com" in q and "site:instagram.com" not in q for q in queries)
+    assert any("site:instagram.com" in q and "site:x.com" not in q for q in queries)
+    assert any("site:x.com" in q for q in queries)
+    assert rep.platform_outcomes["linkedin"] == "FOUND"
+    assert rep.platform_outcomes["facebook"] == "FOUND"
+    assert rep.platform_outcomes["instagram"] == "NOT_FOUND"
+    assert rep.platform_outcomes["x"] == "NOT_FOUND"
+    assert not any("/in/" in p.url for p in rep.profiles)
