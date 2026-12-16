@@ -113,7 +113,8 @@ def create_lead(
         )
     db.commit()
     dispatch_after_response(background, db)
-    if get_settings().celery_task_always_eager:
+    settings = get_settings()
+    if settings.celery_task_always_eager and settings.app_env == "test":
         db.expire_all()
         row = db.execute(_leads_with_research(user).where(Lead.id == outcome.lead.id)).one()
         db.commit()  # release the connection before returning
