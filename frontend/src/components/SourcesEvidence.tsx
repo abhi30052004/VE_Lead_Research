@@ -77,17 +77,26 @@ function SourceLink({ source, label }: { source: ReportSource; label?: string })
 function SourceIcon({ url, category }: { url?: string; category: string }) {
   const [failedUrl, setFailedUrl] = useState("");
   const Fallback = categoryIcons[category] ?? Globe;
-  if (!url || failedUrl === url || !isWebUrl(url)) return <Fallback aria-hidden className="size-5 shrink-0 text-slate-500" />;
-  // Loaded from the source itself, so no third party learns which companies are researched.
+  let httpsOrigin = "";
+  if (url) {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === "https:") httpsOrigin = parsed.origin;
+    } catch {
+      httpsOrigin = "";
+    }
+  }
+  if (!httpsOrigin || failedUrl === url) return <Fallback aria-hidden className="size-5 shrink-0 text-slate-500" />;
+  // Loaded only over HTTPS from the source itself to prevent mixed content and third-party tracking.
   return (
     <img
-      src={`${new URL(url).origin}/favicon.ico`}
+      src={`${httpsOrigin}/favicon.ico`}
       alt=""
       width={20}
       height={20}
       loading="lazy"
       referrerPolicy="no-referrer"
-      onError={() => setFailedUrl(url)}
+      onError={() => setFailedUrl(url || "")}
       className="size-5 shrink-0 rounded"
     />
   );

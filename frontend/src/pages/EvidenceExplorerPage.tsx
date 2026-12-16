@@ -1,44 +1,62 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ExternalLink, Search } from "lucide-react";
 import { api } from "../lib/api";
-import { PageLoader } from "../components/PageLoader";
 
 export const EvidenceExplorerPage: React.FC = () => {
   const { jobId: routeJobId } = useParams();
   const [selectedJobId, setSelectedJobId] = useState(routeJobId || "");
   const [searchTerm, setSearchTerm] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [excludeDuplicates, setExcludeDuplicates] = useState(false);
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(searchTerm), 250);
+    return () => window.clearTimeout(timer);
+  }, [searchTerm]);
+
   const stats = useQuery({
     queryKey: ["dashboard-stats"],
-    queryFn: api.getDashboardStats,
+    queryFn: ({ signal }) => api.getDashboardStats({ signal }),
     retry: false,
   });
 
   const activeJobId = routeJobId || selectedJobId || stats.data?.recent_research?.[0]?.job_id || "";
 
   const evidenceQuery = useQuery({
-    queryKey: ["job-evidence", activeJobId, searchTerm, statusFilter, excludeDuplicates],
-    queryFn: () =>
-      api.getJobEvidence(activeJobId, {
-        q: searchTerm || undefined,
-        verification_status: statusFilter || undefined,
-        exclude_duplicates: excludeDuplicates,
-      }),
+    queryKey: ["job-evidence", activeJobId, debouncedSearch, statusFilter, excludeDuplicates],
+    queryFn: ({ signal }) =>
+      api.getJobEvidence(
+        activeJobId,
+        {
+          q: debouncedSearch || undefined,
+          verification_status: statusFilter || undefined,
+          exclude_duplicates: excludeDuplicates,
+        },
+        { signal }
+      ),
     enabled: Boolean(activeJobId),
+    placeholderData: keepPreviousData,
   });
 
   const claimsQuery = useQuery({
     queryKey: ["job-claims", activeJobId],
-    queryFn: () => api.getJobClaims(activeJobId),
+    queryFn: ({ signal }) => api.getJobClaims(activeJobId, { signal }),
     enabled: Boolean(activeJobId),
+    placeholderData: keepPreviousData,
     retry: false,
   });
 
-  if (stats.isLoading) return <PageLoader label="Loading evidence explorer..." />;
+  if (stats.isLoading && !activeJobId) {
+    return (
+      <div role="status" aria-label="Loading evidence explorer" className="space-y-4">
+        <div className="h-10 w-64 animate-pulse rounded-lg bg-slate-200" />
+        <div className="h-32 animate-pulse rounded-xl bg-slate-100" />
+      </div>
+    );
+  }
 
   const recentJobs = stats.data?.recent_research || [];
   const evidence = evidenceQuery.data || [];
@@ -110,7 +128,11 @@ export const EvidenceExplorerPage: React.FC = () => {
           </div>
 
           {evidenceQuery.isLoading ? (
-            <PageLoader label="Loading evidence items..." />
+            <div role="status" aria-label="Loading evidence items" className="space-y-3">
+              {[0, 1, 2].map((idx) => (
+                <div key={idx} className="h-24 animate-pulse rounded-xl bg-slate-100" />
+              ))}
+            </div>
           ) : evidenceQuery.isError ? (
             <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
               Failed to load evidence: {(evidenceQuery.error as Error).message}

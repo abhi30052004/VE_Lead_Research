@@ -22,10 +22,25 @@ from app.schemas.common import error_response
 logger = get_logger(__name__)
 
 
+def _validate_production_startup(settings) -> None:
+    if settings.app_env != "production":
+        return
+    if not settings.celery_task_always_eager and (not settings.celery_broker_url.strip() or settings.uses_local_redis):
+        logger.error(
+            "Production environment has no non-local Redis URL (REDIS_URL / CELERY_BROKER_URL); "
+            "background queue dispatch will remain queued until configured."
+        )
+    if not settings.admin_password_hash.strip() and not settings.bootstrap_admin_token.strip():
+        logger.warning(
+            "Neither ADMIN_PASSWORD_HASH nor BOOTSTRAP_ADMIN_TOKEN is set; relying on previously provisioned database credentials."
+        )
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     configure_logging()
     settings = get_settings()
+    _validate_production_startup(settings)
 
     def _init_db() -> None:
         with session_scope() as db:
@@ -36,8 +51,6 @@ async def lifespan(_app: FastAPI):
     logger.info("VE AI Lead Research API started.")
 
     sweeper_task: asyncio.Task[None] | None = None
-    if settings.app_env == "production" and settings.uses_local_redis:
-        logger.error("Production environment is configured with a localhost Redis URL; background queue will be unreachable.")
     if settings.app_env != "test" and not settings.celery_task_always_eager:
 
         def _sweep_once() -> int:
@@ -71,10 +84,14 @@ async def lifespan(_app: FastAPI):
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    is_prod = settings.app_env == "production" and not settings.debug
     app = FastAPI(
         title=settings.app_name,
         version="1.0.0",
         lifespan=lifespan,
+        docs_url=None if is_prod else "/docs",
+        redoc_url=None if is_prod else "/redoc",
+        openapi_url=None if is_prod else "/openapi.json",
     )
 
     app.add_middleware(
@@ -83,17 +100,36 @@ def create_app() -> FastAPI:
         allow_origin_regex=settings.cors_origin_regex.strip() or None,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Request-ID", "X-VE-Signature", "X-VE-Timestamp"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "X-API-Key",
+            "X-CSRF-Token",
+            "X-Request-ID",
+            "X-VE-Signature",
+            "X-VE-Timestamp",
+        ],
     )
 
     @app.middleware("http")
-    async def request_context_middleware(request: Request, call_next):
+    async def request_context_and_security_headers(request: Request, call_next):
         req_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
         request.state.request_id = req_id
         tok = request_id_ctx.set(req_id)
         try:
             response = await call_next(request)
             response.headers["X-Request-ID"] = req_id
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["X-Frame-Options"] = "DENY"
+            response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+            response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=()"
+            if request.url.path not in ("/docs", "/redoc"):
+                response.headers["Content-Security-Policy"] = (
+                    "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+                )
+            forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+            if settings.app_env == "production" and (request.url.scheme == "https" or forwarded_proto == "https"):
+                response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
             return response
         finally:
             request_id_ctx.reset(tok)

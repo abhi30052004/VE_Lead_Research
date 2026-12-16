@@ -1,9 +1,8 @@
 import React from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, ThumbsDown, ThumbsUp } from "lucide-react";
 import { api } from "../lib/api";
-import { PageLoader } from "../components/PageLoader";
 import { CompanyReport } from "../components/CompanyReport";
 import { TriageBadge } from "../components/TriageBadge";
 
@@ -16,8 +15,9 @@ export const CompanyIntelligencePage: React.FC = () => {
   const selectedJobId = searchParams.get("job_id") || undefined;
   const intelligence = useQuery({
     queryKey: ["company-intel", companyId, selectedJobId],
-    queryFn: () => api.getCompanyIntelligence(companyId, selectedJobId),
+    queryFn: ({ signal }) => api.getCompanyIntelligence(companyId, selectedJobId, { signal }),
     enabled: Boolean(companyId),
+    placeholderData: keepPreviousData,
     refetchInterval: (query) => {
       const status = query.state.data?.job?.status;
       return status && ACTIVE_JOB_STATUSES.has(status) ? 2500 : false;
@@ -25,7 +25,7 @@ export const CompanyIntelligencePage: React.FC = () => {
   });
   const history = useQuery({
     queryKey: ["company-history", companyId],
-    queryFn: () => api.getCompanyHistory(companyId),
+    queryFn: ({ signal }) => api.getCompanyHistory(companyId, { signal }),
     enabled: Boolean(companyId),
   });
   const start = useMutation({
@@ -41,7 +41,14 @@ export const CompanyIntelligencePage: React.FC = () => {
       api.submitFeedback(jobId, { verdict_correct: correct, reason: correct ? "Confirmed by sales" : "Flagged by sales" }),
   });
 
-  if (intelligence.isLoading) return <PageLoader label="Loading company intelligence..." />;
+  if (intelligence.isLoading) {
+    return (
+      <div role="status" aria-label="Loading company intelligence" className="space-y-4 rounded-xl border border-slate-200 bg-white p-6">
+        <div className="h-7 w-64 animate-pulse rounded bg-slate-200" />
+        <div className="h-44 animate-pulse rounded-lg bg-slate-100" />
+      </div>
+    );
+  }
   if (intelligence.error) return <p role="alert" className="rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{intelligence.error.message}</p>;
   if (!intelligence.data) return null;
 

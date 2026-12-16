@@ -247,16 +247,24 @@ def database_usage(
 ):
     """Report Neon PostgreSQL table row counts and retention policy configuration."""
     settings = get_settings()
-    tables = {
-        "companies": int(db.scalar(select(func.count(Company.id))) or 0),
-        "leads": int(db.scalar(select(func.count(Lead.id))) or 0),
-        "research_jobs": int(db.scalar(select(func.count(ResearchJob.id))) or 0),
-        "evidence": int(db.scalar(select(func.count(Evidence.id))) or 0),
-        "claims": int(db.scalar(select(func.count(Claim.id))) or 0),
-        "reports": int(db.scalar(select(func.count(Report.id))) or 0),
-        "source_fetches": int(db.scalar(select(func.count(SourceFetch.id))) or 0),
-        "outbox_events": int(db.scalar(select(func.count(OutboxEvent.id))) or 0),
-    }
+    row = db.execute(
+        select(
+            select(func.count(Company.id)).scalar_subquery(),
+            select(func.count(Lead.id)).scalar_subquery(),
+            select(func.count(ResearchJob.id)).scalar_subquery(),
+            select(func.count(Evidence.id)).scalar_subquery(),
+            select(func.count(Claim.id)).scalar_subquery(),
+            select(func.count(Report.id)).scalar_subquery(),
+            select(func.count(SourceFetch.id)).scalar_subquery(),
+            select(func.count(OutboxEvent.id)).scalar_subquery(),
+        )
+    ).one()
+    tables = dict(
+        zip(
+            ("companies", "leads", "research_jobs", "evidence", "claims", "reports", "source_fetches", "outbox_events"),
+            (int(v or 0) for v in row),
+        )
+    )
     return ok_response(
         {
             "database_endpoint": settings.mask_url(settings.database_url),

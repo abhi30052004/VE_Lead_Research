@@ -1,16 +1,22 @@
 import React, { useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Download } from "lucide-react";
 import { api } from "../lib/api";
-import { PageLoader } from "../components/PageLoader";
 import { CompanyReport } from "../components/CompanyReport";
 
 export const ReportsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [downloadError, setDownloadError] = useState("");
-  const stats = useQuery({ queryKey: ["dashboard-stats"], queryFn: api.getDashboardStats });
-  const companies = useQuery({ queryKey: ["companies"], queryFn: api.listCompanies, retry: false });
+  const stats = useQuery({
+    queryKey: ["dashboard-stats"],
+    queryFn: ({ signal }) => api.getDashboardStats({ signal }),
+  });
+  const companies = useQuery({
+    queryKey: ["companies"],
+    queryFn: ({ signal }) => api.listCompanies({ signal }),
+    retry: false,
+  });
   const mergedJobsMap = new Map<string, { job_id: string; company_name: string; status: string }>();
   for (const job of stats.data?.recent_research || []) {
     if (job.status === "COMPLETED" || job.status === "PARTIAL") {
@@ -26,8 +32,9 @@ export const ReportsPage: React.FC = () => {
   const jobId = searchParams.get("job_id") || reportJobs[0]?.job_id || "";
   const preview = useQuery({
     queryKey: ["json-report", jobId],
-    queryFn: () => api.getJsonReport(jobId),
+    queryFn: ({ signal }) => api.getJsonReport(jobId, { signal }),
     enabled: Boolean(jobId),
+    placeholderData: keepPreviousData,
   });
 
   async function download(format: "json" | "markdown" | "pdf") {
@@ -72,7 +79,10 @@ export const ReportsPage: React.FC = () => {
       </div>
       {downloadError && <p role="alert" className="rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{downloadError}</p>}
       {(preview.isLoading || (!jobId && stats.isLoading)) && (
-        <PageLoader label="Loading report..." />
+        <div role="status" aria-label="Loading report" className="space-y-4 rounded-xl border border-slate-200 bg-white p-6">
+          <div className="h-7 w-56 animate-pulse rounded bg-slate-200" />
+          <div className="h-40 animate-pulse rounded-lg bg-slate-100" />
+        </div>
       )}
       {(preview.error || (!jobId && stats.error)) && (
         <p role="alert" className="rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{(preview.error || stats.error)?.message}</p>

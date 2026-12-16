@@ -110,6 +110,7 @@ def intake_lead(
     # 2. Create the company if needed (an existing one is reused to preserve research history)
     if company is None:
         company = Company(
+            id=uuid.uuid4(),
             name=company_name.strip(),
             normalized_name=norm_name,
             domain=domain,
@@ -124,7 +125,7 @@ def intake_lead(
         if industry and not company.industry:
             company.industry = industry.strip()
 
-    # 3. Lead, job and outbox event
+    # 3. Lead, job and outbox event (flushed in FK dependency order for PostgreSQL)
     outcome, audit = _new_intake(
         company, company_name=company_name, norm_url=norm_url, business_email=business_email, country=country, industry=industry,
         notes=notes, source=source, idem_key=idem_key, depth=depth, created_by_user_id=created_by_user_id, request_id=request_id,

@@ -9,8 +9,8 @@ import httpx
 import pytest
 
 from app.core import bootstrap
-from app.core.config import DEV_DEMO_PASSWORD_HASH, Settings, get_settings
-from app.core.security import verify_password
+from app.core.config import Settings, get_settings
+from app.core.security import hash_password, verify_password
 from app.db.models import User
 from app.schemas.reports import ReportMetadata
 from app.schemas.research import LegalReport, ReputationReport, WebsiteReport
@@ -46,17 +46,17 @@ class StubDB:
 # --- Security ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize("env", ["production", "staging"])
-@pytest.mark.parametrize("demo", [{}, {"demo_mode": False}, {"demo_mode": True}])
-def test_public_default_password_is_never_configured_outside_dev(env, demo):
-    s = Settings(_env_file=None, app_env=env, **NEON, **demo)
-    assert s.demo_admin_password_hash == ""
-    assert s.demo_login_enabled is False
+def test_admin_credentials_require_argon2id_and_both_fields():
+    from pydantic import ValidationError
 
-
-def test_custom_admin_hash_is_kept_in_production():
-    s = Settings(_env_file=None, app_env="production", demo_admin_password_hash="$argon2id$custom", **NEON)
-    assert s.demo_admin_password_hash == "$argon2id$custom"
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, app_env="production", admin_username="admin", admin_password_hash="", **NEON)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, app_env="production", admin_username="admin", admin_password_hash="plaintext", **NEON)
+    pw_hash = hash_password("StrongAdminPass#2026")
+    s = Settings(_env_file=None, app_env="production", admin_username="admin", admin_password_hash=pw_hash, **NEON)
+    assert s.admin_username == "admin"
+    assert s.admin_password_hash == pw_hash
 
 
 def _bootstrap(monkeypatch, row=None, **kw):
@@ -66,29 +66,23 @@ def _bootstrap(monkeypatch, row=None, **kw):
     return db
 
 
-def test_bootstrap_seeds_no_password_in_production(monkeypatch):
+def test_bootstrap_seeds_nothing_without_admin_config(monkeypatch):
     db = _bootstrap(monkeypatch, app_env="production")
+    assert db.added == []
+
+
+def test_bootstrap_provisions_and_rotates_admin(monkeypatch):
+    pw_hash = hash_password("StrongAdminPass#2026")
+    db = _bootstrap(monkeypatch, app_env="production", admin_username="opsadmin", admin_password_hash=pw_hash)
     user = next(o for o in db.added if isinstance(o, User))
-    assert user.password_hash is None and user.role == "admin"
+    assert user.username == "opsadmin"
+    assert verify_password("StrongAdminPass#2026", user.password_hash)
 
-
-def test_bootstrap_with_blank_hash_does_not_crash_or_use_default(monkeypatch):
-    db = _bootstrap(monkeypatch, app_env="development", demo_admin_password_hash="")
-    assert next(o for o in db.added if isinstance(o, User)).password_hash is None
-
-
-def test_bootstrap_keeps_local_demo_login(monkeypatch):
-    db = _bootstrap(monkeypatch, app_env="development", demo_mode=True)
-    assert verify_password("admin123", next(o for o in db.added if isinstance(o, User)).password_hash)
-
-
-def test_bootstrap_warns_about_existing_default_password_without_changing_it(monkeypatch):
-    messages: list[str] = []
-    monkeypatch.setattr(bootstrap.logger, "critical", lambda m, *_a: messages.append(m))
-    row = SimpleNamespace(id=uuid.uuid4(), username="admin", password_hash=DEV_DEMO_PASSWORD_HASH, role="admin")
-    _bootstrap(monkeypatch, row=row, app_env="production")
-    assert row.password_hash == DEV_DEMO_PASSWORD_HASH
-    assert messages and "public default password" in messages[0]
+    new_hash = hash_password("RotatedAdminPass#2026")
+    row = SimpleNamespace(id=uuid.uuid4(), username="opsadmin", password_hash=pw_hash, role="admin", is_active=True)
+    db2 = _bootstrap(monkeypatch, row=row, app_env="production", admin_username="opsadmin", admin_password_hash=new_hash)
+    assert row.password_hash == new_hash
+    assert any(getattr(o, "action", None) == "ADMIN_CREDENTIALS_ROTATED" for o in db2.added)
 
 
 def test_cors_has_no_wildcard_host_by_default():

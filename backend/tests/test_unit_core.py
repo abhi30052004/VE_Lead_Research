@@ -292,17 +292,16 @@ def test_deployment_settings_cors_and_managed_redis(monkeypatch):
     assert s_prod_single.celery_result_backend == "rediss://default:secret@render-redis:6379"
 
 
-def test_default_demo_login_without_env_vars():
+def test_no_default_admin_credentials_without_env_vars(monkeypatch):
     from app.core.config import Settings
-    from app.core.security import verify_password
 
+    monkeypatch.delenv("WEBHOOK_HMAC_SECRET", raising=False)
+    monkeypatch.delenv("ADMIN_USERNAME", raising=False)
+    monkeypatch.delenv("ADMIN_PASSWORD_HASH", raising=False)
     s_default = Settings(_env_file=None)
-    assert s_default.demo_login_enabled is True
-    assert s_default.demo_admin_username == "admin"
-    assert verify_password("admin123", s_default.demo_admin_password_hash) is True
-
-    s_disabled = Settings(_env_file=None, demo_mode=False)
-    assert s_disabled.demo_login_enabled is False
+    assert s_default.admin_username == ""
+    assert s_default.admin_password_hash == ""
+    assert s_default.webhook_hmac_secret == ""
 
 
 def test_404_not_treated_as_high_risk_and_entity_matching_filters_complaints(db_session):
@@ -368,7 +367,6 @@ def test_sec_edgar_ticker_regex_and_country_iso_normalization():
 
 
 def test_www_removeprefix_and_production_security_defaults(monkeypatch):
-    monkeypatch.delenv("DEMO_MODE", raising=False)
     from pydantic import ValidationError
     from app.core.config import Settings
 
@@ -378,30 +376,21 @@ def test_www_removeprefix_and_production_security_defaults(monkeypatch):
     w_sub = analyze_email_domain("ops@www.webflow.com", "webflow.com")
     assert w_sub["matches_website_domain"] is True
 
-    # Production disables demo login by default and strips placeholder HMAC / dev demo hash
+    # Production strips placeholder HMAC / localhost CORS / debug mode
     neon_url = "postgresql+psycopg://user:pass@ep-test-pooler.aws.neon.tech/ve?sslmode=require"
     neon_direct = "postgresql+psycopg://user:pass@ep-test.aws.neon.tech/ve?sslmode=require"
     s_prod = Settings(
         _env_file=None,
         app_env="production",
+        debug=True,
         database_url=neon_url,
         direct_database_url=neon_direct,
         webhook_hmac_secret="dev-webhook-hmac-secret-change-in-prod",
         celery_task_always_eager=False,
     )
-    assert s_prod.demo_mode is False
-    assert s_prod.demo_login_enabled is False
+    assert s_prod.debug is False
+    assert s_prod.cors_allowed_origins == ""
     assert s_prod.webhook_hmac_secret == ""
-
-    s_prod_demo = Settings(
-        _env_file=None,
-        app_env="production",
-        database_url=neon_url,
-        direct_database_url=neon_direct,
-        demo_mode=True,
-        celery_task_always_eager=True,
-    )
-    assert s_prod_demo.demo_login_enabled is False
 
     # SQLite and local PostgreSQL rejected in all environments
     with pytest.raises(ValidationError):
@@ -436,7 +425,7 @@ def test_cors_allows_only_configured_origin_not_other_vercel_sites(monkeypatch):
     try:
         client = TestClient(create_app())
         for origin, expected in ((allowed, allowed), ("https://someone-elses-site.vercel.app", None)):
-            r = client.get("/api/v1/auth/config", headers={"Origin": origin})
+            r = client.get("/api/v1/health/live", headers={"Origin": origin})
             assert r.status_code == 200
             assert r.headers.get("access-control-allow-origin") == expected
             r_opt = client.options(

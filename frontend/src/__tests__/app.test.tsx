@@ -8,7 +8,7 @@ import { LoginScreen } from "../components/LoginScreen";
 import { DashboardPage } from "../pages/DashboardPage";
 import { LeadsPage } from "../pages/LeadsPage";
 import { ReportsPage } from "../pages/ReportsPage";
-import { api, getAuthToken, setAuthToken } from "../lib/api";
+import { api, ApiError, getAuthToken, getCsrfToken, setAuthToken, setCsrfToken } from "../lib/api";
 
 function renderWithProviders(ui: React.ReactElement, initialRoute = "/") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -27,6 +27,7 @@ describe("VE Lead Research Frontend", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     setAuthToken("ve_pat_testtoken");
+    setCsrfToken("");
   });
 
   it("renders leads list, creates a lead, and imports CSV", async () => {
@@ -202,93 +203,26 @@ describe("VE Lead Research Frontend", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Retry temporarily unavailable");
   });
 
-  it("shows local demo credentials and signs in with one click", async () => {
-    vi.stubEnv("DEV", true);
-    vi.stubEnv("VITE_DEMO_USERNAME", "local-demo");
-    vi.stubEnv("VITE_DEMO_PASSWORD", "local-test-password");
-    try {
-      vi.spyOn(api, "getAuthConfig").mockResolvedValue({ demo_mode: true, demo_username: "local-demo" });
-      const login = vi.spyOn(api, "login").mockResolvedValue({
-        token: "ve_pat_local_demo",
-        expires_at: "2026-12-31T00:00:00Z",
-        user: { id: "u-demo", email: "local-demo@example.test", full_name: "Demo Administrator", role: "admin", is_active: true },
-      });
-      const authenticated = vi.fn();
-      renderWithProviders(<LoginScreen onAuthenticated={authenticated} />);
-      const button = await screen.findByRole("button", { name: "Log in as local-demo" });
-      expect(screen.getByText("local-test-password")).toBeInTheDocument();
-      expect(login).not.toHaveBeenCalled();
-      fireEvent.click(button);
-      await waitFor(() => expect(authenticated).toHaveBeenCalledWith("ve_pat_local_demo", true));
-      expect(login).toHaveBeenCalledWith("local-demo", "local-test-password");
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("supports one-click demo login outside production", async () => {
-    vi.stubEnv("DEV", false);
-    vi.stubEnv("VITE_DEMO_USERNAME", "");
-    vi.stubEnv("VITE_DEMO_PASSWORD", "");
-    try {
-      vi.spyOn(api, "getAuthConfig").mockResolvedValue({ demo_mode: true, demo_username: "admin", app_env: "development" });
-      const login = vi.spyOn(api, "login").mockResolvedValue({
-        token: "ve_pat_prod_demo",
-        expires_at: "2026-12-31T00:00:00Z",
-        user: { id: "u-admin", email: "admin@virtualemployee.local", full_name: "Demo Administrator", role: "admin", is_active: true },
-      });
-      const authenticated = vi.fn();
-      renderWithProviders(<LoginScreen onAuthenticated={authenticated} />);
-
-      const button = await screen.findByRole("button", { name: "Log in as admin" });
-      expect(screen.getByText("admin")).toBeInTheDocument();
-      expect(screen.getByText("admin123")).toBeInTheDocument();
-
-      fireEvent.click(button);
-      await waitFor(() => expect(authenticated).toHaveBeenCalledWith("ve_pat_prod_demo", true));
-      expect(login).toHaveBeenCalledWith("admin", "admin123");
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("never reveals the default demo password in production, even with demo mode on", async () => {
-    vi.stubEnv("VITE_DEMO_USERNAME", "");
-    vi.stubEnv("VITE_DEMO_PASSWORD", "");
-    try {
-      vi.spyOn(api, "getAuthConfig").mockResolvedValue({ demo_mode: true, demo_username: "admin", app_env: "production" });
-      renderWithProviders(<LoginScreen onAuthenticated={vi.fn()} />);
-      expect(await screen.findByRole("button", { name: "Fill demo username" })).toBeVisible();
-      expect(screen.queryByText("admin123")).not.toBeInTheDocument();
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("supports DB login and token sign-in without offering admin credentials when demo mode is off", async () => {
-    vi.spyOn(api, "getAuthConfig").mockResolvedValue({ demo_mode: false, demo_username: null });
+  it("renders login form with displayed credentials and no PAT sign-in option", () => {
     renderWithProviders(<LoginScreen onAuthenticated={vi.fn()} />);
-    expect(await screen.findByLabelText("Personal Access Token")).toBeVisible();
     expect(screen.getByRole("button", { name: "Login" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: /autofill/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Personal Access Token/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Personal Access Token")).not.toBeInTheDocument();
+    expect(screen.getByText("admin")).toBeInTheDocument();
+    expect(screen.getByText("admin123")).toBeInTheDocument();
+    expect(screen.getByLabelText("Username or Email")).toHaveValue("");
     expect(screen.getByLabelText("Password")).toHaveValue("");
   });
 
-  it("supports demo username/password login, dashboard access, and logout without auto-submit", async () => {
+  it("supports cookie-backed login, immediate dashboard access, and logout without artificial delays", async () => {
     setAuthToken("");
-    vi.spyOn(api, "getAuthConfig").mockResolvedValue({ demo_mode: true, demo_username: "demo_admin" });
+    setCsrfToken("");
     const loginSpy = vi.spyOn(api, "login").mockResolvedValue({
-      token: "ve_pat_demo_session",
       expires_at: "2026-12-31T00:00:00Z",
-      user: { id: "u-1", email: "demo_admin@virtualemployee.local", full_name: "Demo Administrator", role: "admin", is_active: true },
+      csrf_token: "csrf_test_123",
+      user: { id: "u-1", email: "ops_admin@virtualemployee.local", full_name: "VE System Admin", role: "admin", is_active: true },
     });
-    vi.spyOn(api, "getMe").mockResolvedValue({
-      id: "u-1",
-      email: "demo_admin@virtualemployee.local",
-      full_name: "Demo Administrator",
-      role: "admin",
-      is_active: true,
-    });
+    vi.spyOn(api, "getMe").mockRejectedValueOnce(new ApiError(401, "HTTP_401", "Missing authentication token"));
     const dashboard = vi.spyOn(api, "getDashboardStats").mockResolvedValue({
       total_leads: 0,
       total_companies: 0,
@@ -300,7 +234,7 @@ describe("VE Lead Research Frontend", () => {
       recent_research: [],
     });
     const logoutSpy = vi.spyOn(api, "logout").mockImplementation(() => {
-      expect(getAuthToken()).toBe("ve_pat_demo_session");
+      expect(getCsrfToken()).toBe("csrf_test_123");
       return new Promise(() => {});
     });
 
@@ -318,42 +252,51 @@ describe("VE Lead Research Frontend", () => {
     );
 
     expect(await screen.findByText(/AI-Powered Lead Research & Verification/i)).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: /Fill demo username/i })).toBeInTheDocument();
 
     // Validation on empty submit
     fireEvent.click(screen.getByRole("button", { name: /^Login$/i }));
     expect(await screen.findByText(/Please enter both username and password/i)).toBeInTheDocument();
     expect(loginSpy).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: /Fill demo username/i }));
-    expect((screen.getByLabelText(/Username/i) as HTMLInputElement).value).toBe("demo_admin");
-    expect(screen.getByLabelText(/^Password$/i)).toHaveValue("");
-    expect(loginSpy).not.toHaveBeenCalled();
-
+    fireEvent.change(screen.getByLabelText(/Username/i), { target: { value: "ops_admin" } });
     fireEvent.click(screen.getByRole("button", { name: /Show password/i }));
     expect((screen.getByLabelText(/^Password$/i) as HTMLInputElement).type).toBe("text");
 
-    fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: "test-password" } });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: "StrongProdPass#2026" } });
     fireEvent.click(screen.getByRole("button", { name: /^Login$/i }));
-    const postLoginLoader = await screen.findByTestId("ve-post-login-loader");
-    expect(postLoginLoader).toBeInTheDocument();
-    expect(postLoginLoader).toHaveClass("place-items-center", "backdrop-blur-md");
-    expect(postLoginLoader.firstElementChild?.firstElementChild?.tagName.toLowerCase()).toBe("svg");
-    expect(postLoginLoader).toHaveTextContent("Virtual Employee");
-    expect(postLoginLoader.querySelector('[role="progressbar"]')).toBeNull();
-    expect(screen.queryByTestId("ve-page-loader")).not.toBeInTheDocument();
-    await waitFor(() => expect(dashboard).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(screen.queryByTestId("ve-post-login-loader")).not.toBeInTheDocument(), { timeout: 1800 });
+
+    // Immediate dashboard render with zero artificial welcome delay and no PAT sidebar control
     expect(await screen.findByText(/Lead Research Dashboard/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^PAT$/i })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("ve-post-login-loader")).not.toBeInTheDocument();
     expect(dashboard).toHaveBeenCalledTimes(1);
-    expect(loginSpy).toHaveBeenCalledWith("demo_admin", "test-password");
-    expect(getAuthToken()).toBe("ve_pat_demo_session");
+    expect(loginSpy).toHaveBeenCalledWith("ops_admin", "StrongProdPass#2026");
+    expect(getAuthToken()).toBe("");
+    expect(getCsrfToken()).toBe("csrf_test_123");
 
     // Return to login while the revocation request is still pending.
     fireEvent.click(screen.getByRole("button", { name: /Logout/i }));
     await waitFor(() => expect(logoutSpy).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(/AI-Powered Lead Research & Verification/i)).toBeInTheDocument();
-    expect(getAuthToken()).toBe("");
+    expect(getCsrfToken()).toBe("");
+  });
+
+  it("does not show a restoring session screen while checking auth or refreshing", () => {
+    window.sessionStorage.clear();
+    vi.spyOn(api, "getMe").mockImplementation(() => new Promise(() => {}));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/"]}>
+          <Routes>
+            <Route element={<Layout />}>
+              <Route path="/" element={<DashboardPage />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(screen.queryByText(/Restoring session/i)).not.toBeInTheDocument();
   });
 
   it("uses a plain spinner for page loading", async () => {

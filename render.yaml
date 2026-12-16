@@ -39,8 +39,12 @@ services:
         value: https://frontend-seven-taupe-49.vercel.app
       - key: CORS_ORIGIN_REGEX
         value: ""
-      - key: DEMO_MODE
-        value: "false"
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_PASSWORD_HASH
+        sync: false
+      - key: SESSION_TTL_HOURS
+        value: "24"
       - key: WEBHOOK_HMAC_SECRET
         generateValue: true
       - key: BOOTSTRAP_ADMIN_TOKEN

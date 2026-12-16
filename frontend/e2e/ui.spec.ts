@@ -80,15 +80,6 @@ test('login form is accessible and reaches dashboard', async ({ page }, testInfo
   await expect(page.getByRole('heading', { name: 'Lead Research Dashboard' })).toBeVisible();
 });
 
-test('demo login signs in with one click', async ({ page }) => {
-  await mockApi(page, false);
-  await page.goto('/');
-  const request = page.waitForRequest(r => r.url().endsWith('/auth/login') && r.method() === 'POST');
-  await page.getByRole('button', { name: 'Log in as admin', exact: true }).click();
-  expect((await request).postDataJSON()).toMatchObject({ username: 'admin' });
-  await expect(page.getByRole('heading', { name: 'Lead Research Dashboard' })).toBeVisible();
-});
-
 test('dashboard failure offers a working retry', async ({ page }) => {
   await mockApi(page);
   let fail = true;

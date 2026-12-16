@@ -19,6 +19,7 @@ from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatc
 from app.core.config import get_settings
 
 _password_hasher = PasswordHasher()
+DUMMY_PASSWORD_HASH = _password_hasher.hash(secrets.token_urlsafe(24))
 
 ROLE_LEVELS = {
     "viewer": 10,
@@ -84,6 +85,19 @@ def generate_token(prefix: str = "ve_pat_") -> tuple[str, str]:
 def hash_token(raw_token: str) -> str:
     """Hash a token with SHA-256 for storage and constant-time comparison."""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def compute_csrf_token(token_hash: str, token_id: str) -> str:
+    """Derive a session-bound CSRF token from server-stored token metadata."""
+    return hmac.new(token_hash.encode("utf-8"), token_id.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def verify_csrf_token(token_hash: str, token_id: str, provided: str | None) -> bool:
+    """Verify a client-supplied CSRF header against the active session in constant time."""
+    if not provided or not provided.strip():
+        return False
+    expected = compute_csrf_token(token_hash, token_id)
+    return hmac.compare_digest(provided.strip(), expected)
 
 
 def hash_password(password: str) -> str:
@@ -327,11 +341,12 @@ class RateLimiter:
             try:
                 bucket = int(time.time() // 60)
                 rkey = f"rl:{key}:{bucket}"
-                count = client.incr(rkey)
-                if count == 1:
-                    client.expire(rkey, 65)
-                allowed = count <= limit_per_min
-                return allowed, max(0, limit_per_min - count)
+                pipe = client.pipeline(transaction=False)
+                pipe.incr(rkey)
+                pipe.expire(rkey, 65, nx=True)
+                count, _ = pipe.execute()
+                allowed = int(count) <= limit_per_min
+                return allowed, max(0, limit_per_min - int(count))
             except Exception:
                 try:
                     client.close()
@@ -364,15 +379,53 @@ class RateLimiter:
 
 
 class LoginBruteForceGuard:
-    """Tracks consecutive failed login attempts to mitigate brute-force attacks."""
+    """Tracks consecutive failed login attempts via Redis (when available) with in-memory fallback."""
 
     def __init__(self, max_failures: int = 5, lockout_seconds: int = 300) -> None:
         self._lock = threading.Lock()
         self._failures: dict[str, deque[float]] = defaultdict(deque)
         self.max_failures = max_failures
         self.lockout_seconds = lockout_seconds
+        self._redis_client: Any = None
+        self._redis_retry_after: float = 0.0
+
+    def _get_redis(self) -> Any:
+        settings = get_settings()
+        if settings.app_env == "test" or not settings.redis_url.strip():
+            return None
+        if self._redis_client is not None:
+            return self._redis_client
+        now = time.monotonic()
+        if now < self._redis_retry_after:
+            return None
+        try:
+            from app.services.orchestrator.outbox import create_redis_client
+
+            client = create_redis_client(settings.redis_url, timeout=0.3)
+            client.ping()
+            self._redis_client = client
+            self._redis_retry_after = 0.0
+            return client
+        except Exception:
+            self._redis_retry_after = now + 15.0
+            return None
+
+    def _drop_redis(self, client: Any) -> None:
+        try:
+            client.close()
+        except Exception:
+            pass
+        self._redis_client = None
+        self._redis_retry_after = time.monotonic() + 15.0
 
     def is_locked(self, key: str) -> bool:
+        client = self._get_redis()
+        if client is not None:
+            try:
+                raw = client.get(f"bf:{key}")
+                return int(raw or 0) >= self.max_failures
+            except Exception:
+                self._drop_redis(client)
         now = time.time()
         cutoff = now - self.lockout_seconds
         with self._lock:
@@ -382,6 +435,17 @@ class LoginBruteForceGuard:
             return len(dq) >= self.max_failures
 
     def record_failure(self, key: str) -> int:
+        client = self._get_redis()
+        if client is not None:
+            try:
+                rkey = f"bf:{key}"
+                pipe = client.pipeline(transaction=False)
+                pipe.incr(rkey)
+                pipe.expire(rkey, self.lockout_seconds, nx=True)
+                count, _ = pipe.execute()
+                return int(count)
+            except Exception:
+                self._drop_redis(client)
         now = time.time()
         cutoff = now - self.lockout_seconds
         with self._lock:
@@ -392,12 +456,25 @@ class LoginBruteForceGuard:
             return len(dq)
 
     def clear(self, key: str) -> None:
+        client = self._get_redis()
+        if client is not None:
+            try:
+                client.delete(f"bf:{key}")
+            except Exception:
+                self._drop_redis(client)
         with self._lock:
             self._failures.pop(key, None)
 
     def reset(self) -> None:
         with self._lock:
             self._failures.clear()
+            self._redis_retry_after = 0.0
+            if self._redis_client is not None:
+                try:
+                    self._redis_client.close()
+                except Exception:
+                    pass
+                self._redis_client = None
 
 
 rate_limiter = RateLimiter()

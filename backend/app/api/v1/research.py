@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, or_, select, true
-from sqlalchemy.orm import Session, defer, load_only
+from sqlalchemy.orm import Session, defer, load_only, selectinload
 from sse_starlette.sse import EventSourceResponse
 
 from app.api.v1.deps import enforce_rate_limit, get_request_id, require_role
@@ -25,7 +25,6 @@ from app.db.models import (
     ResearchJob,
     ReviewAction,
     Scorecard,
-    ScoreFactor,
     TriageDecision,
     User,
 )
@@ -199,9 +198,14 @@ def get_research_status(
         runs_stmt = runs_stmt.options(defer(AgentRun.result))
     runs = list(db.scalars(runs_stmt))
     detailed_finalized = include_details and job.status in {"COMPLETED", "PARTIAL"}
-    sc = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id)) if detailed_finalized else None
-    factors = list(db.scalars(select(ScoreFactor).where(ScoreFactor.scorecard_id == sc.id)).all()) if sc else []
+    sc = (
+        db.scalar(select(Scorecard).options(selectinload(Scorecard.factors)).where(Scorecard.job_id == job.id))
+        if detailed_finalized
+        else None
+    )
+    factors = list(sc.factors) if sc else []
     td = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id)) if detailed_finalized else None
+    should_include_report = bool(company) and (include_details or job.status in {"COMPLETED", "PARTIAL"})
     lifecycle = dict((job.partial_results or {}).get("_lifecycle") or {})
     dispatched_at_iso = (
         latest_outbox.dispatched_at.isoformat()
@@ -221,7 +225,7 @@ def get_research_status(
             "id": str(job.id),
             "company_id": str(job.company_id),
             "company_name": company.name if company else "Unknown",
-            "report": load_company_report(db, job, company).model_dump(mode="json") if company else None,
+            "report": load_company_report(db, job, company).model_dump(mode="json") if should_include_report else None,
             "company_domain": company.domain if company else None,
             "company_country": company.country if company else "",
             "lead_id": str(job.lead_id) if job.lead_id else None,

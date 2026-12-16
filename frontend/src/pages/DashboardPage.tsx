@@ -25,26 +25,27 @@ export const DashboardPage: React.FC = () => {
   const qc = useQueryClient();
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["dashboard-stats"],
-    queryFn: api.getDashboardStats,
+    queryFn: ({ signal }) => api.getDashboardStats({ signal }),
     refetchInterval: (query) => (query.state.data?.research_running ? 4000 : false),
   });
 
   const health = useQuery({
     queryKey: ["health-ready"],
-    queryFn: api.getHealthReady,
+    queryFn: ({ signal }) => api.getHealthReady({ signal }),
     retry: false,
-    refetchInterval: 15000,
+    staleTime: 30_000,
+    refetchInterval: (query) => (query.state.data && !query.state.data.research_ready ? 15_000 : 60_000),
   });
 
-  // Once the dashboard is up, fetch the next pages so they open without waiting.
+  // Preload the primary Leads workspace once the dashboard is ready.
   const loaded = Boolean(data);
   useEffect(() => {
     if (!loaded) return;
     void import("./LeadsPage");
-    void import("./CompanyIntelligencePage");
-    void import("./ReportsPage");
-    void qc.prefetchQuery({ queryKey: ["leads", "", "", ""], queryFn: () => api.listLeads({}) });
-    void qc.prefetchQuery({ queryKey: ["companies"], queryFn: api.listCompanies });
+    void qc.prefetchQuery({
+      queryKey: ["leads", "", "", "", 0],
+      queryFn: ({ signal }) => api.listLeads({ limit: 50, offset: 0 }, { signal }),
+    });
   }, [loaded, qc]);
 
   if (isLoading) return <PageLoader label="Loading dashboard metrics..." />;

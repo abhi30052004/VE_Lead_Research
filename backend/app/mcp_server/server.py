@@ -231,29 +231,26 @@ def execute_mcp_tool(
         if not role_satisfies(user.role, "manager"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Manager role required")
         limit = min(int(arguments.get("limit", 25)), 100)
-        decisions = list(
-            db.scalars(
-                select(TriageDecision)
-                .where(or_(TriageDecision.tier.in_(["MEDIUM", "HIGH"]), TriageDecision.insufficient_data.is_(True)))
-                .order_by(TriageDecision.updated_at.desc())
-                .limit(limit)
-            ).all()
-        )
+        rows = db.execute(
+            select(TriageDecision, Company.name)
+            .outerjoin(Company, Company.id == TriageDecision.company_id)
+            .where(or_(TriageDecision.tier.in_(["MEDIUM", "HIGH"]), TriageDecision.insufficient_data.is_(True)))
+            .order_by(TriageDecision.updated_at.desc())
+            .limit(limit)
+        ).all()
         _audit("review_queue", "list")
         db.commit()
-        items = []
-        for td in decisions:
-            comp = db.scalar(select(Company).where(Company.id == td.company_id))
-            items.append(
-                {
-                    "job_id": str(td.job_id),
-                    "company_name": comp.name if comp else "Unknown",
-                    "tier": td.tier,
-                    "action": td.action,
-                    "insufficient_data": td.insufficient_data,
-                    "rule_fired": td.rule_fired,
-                }
-            )
+        items = [
+            {
+                "job_id": str(td.job_id),
+                "company_name": comp_name or "Unknown",
+                "tier": td.tier,
+                "action": td.action,
+                "insufficient_data": td.insufficient_data,
+                "rule_fired": td.rule_fired,
+            }
+            for td, comp_name in rows
+        ]
         return {"items": items}
 
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown MCP tool: {tool_name}")

@@ -1,16 +1,22 @@
 export const API_BASE = (import.meta.env.VITE_API_BASE || "/api/v1").replace(/\/+$/, "");
-const TOKEN_STORAGE_KEY = "ve_pat_token";
+
+let patToken = "";
+let csrfToken = "";
 
 export function getAuthToken(): string {
-  return localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+  return patToken;
 }
 
 export function setAuthToken(token: string): void {
-  if (token.trim()) {
-    localStorage.setItem(TOKEN_STORAGE_KEY, token.trim());
-  } else {
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
-  }
+  patToken = token.trim();
+}
+
+export function getCsrfToken(): string {
+  return csrfToken;
+}
+
+export function setCsrfToken(token: string): void {
+  csrfToken = token.trim();
 }
 
 export interface ApiEnvelope<T> {
@@ -36,12 +42,14 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
+  } else if (csrfToken && init.method && !["GET", "HEAD", "OPTIONS"].includes(init.method.toUpperCase())) {
+    headers.set("X-CSRF-Token", csrfToken);
   }
   if (!(init.body instanceof FormData) && !headers.has("Content-Type") && init.body) {
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  const res = await fetch(`${API_BASE}${path}`, { ...init, headers, credentials: "include" });
   const text = await res.text();
   let parsed: ApiEnvelope<T> | null = null;
   try {
@@ -67,18 +75,13 @@ export interface UserInfo {
   full_name: string;
   role: string;
   is_active: boolean;
-}
-
-export interface AuthConfig {
-  demo_mode: boolean;
-  demo_username: string | null;
-  app_env?: string;
+  csrf_token?: string;
 }
 
 export interface LoginResponse {
-  token: string;
   expires_at: string;
   user: UserInfo;
+  csrf_token: string;
 }
 
 export interface LeadItem {
@@ -486,21 +489,25 @@ export interface ReviewQueueItem {
 export const TERMINAL_JOB_STATUSES = new Set(["COMPLETED", "PARTIAL", "FAILED", "CANCELLED"]);
 
 export const api = {
-  getAuthConfig: () => request<AuthConfig>("/auth/config"),
   login: (username: string, password: string) =>
     request<LoginResponse>("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
   logout: () => request<{ logged_out: boolean }>("/auth/logout", { method: "POST", keepalive: true }),
-  getMe: () => request<UserInfo>("/auth/me"),
-  getHealthReady: () => request<HealthReady>("/health/ready"),
+  getMe: ({ signal }: { signal?: AbortSignal } = {}) => request<UserInfo>("/auth/me", { signal }),
+  getHealthReady: ({ signal }: { signal?: AbortSignal } = {}) => request<HealthReady>("/health/ready", { signal }),
   getDashboardStats: ({ signal }: { signal?: AbortSignal } = {}) =>
     request<DashboardStats>("/research/dashboard/stats", { signal }),
-  listLeads: (params?: { q?: string; status?: string; triage_tier?: string }) => {
+  listLeads: (
+    params?: { q?: string; status?: string; triage_tier?: string; limit?: number; offset?: number },
+    options?: { signal?: AbortSignal }
+  ) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set("q", params.q);
     if (params?.status) qs.set("status", params.status);
     if (params?.triage_tier) qs.set("triage_tier", params.triage_tier);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return request<LeadItem[]>(`/leads${suffix}`);
+    return request<LeadItem[]>(`/leads${suffix}`, { signal: options?.signal });
   },
   createLead: (body: LeadCreateInput) =>
     request<LeadItem>("/leads", { method: "POST", body: JSON.stringify(body) }),
@@ -514,19 +521,24 @@ export const api = {
     fd.append("file", file);
     return request<CsvImportResult>("/leads/import", { method: "POST", body: fd });
   },
-  listCompanies: () => request<any[]>("/companies"),
-  getCompanyIntelligence: (companyId: string, jobId?: string) =>
-    request<CompanyIntelligence>(`/companies/${companyId}?include_details=false${jobId ? `&job_id=${jobId}` : ""}`),
-  getCompanyHistory: (companyId: string) => request<any[]>(`/companies/${companyId}/research`),
+  listCompanies: ({ signal }: { signal?: AbortSignal } = {}) => request<any[]>("/companies", { signal }),
+  getCompanyIntelligence: (companyId: string, jobId?: string, options?: { signal?: AbortSignal }) =>
+    request<CompanyIntelligence>(`/companies/${companyId}?include_details=false${jobId ? `&job_id=${jobId}` : ""}`, {
+      signal: options?.signal,
+    }),
+  getCompanyHistory: (companyId: string, options?: { signal?: AbortSignal }) =>
+    request<any[]>(`/companies/${companyId}/research`, { signal: options?.signal }),
   startResearch: (companyId: string, depth: "quick" | "standard" | "deep" = "standard") =>
     request<{ job_id: string; status: string }>("/research", {
       method: "POST",
       body: JSON.stringify({ company_id: companyId, depth }),
     }),
-  getResearchJob: (jobId: string) => request<ResearchJobDetail>(`/research/${jobId}?include_details=false`),
+  getResearchJob: (jobId: string, options?: { signal?: AbortSignal }) =>
+    request<ResearchJobDetail>(`/research/${jobId}?include_details=false`, { signal: options?.signal }),
   getJobEvidence: (
     jobId: string,
-    params?: { q?: string; agent?: string; verification_status?: string; exclude_duplicates?: boolean }
+    params?: { q?: string; agent?: string; verification_status?: string; exclude_duplicates?: boolean },
+    options?: { signal?: AbortSignal }
   ) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set("q", params.q);
@@ -534,10 +546,12 @@ export const api = {
     if (params?.verification_status) qs.set("verification_status", params.verification_status);
     if (params?.exclude_duplicates) qs.set("exclude_duplicates", "true");
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return request<EvidenceItem[]>(`/research/${jobId}/evidence${suffix}`);
+    return request<EvidenceItem[]>(`/research/${jobId}/evidence${suffix}`, { signal: options?.signal });
   },
-  getJobClaims: (jobId: string) => request<ClaimItem[]>(`/research/${jobId}/claims`),
-  getJobConflicts: (jobId: string) => request<ConflictItem[]>(`/research/${jobId}/conflicts`),
+  getJobClaims: (jobId: string, options?: { signal?: AbortSignal }) =>
+    request<ClaimItem[]>(`/research/${jobId}/claims`, { signal: options?.signal }),
+  getJobConflicts: (jobId: string, options?: { signal?: AbortSignal }) =>
+    request<ConflictItem[]>(`/research/${jobId}/conflicts`, { signal: options?.signal }),
   retryResearchJob: (jobId: string) =>
     request<{ job_id: string; status: string; retry_count: number }>(`/research/${jobId}/retry`, { method: "POST" }),
   cancelResearchJob: (jobId: string) =>
@@ -556,11 +570,13 @@ export const api = {
   ) => request(`/research/${jobId}/review`, { method: "POST", body: JSON.stringify(body) }),
   submitFeedback: (jobId: string, body: { verdict_correct: boolean; reason: string }) =>
     request(`/research/${jobId}/feedback`, { method: "POST", body: JSON.stringify(body) }),
-  getJsonReport: (jobId: string) => request<CompanyReportData>(`/reports/${jobId}/json`),
+  getJsonReport: (jobId: string, options?: { signal?: AbortSignal }) =>
+    request<CompanyReportData>(`/reports/${jobId}/json`, { signal: options?.signal }),
   downloadReportBlob: async (jobId: string, fmt: "markdown" | "pdf") => {
     const token = getAuthToken();
     const res = await fetch(`${API_BASE}/reports/${jobId}/${fmt}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: "include",
     });
     if (!res.ok) throw new ApiError(res.status, `HTTP_${res.status}`, "Failed to download report");
     return res.blob();

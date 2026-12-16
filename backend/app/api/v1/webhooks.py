@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, status
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -17,7 +17,7 @@ from app.db.session import get_db
 from app.schemas.common import ok_response
 from app.schemas.leads import LeadWebhookPayload
 from app.services.orchestrator.intake import intake_lead
-from app.services.orchestrator.outbox import dispatch_outbox_events
+from app.services.orchestrator.outbox import dispatch_after_response
 
 router = APIRouter(tags=["webhooks"])
 
@@ -44,6 +44,7 @@ def _check_and_record_replay(db: Session, timestamp: str, body: bytes, tolerance
 @router.post("/webhooks/leads", status_code=status.HTTP_202_ACCEPTED)
 async def webhook_lead_intake(
     request: Request,
+    background: BackgroundTasks,
     x_ve_signature: str | None = Header(default=None),
     x_ve_timestamp: str | None = Header(default=None),
     _rl: None = Depends(enforce_rate_limit("webhook", get_settings().rate_limit_webhook_per_min)),
@@ -82,8 +83,7 @@ async def webhook_lead_intake(
     )
     db.commit()
     if not outcome.deduplicated:
-        dispatch_outbox_events(db)
-        db.commit()
+        dispatch_after_response(background, db)
 
     return ok_response(
         {
@@ -101,6 +101,7 @@ async def webhook_lead_intake(
 def crm_lead_intake(
     payload: LeadWebhookPayload,
     request: Request,
+    background: BackgroundTasks,
     user: User = Depends(require_role("service")),
     _rl: None = Depends(enforce_rate_limit("crm_intake", get_settings().rate_limit_webhook_per_min)),
     db: Session = Depends(get_db),
@@ -122,8 +123,7 @@ def crm_lead_intake(
     )
     db.commit()
     if not outcome.deduplicated:
-        dispatch_outbox_events(db)
-        db.commit()
+        dispatch_after_response(background, db)
 
     return ok_response(
         {

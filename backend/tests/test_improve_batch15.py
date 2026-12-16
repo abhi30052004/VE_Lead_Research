@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import DataError
 
 from app.api.v1 import leads as leads_api
@@ -137,6 +137,20 @@ def test_long_files_are_saved_in_parts(upload, Sessions, monkeypatch):  # noqa: 
     data = upload(_rows(7) + "Firm 0 Ltd,https://firm0.example,GB\n").json()["data"]
     assert (data["created_count"], data["deduplicated_count"]) == (7, 1)
     assert _counts(Sessions) == [7] * 4
+
+
+def test_single_lead_intake_respects_foreign_key_order(Sessions):  # noqa: F811
+    with Sessions() as db:
+        db.execute(text("PRAGMA foreign_keys=ON"))
+        outcome = intake_lead(
+            db,
+            company_name="FK Order Co",
+            website="https://fkorder.example",
+            country="US",
+        )
+        db.commit()
+        assert outcome.deduplicated is False
+        assert outcome.outbox_event.job_id == outcome.job.id
 
 
 def test_import_on_postgresql(db_session):

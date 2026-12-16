@@ -98,7 +98,7 @@ describe("Phase 11 Frontend Pages & API Integration", () => {
 
     fireEvent.change(screen.getByLabelText("Search evidence"), { target: { value: "robotics" } });
     await waitFor(() =>
-      expect(evSpy).toHaveBeenCalledWith("job-1", expect.objectContaining({ q: "robotics" }))
+      expect(evSpy).toHaveBeenCalledWith("job-1", expect.objectContaining({ q: "robotics" }), expect.any(Object))
     );
   });
 

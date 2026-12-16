@@ -575,7 +575,7 @@ def load_company_report(db: Session, job: ResearchJob, company: Company) -> Comp
             except (KeyError, ValidationError):
                 pass
     cutoff = current_run_cutoff(job)
-    current = job.status != "QUEUED"
+    current = job.status not in {"QUEUED", "DISPATCHED"} or job.started_at is not None
     scorecard = db.scalar(select(Scorecard).where(Scorecard.job_id == job.id)) if finalized else None
     claims = list(db.scalars(select(Claim).where(Claim.job_id == job.id, Claim.created_at >= cutoff))) if current else []
     provs = list(db.scalars(select(AgentRun.provider).where(AgentRun.job_id == job.id, AgentRun.provider.is_not(None), AgentRun.created_at >= cutoff))) if current else []

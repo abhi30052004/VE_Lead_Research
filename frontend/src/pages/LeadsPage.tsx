@@ -12,12 +12,12 @@ import {
   Upload,
 } from "lucide-react";
 import { api, CsvImportResult, LeadCreateInput, LeadItem } from "../lib/api";
-import { PageLoader } from "../components/PageLoader";
 import { ResearchProgressPanel } from "../components/ResearchProgressPanel";
 import { TriageBadge } from "../components/TriageBadge";
 import { Dialog } from "../components/Dialog";
 
 const ACTIVE_JOB_STATUSES = new Set(["QUEUED", "DISPATCHED", "RUNNING", "RETRYING"]);
+const PAGE_SIZE = 50;
 
 const COUNTRY_OPTIONS: { value: string; label: string }[] = [
   { value: "WORLDWIDE", label: "Worldwide / Global" },
@@ -113,6 +113,7 @@ export const LeadsPage: React.FC = () => {
   const [q, setQ] = useState("");
   const [tierFilter, setTierFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [page, setPage] = useState(0);
   const [expandedJobId, setExpandedJobId] = useState<string | null>(initialJobId);
   const [showAddForm, setShowAddForm] = useState(false);
   const [createdLead, setCreatedLead] = useState<LeadItem | null>(null);
@@ -130,22 +131,30 @@ export const LeadsPage: React.FC = () => {
   });
 
   const { data: leads = [], isLoading, isError, error } = useQuery({
-    queryKey: ["leads", q, tierFilter, statusFilter],
-    queryFn: () =>
-      api.listLeads({
-        q: q || undefined,
-        triage_tier: tierFilter || undefined,
-        status: statusFilter || undefined,
-      }),
+    queryKey: ["leads", q, tierFilter, statusFilter, page],
+    queryFn: ({ signal }) =>
+      api.listLeads(
+        {
+          q: q || undefined,
+          triage_tier: tierFilter || undefined,
+          status: statusFilter || undefined,
+          limit: PAGE_SIZE,
+          offset: page * PAGE_SIZE,
+        },
+        { signal }
+      ),
     placeholderData: keepPreviousData,
     refetchInterval: (query) => {
       const rows = query.state.data || [];
-      return rows.some((l) => l.latest_job_status && ACTIVE_JOB_STATUSES.has(l.latest_job_status)) ? 3000 : false;
+      return rows.some((l) => l.latest_job_status && ACTIVE_JOB_STATUSES.has(l.latest_job_status)) ? 5000 : false;
     },
   });
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setQ(searchText), 300);
+    const timer = window.setTimeout(() => {
+      setQ(searchText);
+      setPage(0);
+    }, 250);
     return () => window.clearTimeout(timer);
   }, [searchText]);
 
@@ -156,8 +165,13 @@ export const LeadsPage: React.FC = () => {
       if (lead.latest_job_id) {
         setExpandedJobId(lead.latest_job_id);
       }
-      qc.invalidateQueries({ queryKey: ["leads"] });
-      qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
+      qc.setQueryData<LeadItem[]>(["leads", "", "", "", 0], (prev) => {
+        if (!prev) return [lead];
+        const filtered = prev.filter((item) => item.id !== lead.id);
+        return [lead, ...filtered].slice(0, PAGE_SIZE);
+      });
+      void qc.invalidateQueries({ queryKey: ["leads"], refetchType: "active" });
+      void qc.invalidateQueries({ queryKey: ["dashboard-stats"], refetchType: "active" });
       setShowAddForm(false);
       setForm({ company_name: "", website: "", business_email: "", country: "", industry: "", notes: "", depth: "standard" });
     },
@@ -466,7 +480,7 @@ export const LeadsPage: React.FC = () => {
         <select
           aria-label="Filter by triage tier"
           value={tierFilter}
-          onChange={(e) => setTierFilter(e.target.value)}
+          onChange={(e) => { setTierFilter(e.target.value); setPage(0); }}
           className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
         >
           <option value="">All Triage Tiers</option>
@@ -477,7 +491,7 @@ export const LeadsPage: React.FC = () => {
         <select
           aria-label="Filter by lead status"
           value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
+          onChange={(e) => { setStatusFilter(e.target.value); setPage(0); }}
           className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
         >
           <option value="">All Statuses</option>
@@ -498,7 +512,11 @@ export const LeadsPage: React.FC = () => {
 
       <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
         {isLoading ? (
-          <PageLoader label="Loading leads..." />
+          <div role="status" aria-label="Loading leads" className="space-y-3 p-5">
+            {[0, 1, 2, 3].map((idx) => (
+              <div key={idx} className="h-12 animate-pulse rounded-lg bg-slate-100" />
+            ))}
+          </div>
         ) : isError ? (
           <div className="p-6 text-sm text-rose-700">Error loading leads: {(error as Error).message}</div>
         ) : leads.length === 0 ? (
@@ -591,6 +609,30 @@ export const LeadsPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      {(page > 0 || leads.length === PAGE_SIZE) && (
+        <div className="flex items-center justify-between text-xs text-slate-600">
+          <span>Showing {page * PAGE_SIZE + 1}–{page * PAGE_SIZE + leads.length}</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={page === 0}
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 disabled:opacity-40"
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              disabled={leads.length < PAGE_SIZE}
+              onClick={() => setPage((p) => p + 1)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 disabled:opacity-40"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      )}
 
       {deleteTarget && (
         <Dialog titleId="delete-lead-dialog-title" onClose={() => { if (!deleteMutation.isPending) setDeleteTarget(null); }}>

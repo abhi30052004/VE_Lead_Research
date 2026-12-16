@@ -18,7 +18,8 @@
 2. Set required values in `backend/.env`:
    - `DATABASE_URL` (Neon `-pooler` URL with `?sslmode=require`)
    - `DIRECT_DATABASE_URL` (Neon direct URL with `?sslmode=require`)
-   - `APP_ENV=production`, `DEBUG=false`, `DEMO_MODE=false`
+   - `APP_ENV=production`, `DEBUG=false`
+   - `ADMIN_USERNAME` and `ADMIN_PASSWORD_HASH` (generate via `python -m app.core.bootstrap --hash-password`)
    - `WEBHOOK_HMAC_SECRET` (strong random 32+ byte secret)
    - `BOOTSTRAP_ADMIN_TOKEN` (initial admin PAT)
    - `CORS_ALLOWED_ORIGINS=https://your-frontend-domain`

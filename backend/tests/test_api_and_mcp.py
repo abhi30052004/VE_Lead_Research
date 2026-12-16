@@ -315,134 +315,173 @@ def test_rate_limiting_and_providers_endpoints(client, auth_tokens, monkeypatch)
     assert r_429.status_code == 429
 
 
-def test_demo_username_password_login_logout_and_brute_force(client, auth_tokens, monkeypatch):
+def test_admin_cookie_login_csrf_logout_and_brute_force(client, auth_tokens, db_session, monkeypatch):
+    from app.core.bootstrap import ensure_bootstrap_admin
     from app.core.security import hash_password, login_guard, rate_limiter
+    from app.db.models import User
 
     rate_limiter.reset()
     login_guard.reset()
 
-    # 1. Default production mode: DEMO_MODE=false -> hidden in config & login rejected
-    monkeypatch.setenv("DEMO_MODE", "false")
-    monkeypatch.setenv("DEMO_ADMIN_PASSWORD_HASH", "")
+    # 1. Legacy /auth/config endpoint is removed
+    assert client.get("/api/v1/auth/config").status_code == 404
+
+    # 2. Configure backend-managed admin credentials
+    test_pw = "StrongProdPass#2026"
+    monkeypatch.setenv("ADMIN_USERNAME", "ops_admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH", hash_password(test_pw))
     get_settings.cache_clear()
-    r_cfg_off = client.get("/api/v1/auth/config")
-    assert r_cfg_off.status_code == 200
-    assert r_cfg_off.json()["data"]["demo_mode"] is False
-    assert r_cfg_off.json()["data"]["demo_username"] is None
-
-    r_off = client.post("/api/v1/auth/login", json={"username": "demo_admin", "password": "TestPassword!123"})
-    assert r_off.status_code == 401
-
-    monkeypatch.setenv("DEMO_MODE", "true")
-    get_settings.cache_clear()
-    cfg_off = client.get("/api/v1/auth/config").json()["data"]
-    assert cfg_off["demo_mode"] is False
-    assert cfg_off["demo_username"] is None
-
-    # 2. Enable DEMO_MODE=true with Argon2id hash
-    test_pw = "TestDemoPass#2026"
-    monkeypatch.setenv("DEMO_MODE", "true")
-    monkeypatch.setenv("DEMO_ADMIN_USERNAME", "demo_admin")
-    monkeypatch.setenv("DEMO_ADMIN_PASSWORD_HASH", hash_password(test_pw))
-    get_settings.cache_clear()
-
-    r_cfg_on = client.get("/api/v1/auth/config")
-    assert r_cfg_on.status_code == 200
-    assert r_cfg_on.json()["data"]["demo_mode"] is True
-    assert r_cfg_on.json()["data"]["demo_username"] == "demo_admin"
+    ensure_bootstrap_admin(db_session)
+    db_session.commit()
 
     # 3. Missing credentials -> 422
     assert client.post("/api/v1/auth/login", json={"username": "", "password": ""}).status_code == 422
 
-    # 4. Wrong password -> 401
-    r_bad = client.post("/api/v1/auth/login", json={"username": "demo_admin", "password": "wrong"})
+    # 4. Wrong password -> 401 with generic error
+    r_bad = client.post("/api/v1/auth/login", json={"username": "ops_admin", "password": "wrong"})
     assert r_bad.status_code == 401
+    assert r_bad.json()["error"]["message"] == "Invalid username or password."
 
-    # 5. Correct credentials -> 200 with PAT & admin role
-    r_ok = client.post("/api/v1/auth/login", json={"username": "demo_admin", "password": test_pw})
+    # 5. Correct credentials -> 200 with HttpOnly cookie & CSRF token (no raw token in JSON body)
+    r_ok = client.post("/api/v1/auth/login", json={"username": "ops_admin", "password": test_pw})
     assert r_ok.status_code == 200
     login_data = r_ok.json()["data"]
     assert login_data["user"]["role"] == "admin"
-    session_token = login_data["token"]
-    assert session_token.startswith("ve_pat_")
+    assert "token" not in login_data
+    assert login_data["csrf_token"]
+    assert "ve_session" in r_ok.cookies
+    csrf_token = login_data["csrf_token"]
 
-    # 6. Dashboard access & /auth/me work with returned token
-    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {session_token}"}).status_code == 200
-    assert client.get("/api/v1/research/dashboard/stats", headers={"Authorization": f"Bearer {session_token}"}).status_code == 200
+    # 6. Cookie-authenticated GET requests succeed & return CSRF token on /auth/me
+    r_me = client.get("/api/v1/auth/me")
+    assert r_me.status_code == 200
+    assert r_me.json()["data"]["csrf_token"] == csrf_token
+    assert client.get("/api/v1/research/dashboard/stats").status_code == 200
 
-    # 7. Existing PAT authentication still works in parallel
+    # 7. Cookie-authenticated mutations require valid X-CSRF-Token
+    r_no_csrf = client.post("/api/v1/auth/tokens", json={"name": "csrf-test", "scopes": ["read"]})
+    assert r_no_csrf.status_code == 403
+    r_with_csrf = client.post(
+        "/api/v1/auth/tokens",
+        headers={"X-CSRF-Token": csrf_token},
+        json={"name": "csrf-test", "scopes": ["read"]},
+    )
+    assert r_with_csrf.status_code == 201
+
+    # 8. Existing PAT header authentication still works in parallel
     assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {auth_tokens['analyst']}"}).status_code == 200
 
-    # 8. Logout revokes session token
-    r_out = client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {session_token}"})
+    # 9. Logout revokes session & clears cookie
+    r_out = client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": csrf_token})
     assert r_out.status_code == 200
-    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {session_token}"}).status_code == 401
+    client.cookies.clear()
+    assert client.get("/api/v1/auth/me").status_code == 401
 
-    # 9. Brute-force lockout after 5 failed attempts -> 429
+    # 10. Brute-force lockout after 5 failed attempts -> 429
     login_guard.reset()
     for _ in range(5):
-        assert client.post("/api/v1/auth/login", json={"username": "demo_admin", "password": "bad"}).status_code == 401
-    assert client.post("/api/v1/auth/login", json={"username": "demo_admin", "password": test_pw}).status_code == 429
+        assert client.post("/api/v1/auth/login", json={"username": "ops_admin", "password": "bad"}).status_code == 401
+    assert client.post("/api/v1/auth/login", json={"username": "ops_admin", "password": test_pw}).status_code == 429
 
-    # Restore test defaults
     login_guard.reset()
-    monkeypatch.setenv("DEMO_MODE", "false")
-    monkeypatch.setenv("DEMO_ADMIN_PASSWORD_HASH", "")
+    monkeypatch.delenv("ADMIN_USERNAME", raising=False)
+    monkeypatch.delenv("ADMIN_PASSWORD_HASH", raising=False)
+    db_session.query(User).filter(User.username == "ops_admin").update({"password_hash": None})
+    db_session.commit()
     get_settings.cache_clear()
 
 
-def test_seeded_db_admin_login_uses_configured_password_when_demo_mode_disabled(client, db_session, monkeypatch):
+def test_admin_provisioning_and_credential_rotation_preserves_identity_and_revokes_sessions(client, db_session, monkeypatch):
     from app.core.bootstrap import ensure_bootstrap_admin
-    from app.core.config import get_settings
     from app.core.security import hash_password, login_guard
     from app.db.models import User
 
     login_guard.reset()
-    test_pw = "configured-admin-password-1"
+    pw1 = "ConfiguredAdminPass#1"
+    pw2 = "RotatedAdminPass#2"
     db_session.query(User).filter(User.email == "admin@virtualemployee.local").update({"password_hash": None})
-    monkeypatch.setenv("DEMO_MODE", "false")
-    monkeypatch.setenv("DEMO_ADMIN_PASSWORD_HASH", hash_password(test_pw))
+    monkeypatch.setenv("ADMIN_USERNAME", "admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH", hash_password(pw1))
     get_settings.cache_clear()
 
     ensure_bootstrap_admin(db_session)
     db_session.commit()
 
     admin = db_session.query(User).filter(User.email == "admin@virtualemployee.local").one()
+    admin_id = admin.id
     assert admin.username == "admin"
     assert admin.password_hash
 
-    r_bad = client.post("/api/v1/auth/login", json={"username": "admin", "password": "admin123"})
-    assert r_bad.status_code == 401
+    assert client.post("/api/v1/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 401
 
-    r_user = client.post("/api/v1/auth/login", json={"username": "admin", "password": test_pw})
+    r_user = client.post("/api/v1/auth/login", json={"username": "admin", "password": pw1})
     assert r_user.status_code == 200
+    session_cookie_1 = r_user.cookies["ve_session"]
     assert r_user.json()["data"]["user"]["email"] == "admin@virtualemployee.local"
     assert r_user.json()["data"]["user"]["role"] == "admin"
-    assert r_user.json()["data"]["token"].startswith("ve_pat_")
 
-    r_email = client.post("/api/v1/auth/login", json={"username": "admin@virtualemployee.local", "password": test_pw})
-    assert r_email.status_code == 200
-    assert r_email.json()["data"]["token"].startswith("ve_pat_")
+    # Rotate password via env -> preserves admin.id and revokes previous session
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH", hash_password(pw2))
+    get_settings.cache_clear()
+    ensure_bootstrap_admin(db_session)
+    db_session.commit()
+    db_session.expire_all()
 
-    login_guard.reset()
+    rotated_admin = db_session.query(User).filter(User.id == admin_id).one()
+    assert rotated_admin.id == admin_id
 
+    client.cookies.set("ve_session", session_cookie_1)
+    assert client.get("/api/v1/auth/me").status_code == 401
+    client.cookies.clear()
 
-def test_cors_allows_vercel_frontend_origin(client):
-    origin = "https://frontend-seven-taupe-49.vercel.app"
-    r = client.get("/api/v1/auth/config", headers={"Origin": origin})
-    assert r.status_code == 200
-    assert r.headers.get("access-control-allow-origin") == origin
+    r_new = client.post("/api/v1/auth/login", json={"username": "admin@virtualemployee.local", "password": pw2})
+    assert r_new.status_code == 200
+    csrf_new = r_new.json()["data"]["csrf_token"]
 
-    r_preflight = client.options(
-        "/api/v1/auth/login",
-        headers={
-            "Origin": origin,
-            "Access-Control-Request-Method": "POST",
-            "Access-Control-Request-Headers": "content-type",
-        },
+    # Rotate via authenticated /auth/rotate-password endpoint
+    pw3 = "EndpointRotatedPass#3"
+    r_rot = client.post(
+        "/api/v1/auth/rotate-password",
+        headers={"X-CSRF-Token": csrf_new},
+        json={"current_password": pw2, "new_password": pw3},
     )
-    assert r_preflight.status_code == 200
-    assert r_preflight.headers.get("access-control-allow-origin") == origin
+    assert r_rot.status_code == 200
+    client.cookies.clear()
+    assert client.post("/api/v1/auth/login", json={"username": "admin", "password": pw3}).status_code == 200
+
+    client.cookies.clear()
+    login_guard.reset()
+    monkeypatch.delenv("ADMIN_USERNAME", raising=False)
+    monkeypatch.delenv("ADMIN_PASSWORD_HASH", raising=False)
+    get_settings.cache_clear()
+
+
+def test_cors_and_security_headers(client, monkeypatch):
+    origin = "https://frontend-seven-taupe-49.vercel.app"
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", origin)
+    get_settings.cache_clear()
+    try:
+        r = client.get("/api/v1/health/live", headers={"Origin": origin})
+        assert r.status_code == 200
+        assert r.headers.get("access-control-allow-origin") == origin
+        assert r.headers.get("x-content-type-options") == "nosniff"
+        assert r.headers.get("x-frame-options") == "DENY"
+        assert r.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+        assert "frame-ancestors 'none'" in (r.headers.get("content-security-policy") or "")
+
+        r_preflight = client.options(
+            "/api/v1/auth/login",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type,x-csrf-token",
+            },
+        )
+        assert r_preflight.status_code == 200
+        assert r_preflight.headers.get("access-control-allow-origin") == origin
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
 
 
 def test_tavily_and_firecrawl_provider_status_states(client, auth_tokens, db_session, monkeypatch):
@@ -883,3 +922,47 @@ def test_create_lead_without_email_and_worldwide_country(client, auth_tokens, mo
         },
     )
     assert r_bad.status_code == 422
+
+
+def test_queued_job_compact_status_skips_report_build_and_webhook_dispatches_async(client, auth_tokens, db_session, monkeypatch):
+    from app.api.v1 import research as research_mod
+    from app.api.v1 import webhooks as webhooks_mod
+    from app.services.orchestrator.intake import intake_lead
+
+    outcome = intake_lead(db_session, company_name="Queued Compact Co", website="https://queuedcompact.example", country="US")
+    db_session.commit()
+
+    called = {"report": 0}
+    orig_load = research_mod.load_company_report
+
+    def spy_load(*args, **kwargs):
+        called["report"] += 1
+        return orig_load(*args, **kwargs)
+
+    monkeypatch.setattr(research_mod, "load_company_report", spy_load)
+    headers = {"Authorization": f"Bearer {auth_tokens['viewer']}"}
+    r = client.get(f"/api/v1/research/{outcome.job.id}", params={"include_details": False}, headers=headers)
+    assert r.status_code == 200
+    assert r.json()["data"]["report"] is None
+    assert called["report"] == 0
+
+    dispatched = {"bg": 0}
+    orig_dispatch = webhooks_mod.dispatch_after_response
+
+    def spy_dispatch(bg, db):
+        dispatched["bg"] += 1
+        return orig_dispatch(bg, db)
+
+    monkeypatch.setattr(webhooks_mod, "dispatch_after_response", spy_dispatch)
+    _mock_fast_providers(monkeypatch)
+    secret = get_settings().webhook_hmac_secret
+    ts = str(int(time.time()))
+    payload = json.dumps({"company_name": "Async Webhook Co", "website": "https://asyncwh.example", "country": "US"}).encode("utf-8")
+    sig = hmac.new(secret.encode("utf-8"), f"{ts}.".encode("utf-8") + payload, hashlib.sha256).hexdigest()
+    r_wh = client.post(
+        "/api/v1/webhooks/leads",
+        content=payload,
+        headers={"X-VE-Signature": f"sha256={sig}", "X-VE-Timestamp": ts, "Content-Type": "application/json"},
+    )
+    assert r_wh.status_code == 202
+    assert dispatched["bg"] == 1

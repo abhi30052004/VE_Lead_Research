@@ -1,9 +1,8 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Clock, RotateCcw, Square, XCircle } from "lucide-react";
 import { api, ResearchJobDetail, TERMINAL_JOB_STATUSES } from "../lib/api";
-import { PageLoader } from "./PageLoader";
 import { CompanyReport } from "./CompanyReport";
 
 const PIPELINE_STAGES = [
@@ -62,10 +61,11 @@ interface ResearchProgressPanelProps {
 
 export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jobId }) => {
   const qc = useQueryClient();
+  const prevStatusRef = useRef<string | undefined>(undefined);
 
   const { data: job, isLoading, isError, error } = useQuery({
     queryKey: ["research-job", jobId],
-    queryFn: () => api.getResearchJob(jobId),
+    queryFn: ({ signal }) => api.getResearchJob(jobId, { signal }),
     enabled: Boolean(jobId),
     refetchInterval: (query) => {
       const st = query.state.data?.status;
@@ -74,16 +74,33 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
     },
   });
 
+  useEffect(() => {
+    const prev = prevStatusRef.current;
+    const next = job?.status;
+    prevStatusRef.current = next;
+    if (prev && !TERMINAL_JOB_STATUSES.has(prev) && next && TERMINAL_JOB_STATUSES.has(next)) {
+      void qc.invalidateQueries({ queryKey: ["leads"], refetchType: "active" });
+      void qc.invalidateQueries({ queryKey: ["dashboard-stats"], refetchType: "active" });
+    }
+  }, [job?.status, qc]);
+
   const isWaitingInQueue = Boolean(
     job && (job.status === "QUEUED" || job.status === "DISPATCHED" || job.status === "RETRYING")
+  );
+  const shouldProbeHealth = Boolean(
+    isWaitingInQueue &&
+      (job?.queue_state === "WAITING_FOR_WORKER" ||
+        Boolean(job?.outbox?.last_error) ||
+        (job?.elapsed_seconds ?? 0) >= 5)
   );
 
   const health = useQuery({
     queryKey: ["health-ready"],
-    queryFn: api.getHealthReady,
-    enabled: isWaitingInQueue,
+    queryFn: ({ signal }) => api.getHealthReady({ signal }),
+    enabled: shouldProbeHealth,
     retry: false,
-    refetchInterval: isWaitingInQueue ? 8000 : false,
+    staleTime: 15_000,
+    refetchInterval: shouldProbeHealth ? 12000 : false,
   });
 
   const retryMutation = useMutation({
@@ -104,7 +121,14 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
     },
   });
 
-  if (isLoading) return <PageLoader label="Loading research job progress..." />;
+  if (isLoading) {
+    return (
+      <div role="status" aria-label="Loading research job progress" className="space-y-3">
+        <div className="h-6 w-48 animate-pulse rounded bg-slate-200" />
+        <div className="h-24 animate-pulse rounded-xl bg-slate-100" />
+      </div>
+    );
+  }
   if (isError) {
     return (
       <div role="alert" className="rounded-xl bg-rose-50 p-4 text-sm text-rose-700">

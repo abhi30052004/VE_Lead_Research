@@ -8,12 +8,6 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-# Publicly known local-development demo credential. Never valid outside development/test.
-DEV_DEMO_PASSWORD_HASH = (
-    "$argon2id$v=19$m=65536,t=3,p=4$b5AHvJOc322o0J5tedYswA$Wjquk8PMvpevQa5UkLGmQcM6qFouBmARJlRyzUH8BmQ"
-)
-
-
 class Settings(BaseSettings):
     """Centralized application configuration loaded from environment variables."""
 
@@ -52,15 +46,15 @@ class Settings(BaseSettings):
     celery_task_always_eager: bool = False
 
     # --- Authentication & Security ---
-    cors_allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173,https://frontend-seven-taupe-49.vercel.app"
+    cors_allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     cors_origin_regex: str = ""  # Explicit opt-in; a shared-host wildcard would trust third-party sites
-    webhook_hmac_secret: str = "dev-webhook-hmac-secret-change-in-prod"
+    webhook_hmac_secret: str = ""
     webhook_timestamp_tolerance_seconds: int = 300
     access_token_default_ttl_hours: int = 720
+    session_ttl_hours: int = Field(default=24, ge=1, le=720)
     bootstrap_admin_token: str = ""
-    demo_mode: bool = True
-    demo_admin_username: str = "admin"
-    demo_admin_password_hash: str = DEV_DEMO_PASSWORD_HASH
+    admin_username: str = ""
+    admin_password_hash: str = ""
 
     # --- Rate Limits (requests per minute) ---
     rate_limit_login_per_min: int = 10
@@ -261,24 +255,24 @@ class Settings(BaseSettings):
             if self.max_paid_api_cost_usd > 0:
                 raise ValueError("MAX_PAID_API_COST_USD must be 0 when FREE_ONLY_MODE=true.")
 
+        admin_user = self.admin_username.strip()
+        admin_hash = self.admin_password_hash.strip()
+        if bool(admin_user) != bool(admin_hash):
+            raise ValueError("ADMIN_USERNAME and ADMIN_PASSWORD_HASH must both be set together.")
+        if admin_hash and not admin_hash.startswith("$argon2id$"):
+            raise ValueError("ADMIN_PASSWORD_HASH must be a valid Argon2id hash ($argon2id$...).")
+
         if self.app_env == "production":
+            self.debug = False
             insecure_hmac_defaults = {
                 "dev-webhook-hmac-secret-change-in-prod",
                 "change-me-to-a-strong-random-hmac-secret",
             }
             if self.webhook_hmac_secret.strip() in insecure_hmac_defaults:
                 self.webhook_hmac_secret = ""
-
-            if "demo_mode" not in self.model_fields_set:
-                self.demo_mode = False
-        if self.app_env not in ("development", "test") and self.demo_admin_password_hash.strip() == DEV_DEMO_PASSWORD_HASH:
-            # Cleared regardless of demo_mode: bootstrap also seeds the admin user from this value.
-            self.demo_admin_password_hash = ""
+            if "cors_allowed_origins" not in self.model_fields_set:
+                self.cors_allowed_origins = ""
         return self
-
-    @property
-    def demo_login_enabled(self) -> bool:
-        return self.demo_mode and bool(self.demo_admin_password_hash.strip())
 
     @property
     def cors_origins_list(self) -> list[str]:
@@ -315,7 +309,7 @@ class Settings(BaseSettings):
         candidates = [
             self.webhook_hmac_secret,
             self.bootstrap_admin_token,
-            self.demo_admin_password_hash,
+            self.admin_password_hash,
             self.groq_api_key,
             self.tavily_api_key,
             self.firecrawl_api_key,

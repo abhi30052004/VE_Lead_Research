@@ -3,14 +3,21 @@ import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
+import { ApiError } from "./lib/api";
 import "./index.css";
 
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 30_000,
-      gcTime: 30 * 60_000, // pages opened earlier show at once while fresh data loads
+      staleTime: 60_000,
+      gcTime: 30 * 60_000,
       refetchOnWindowFocus: false,
+      retry: (failureCount, error) => {
+        if (error instanceof ApiError && [401, 403, 404, 409, 422].includes(error.status)) {
+          return false;
+        }
+        return failureCount < 1;
+      },
     },
   },
 });

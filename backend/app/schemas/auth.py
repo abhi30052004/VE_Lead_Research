@@ -7,12 +7,6 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator
 
 
-class AuthConfigResponse(BaseModel):
-    demo_mode: bool
-    demo_username: str | None = None
-    app_env: str = "development"
-
-
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=120)
     password: str = Field(..., min_length=1, max_length=256)
@@ -32,12 +26,18 @@ class UserInfo(BaseModel):
     full_name: str
     role: str
     is_active: bool
+    csrf_token: str | None = None
 
 
 class LoginResponse(BaseModel):
-    token: str
     expires_at: datetime
     user: UserInfo
+    csrf_token: str
+
+
+class PasswordRotateRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=256)
+    new_password: str = Field(..., min_length=12, max_length=256)
 
 
 class TokenCreateRequest(BaseModel):

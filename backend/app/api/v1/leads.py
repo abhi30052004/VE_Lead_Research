@@ -102,11 +102,26 @@ def create_lead(
         )
     db.commit()
     dispatch_after_response(background, db)
-    if outcome.deduplicated or get_settings().celery_task_always_eager:
+    if get_settings().celery_task_always_eager:
         db.expire_all()
         row = db.execute(_leads_with_research().where(Lead.id == outcome.lead.id)).one()
-        db.commit()  # release the connection before the background dispatch
+        db.commit()  # release the connection before returning
         payload = _serialize_lead(*row, include_contact=True)
+    elif outcome.deduplicated:
+        td = (
+            db.scalar(select(TriageDecision).where(TriageDecision.job_id == outcome.job.id))
+            if outcome.job.status in ("COMPLETED", "PARTIAL")
+            else None
+        )
+        payload = _serialize_lead(
+            outcome.lead,
+            outcome.job.id,
+            outcome.job.status,
+            td.tier if td else None,
+            td.action if td else None,
+            td.rule_fired if td else None,
+            include_contact=True,
+        )
     else:
         payload = _serialize_lead(outcome.lead, outcome.job.id, outcome.job.status, None, None, None, include_contact=True)
     payload["deduplicated"] = outcome.deduplicated
@@ -136,10 +151,16 @@ def list_leads(
     if triage_tier:
         stmt = stmt.where(TriageDecision.tier == triage_tier.upper())
 
-    rows = db.execute(stmt.offset(offset).limit(limit))
+    rows = db.execute(stmt.offset(offset).limit(limit + 1)).all()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
     include_contact = user.role in ("admin", "manager", "analyst")
     serialized = [_serialize_lead(*row, include_contact=include_contact) for row in rows]
-    return ok_response(serialized, request_id=get_request_id(request), meta={"count": len(serialized)})
+    return ok_response(
+        serialized,
+        request_id=get_request_id(request),
+        meta={"count": len(serialized), "has_more": has_more, "limit": limit, "offset": offset},
+    )
 
 
 @router.patch("/{lead_id}")
