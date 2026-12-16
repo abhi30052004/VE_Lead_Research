@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.api.v1.deps import get_request_id, require_role
+from app.api.v1.deps import can_access_all_records, get_request_id, require_role
 from app.db.models import Company, ResearchJob, Scorecard, TriageDecision, User
 from app.db.session import get_db
 from app.schemas.common import ok_response
@@ -20,7 +20,7 @@ def list_review_queue(
     job_status: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    _user: User = Depends(require_role("viewer")),
+    user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
     stmt = (
@@ -33,6 +33,8 @@ def list_review_queue(
         .where(or_(TriageDecision.tier.in_(["MEDIUM", "HIGH"]), TriageDecision.insufficient_data.is_(True)))
         .order_by(TriageDecision.updated_at.desc(), TriageDecision.id.desc())
     )
+    if not can_access_all_records(user):
+        stmt = stmt.where(ResearchJob.created_by_user_id == user.id)
     if tier:
         stmt = stmt.where(TriageDecision.tier == tier.upper())
     if insufficient_data is not None:

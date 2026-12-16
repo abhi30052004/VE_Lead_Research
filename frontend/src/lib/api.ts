@@ -2,6 +2,18 @@ export const API_BASE = (import.meta.env.VITE_API_BASE || "/api/v1").replace(/\/
 
 let patToken = "";
 let csrfToken = "";
+let refreshPromise: Promise<LoginResponse | null> | null = null;
+
+export interface AuthCallbacks {
+  onSessionRefreshed?: (session: LoginResponse) => void;
+  onAuthExpired?: (reason?: string) => void;
+}
+
+let authCallbacks: AuthCallbacks = {};
+
+export function setAuthCallbacks(callbacks: AuthCallbacks): void {
+  authCallbacks = callbacks;
+}
 
 export function getAuthToken(): string {
   return patToken;
@@ -17,6 +29,11 @@ export function getCsrfToken(): string {
 
 export function setCsrfToken(token: string): void {
   csrfToken = token.trim();
+}
+
+export function clearAuthState(): void {
+  patToken = "";
+  csrfToken = "";
 }
 
 export interface ApiEnvelope<T> {
@@ -37,6 +54,61 @@ export class ApiError extends Error {
   }
 }
 
+const AUTH_LIFECYCLE_PATHS = new Set([
+  "/auth/login",
+  "/auth/register",
+  "/auth/verify-email",
+  "/auth/resend-verification",
+  "/auth/forgot-password",
+  "/auth/reset-password",
+  "/auth/refresh",
+  "/auth/logout",
+]);
+
+export async function refreshAuthSession(): Promise<LoginResponse | null> {
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+  refreshPromise = (async () => {
+    try {
+      const headers = new Headers({
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+      });
+      if (csrfToken) {
+        headers.set("X-CSRF-Token", csrfToken);
+      }
+      const res = await fetch(`${API_BASE}/auth/refresh`, {
+        method: "POST",
+        headers,
+        body: "{}",
+        credentials: "include",
+      });
+      const text = await res.text();
+      let parsed: ApiEnvelope<LoginResponse> | null = null;
+      try {
+        parsed = text ? (JSON.parse(text) as ApiEnvelope<LoginResponse>) : null;
+      } catch {
+        parsed = null;
+      }
+      if (!res.ok || !parsed?.success || !parsed.data) {
+        setCsrfToken("");
+        return null;
+      }
+      if (parsed.data.csrf_token) {
+        setCsrfToken(parsed.data.csrf_token);
+      }
+      authCallbacks.onSessionRefreshed?.(parsed.data);
+      return parsed.data;
+    } catch {
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
+}
+
 async function refreshCsrfFromSession(): Promise<string> {
   try {
     const me = await request<UserInfo>("/auth/me");
@@ -49,11 +121,21 @@ async function refreshCsrfFromSession(): Promise<string> {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}, _csrfRetried = false): Promise<T> {
+interface RequestRetryState {
+  csrfRetried: boolean;
+  authRetried: boolean;
+}
+
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  retryState: RequestRetryState = { csrfRetried: false, authRetried: false }
+): Promise<T> {
   const token = getAuthToken();
   const method = (init.method || "GET").toUpperCase();
   const isMutation = !["GET", "HEAD", "OPTIONS"].includes(method);
-  const skipCsrfHydrate = path === "/auth/login" || path === "/auth/logout" || path === "/auth/me";
+  const isAuthLifecycle = AUTH_LIFECYCLE_PATHS.has(path);
+  const skipCsrfHydrate = isAuthLifecycle || path === "/auth/me";
   if (!token && isMutation && !skipCsrfHydrate && !csrfToken) {
     await refreshCsrfFromSession();
   }
@@ -80,11 +162,29 @@ async function request<T>(path: string, init: RequestInit = {}, _csrfRetried = f
   if (!res.ok || (parsed && !parsed.success)) {
     const code = parsed?.error?.code || `HTTP_${res.status}`;
     const msg = parsed?.error?.message || res.statusText || "Request failed";
-    if (res.status === 403 && !_csrfRetried && !token && isMutation && !skipCsrfHydrate && msg.toLowerCase().includes("csrf")) {
-      setCsrfToken("");
-      const refreshed = await refreshCsrfFromSession();
+
+    if (res.status === 401 && !token && !isAuthLifecycle && !retryState.authRetried) {
+      const refreshed = await refreshAuthSession();
       if (refreshed) {
-        return request<T>(path, init, true);
+        return request<T>(path, init, { ...retryState, authRetried: true });
+      }
+      if (path !== "/auth/me") {
+        authCallbacks.onAuthExpired?.("Your session has expired. Please sign in again.");
+      }
+    }
+
+    if (
+      res.status === 403 &&
+      !retryState.csrfRetried &&
+      !token &&
+      isMutation &&
+      !skipCsrfHydrate &&
+      msg.toLowerCase().includes("csrf")
+    ) {
+      setCsrfToken("");
+      const refreshedCsrf = await refreshCsrfFromSession();
+      if (refreshedCsrf) {
+        return request<T>(path, init, { ...retryState, csrfRetried: true });
       }
     }
     throw new ApiError(res.status, code, msg);
@@ -97,17 +197,81 @@ async function request<T>(path: string, init: RequestInit = {}, _csrfRetried = f
 
 export interface UserInfo {
   id: string;
+  username?: string | null;
   email: string;
+  pending_email?: string | null;
   full_name: string;
   role: string;
   is_active: boolean;
+  is_email_verified?: boolean;
+  created_at?: string | null;
+  last_login_at?: string | null;
   csrf_token?: string;
 }
 
 export interface LoginResponse {
   expires_at: string;
+  refresh_expires_at?: string | null;
+  remember_me?: boolean;
   user: UserInfo;
   csrf_token: string;
+}
+
+export interface RegisterResponse {
+  user: UserInfo;
+  email_delivery_configured: boolean;
+  verification_email_sent: boolean;
+  configuration_required: string | null;
+  message: string;
+}
+
+export interface AdminUserItem {
+  id: string;
+  username: string | null;
+  email: string;
+  pending_email: string | null;
+  full_name: string;
+  role: string;
+  is_active: boolean;
+  is_email_verified: boolean;
+  email_verified_at: string | null;
+  created_at: string;
+  last_login_at: string | null;
+  total_leads: number;
+  total_research_jobs: number;
+  active_sessions: number;
+  is_protected_admin: boolean;
+}
+
+export interface AuditLogItem {
+  id: string;
+  user_id: string | null;
+  actor: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  detail: Record<string, unknown>;
+  request_id: string;
+  created_at: string;
+}
+
+export interface AdminSettingsData {
+  app_name: string;
+  app_env: string;
+  access_token_ttl_minutes: number;
+  refresh_token_ttl_days: number;
+  session_ttl_hours: number;
+  email_delivery_configured: boolean;
+  email_verification_enforced: boolean;
+  smtp_host: string | null;
+  smtp_port: number;
+  smtp_from_email: string | null;
+  frontend_base_url: string;
+  cors_allowed_origins: string[];
+  trusted_hosts: string[];
+  rate_limits: Record<string, number>;
+  free_only_mode: boolean;
+  allow_paid_providers: boolean;
 }
 
 export interface LeadItem {
@@ -544,9 +708,67 @@ export interface ReviewQueueItem {
 export const TERMINAL_JOB_STATUSES = new Set(["COMPLETED", "PARTIAL", "FAILED", "CANCELLED"]);
 
 export const api = {
-  login: (username: string, password: string) =>
-    request<LoginResponse>("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
+  login: (username: string, password: string, rememberMe?: boolean) =>
+    request<LoginResponse>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify(rememberMe ? { username, password, remember_me: true } : { username, password }),
+    }),
+  register: (body: { full_name: string; email: string; password: string; confirm_password: string }) =>
+    request<RegisterResponse>("/auth/register", { method: "POST", body: JSON.stringify(body) }),
+  verifyEmail: (token: string) =>
+    request<{ verified: boolean; email: string; purpose: string }>("/auth/verify-email", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
+  resendVerification: (email: string) =>
+    request<{ email_delivery_configured: boolean; sent: boolean; message: string }>("/auth/resend-verification", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  forgotPassword: (email: string) =>
+    request<{ email_delivery_configured: boolean; sent: boolean; message: string }>("/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  resetPassword: (body: { token: string; new_password: string; confirm_password: string }) =>
+    request<{ reset: boolean; revoked_sessions: number }>("/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateProfile: (body: { full_name?: string; email?: string }) =>
+    request<{
+      user: UserInfo;
+      email_change_pending: boolean;
+      email_delivery_configured: boolean;
+      verification_email_sent: boolean;
+      message: string;
+    }>("/auth/profile", { method: "PATCH", body: JSON.stringify(body) }),
+  changePassword: (body: { current_password: string; new_password: string; confirm_password: string }) =>
+    request<{ changed: boolean; revoked_sessions: number }>("/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  refresh: () => refreshAuthSession(),
   logout: () => request<{ logged_out: boolean }>("/auth/logout", { method: "POST", keepalive: true }),
+  listUsers: ({ signal }: { signal?: AbortSignal } = {}) => request<AdminUserItem[]>("/admin/users", { signal }),
+  activateUser: (userId: string) =>
+    request<{ id: string; is_active: boolean }>(`/admin/users/${userId}/activate`, { method: "POST" }),
+  deactivateUser: (userId: string) =>
+    request<{ id: string; is_active: boolean; revoked_sessions: number }>(`/admin/users/${userId}/deactivate`, {
+      method: "POST",
+    }),
+  verifyUserEmail: (userId: string) =>
+    request<{ id: string; is_email_verified: boolean }>(`/admin/users/${userId}/verify-email`, { method: "POST" }),
+  revokeUserSessions: (userId: string) =>
+    request<{ id: string; revoked_sessions: number }>(`/admin/users/${userId}/revoke-sessions`, { method: "POST" }),
+  deleteUser: (userId: string) =>
+    request<{ deleted: boolean; id: string }>(`/admin/users/${userId}`, { method: "DELETE" }),
+  listAuditLogs: (action?: string, { signal }: { signal?: AbortSignal } = {}) =>
+    request<AuditLogItem[]>(`/admin/audit-logs${action ? `?action=${encodeURIComponent(action)}` : ""}`, { signal }),
+  getAdminSettings: ({ signal }: { signal?: AbortSignal } = {}) =>
+    request<AdminSettingsData>("/admin/settings", { signal }),
+  listProviders: ({ signal }: { signal?: AbortSignal } = {}) =>
+    request<{ providers: Record<string, any>[]; llm: Record<string, any>; policy: Record<string, any> }>("/providers", { signal }),
   getMe: async ({ signal }: { signal?: AbortSignal } = {}) => {
     const me = await request<UserInfo>("/auth/me", { signal });
     if (me?.csrf_token) setCsrfToken(me.csrf_token);
@@ -631,12 +853,19 @@ export const api = {
     request(`/research/${jobId}/feedback`, { method: "POST", body: JSON.stringify(body) }),
   getJsonReport: (jobId: string, options?: { signal?: AbortSignal }) =>
     request<CompanyReportData>(`/reports/${jobId}/json`, { signal: options?.signal }),
-  downloadReportBlob: async (jobId: string, fmt: "markdown" | "pdf") => {
+  downloadReportBlob: async (jobId: string, fmt: "markdown" | "pdf", _authRetried = false): Promise<Blob> => {
     const token = getAuthToken();
     const res = await fetch(`${API_BASE}/reports/${jobId}/${fmt}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       credentials: "include",
     });
+    if (res.status === 401 && !token && !_authRetried) {
+      const refreshed = await refreshAuthSession();
+      if (refreshed) {
+        return api.downloadReportBlob(jobId, fmt, true);
+      }
+      authCallbacks.onAuthExpired?.("Your session has expired. Please sign in again.");
+    }
     if (!res.ok) throw new ApiError(res.status, `HTTP_${res.status}`, "Failed to download report");
     return res.blob();
   },

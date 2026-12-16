@@ -48,16 +48,38 @@ class Settings(BaseSettings):
     # --- Authentication & Security ---
     cors_allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     cors_origin_regex: str = ""  # Explicit opt-in; a shared-host wildcard would trust third-party sites
+    trusted_hosts: str = ""  # Comma-separated allowed Host headers (e.g. api.example.com,localhost)
     webhook_hmac_secret: str = ""
     webhook_timestamp_tolerance_seconds: int = 300
+    jwt_secret_key: str = ""
+    jwt_issuer: str = "ve-lead-research-api"
+    jwt_audience: str = "ve-lead-research-web"
+    access_token_ttl_minutes: int = Field(default=15, ge=1, le=120)
+    refresh_token_ttl_days: int = Field(default=7, ge=1, le=90)
     access_token_default_ttl_hours: int = 720
     session_ttl_hours: int = Field(default=24, ge=1, le=720)
     bootstrap_admin_token: str = ""
     admin_username: str = ""
     admin_password_hash: str = ""
+    frontend_base_url: str = "http://localhost:5173"
+    email_verification_ttl_hours: int = Field(default=24, ge=1, le=168)
+    password_reset_ttl_minutes: int = Field(default=30, ge=5, le=240)
+    require_email_verification: bool = False
+
+    # --- Email Delivery (SMTP) ---
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+    smtp_from_name: str = "VE AI Lead Research"
+    smtp_use_tls: bool = True
+    smtp_use_ssl: bool = False
 
     # --- Rate Limits (requests per minute) ---
     rate_limit_login_per_min: int = 10
+    rate_limit_register_per_min: int = 5
+    rate_limit_recovery_per_min: int = 5
     rate_limit_research_per_min: int = 30
     rate_limit_retry_per_min: int = 15
     rate_limit_import_per_min: int = 10
@@ -273,6 +295,14 @@ class Settings(BaseSettings):
             }
             if self.webhook_hmac_secret.strip() in insecure_hmac_defaults:
                 self.webhook_hmac_secret = ""
+            insecure_jwt_defaults = {
+                "dev-jwt-secret-change-in-prod",
+                "change-me-to-a-strong-random-jwt-secret",
+                "change-me",
+                "secret",
+            }
+            if self.jwt_secret_key.strip().lower() in insecure_jwt_defaults:
+                self.jwt_secret_key = ""
             if "cors_allowed_origins" not in self.model_fields_set:
                 self.cors_allowed_origins = ""
         return self
@@ -280,6 +310,18 @@ class Settings(BaseSettings):
     @property
     def cors_origins_list(self) -> list[str]:
         return [o.strip().rstrip("/") for o in self.cors_allowed_origins.split(",") if o.strip()]
+
+    @property
+    def trusted_hosts_list(self) -> list[str]:
+        return [h.strip() for h in self.trusted_hosts.split(",") if h.strip()]
+
+    @property
+    def email_delivery_configured(self) -> bool:
+        return bool(self.smtp_host.strip() and self.smtp_from_email.strip())
+
+    @property
+    def email_verification_enforced(self) -> bool:
+        return bool(self.require_email_verification or self.email_delivery_configured)
 
     @staticmethod
     def is_neon_pooled_url(url: str) -> bool:
@@ -311,7 +353,9 @@ class Settings(BaseSettings):
         """Return configured non-empty secret strings for log redaction."""
         candidates = [
             self.webhook_hmac_secret,
+            self.jwt_secret_key,
             self.bootstrap_admin_token,
+            self.smtp_password,
             self.admin_password_hash,
             self.groq_api_key,
             self.tavily_api_key,

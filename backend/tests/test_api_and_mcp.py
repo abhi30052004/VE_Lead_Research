@@ -296,13 +296,15 @@ def test_mcp_authenticated_tools_and_guardrails(client, auth_tokens, monkeypatch
 def test_rate_limiting_and_providers_endpoints(client, auth_tokens, monkeypatch):
     from app.core.security import rate_limiter
 
+    admin_headers = {"Authorization": f"Bearer {auth_tokens['admin']}"}
     headers = {"Authorization": f"Bearer {auth_tokens['analyst']}"}
-    r_prov = client.get("/api/v1/providers", headers=headers)
+    assert client.get("/api/v1/providers", headers=headers).status_code == 403
+    r_prov = client.get("/api/v1/providers", headers=admin_headers)
     assert r_prov.status_code == 200
     assert r_prov.json()["data"]["llm"]["configured_mode"] == "disabled"
     assert any(p["provider"] == "tavily" and p["monthly_limit_meaning"] == "disabled" for p in r_prov.json()["data"]["providers"])
 
-    r_use = client.get("/api/v1/providers/usage", headers=headers)
+    r_use = client.get("/api/v1/providers/usage", headers=admin_headers)
     assert r_use.status_code == 200
 
     # Trigger 429 rate limit

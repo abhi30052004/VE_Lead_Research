@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.v1.router import api_v1_router
@@ -34,6 +35,12 @@ def _validate_production_startup(settings) -> None:
         logger.warning(
             "Neither ADMIN_PASSWORD_HASH nor BOOTSTRAP_ADMIN_TOKEN is set; relying on previously provisioned database credentials."
         )
+    if len(settings.jwt_secret_key.strip()) < 32:
+        logger.warning(
+            "JWT_SECRET_KEY is missing or shorter than 32 characters; set a strong random JWT_SECRET_KEY for multi-worker production stability."
+        )
+    if not settings.cors_origins_list and not settings.cors_origin_regex.strip():
+        logger.warning("CORS_ALLOWED_ORIGINS is empty in production; cross-origin frontend requests will be blocked.")
 
 
 @asynccontextmanager
@@ -94,6 +101,9 @@ def create_app() -> FastAPI:
         openapi_url=None if is_prod else "/openapi.json",
     )
 
+    if settings.trusted_hosts_list:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_hosts_list)
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins_list,
@@ -106,6 +116,7 @@ def create_app() -> FastAPI:
             "X-API-Key",
             "X-CSRF-Token",
             "X-Request-ID",
+            "X-Requested-With",
             "X-VE-Signature",
             "X-VE-Timestamp",
         ],
@@ -123,6 +134,9 @@ def create_app() -> FastAPI:
             response.headers["X-Frame-Options"] = "DENY"
             response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
             response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=()"
+            if request.url.path.startswith(f"{settings.api_v1_prefix}/auth"):
+                response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+                response.headers["Pragma"] = "no-cache"
             if request.url.path not in ("/docs", "/redoc"):
                 response.headers["Content-Security-Policy"] = (
                     "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
@@ -142,6 +156,7 @@ def create_app() -> FastAPI:
         details = detail if isinstance(detail, dict) else None
         return JSONResponse(
             status_code=exc.status_code,
+            headers=exc.headers,
             content=error_response(f"HTTP_{exc.status_code}", message or "Request error", request_id=req_id, details=details),
         )
 

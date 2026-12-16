@@ -11,6 +11,8 @@ KNOWN_REVISIONS = (
     "c5e8f1a29d10",
     "d6f9a2b30e11",
     "e7a1b3c5d9f0",
+    "f9c2d4e6a1b2",
+    "a1b2c3d4e5f6",
 )
 
 

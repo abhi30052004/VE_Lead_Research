@@ -1,6 +1,6 @@
-import React, { Suspense, useEffect, useState } from "react";
+import React, { Suspense, useState } from "react";
 import { NavLink, Outlet, useNavigate, useLocation } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeft,
   ChevronRight,
@@ -9,50 +9,13 @@ import {
   LogOut,
   Search,
   ShieldCheck,
+  UserCog,
   Users,
 } from "lucide-react";
-import { api, ApiError, setAuthToken, setCsrfToken, type LoginResponse, type UserInfo } from "../lib/api";
+import { api } from "../lib/api";
+import { AuthProvider, useAuth, useOptionalAuth } from "../contexts/AuthContext";
 import { LoginScreen } from "./LoginScreen";
 import { PageLoader } from "./PageLoader";
-
-const SESSION_USER_KEY = "ve_session_user";
-
-function readStoredUser(): UserInfo | undefined {
-  try {
-    const raw = window.sessionStorage.getItem(SESSION_USER_KEY);
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as Partial<UserInfo>;
-    if (!parsed || typeof parsed.id !== "string" || typeof parsed.role !== "string" || typeof parsed.full_name !== "string") {
-      return undefined;
-    }
-    return {
-      id: parsed.id,
-      email: typeof parsed.email === "string" ? parsed.email : "",
-      full_name: parsed.full_name,
-      role: parsed.role,
-      is_active: parsed.is_active !== false,
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-function saveStoredUser(user: UserInfo): void {
-  try {
-    const { csrf_token: _ignored, ...safeUser } = user;
-    window.sessionStorage.setItem(SESSION_USER_KEY, JSON.stringify(safeUser));
-  } catch {
-    // Ignore storage quota or privacy-mode errors.
-  }
-}
-
-function clearStoredUser(): void {
-  try {
-    window.sessionStorage.removeItem(SESSION_USER_KEY);
-  } catch {
-    // Ignore storage errors.
-  }
-}
 
 const navItems = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -61,62 +24,20 @@ const navItems = [
   { to: "/reports", label: "Reports", icon: FileText },
 ];
 
-export const Layout: React.FC = () => {
+const LayoutContent: React.FC = () => {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { pathname } = useLocation();
+  const { user: me, status, sessionNotice, logout } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
-  const [signedOut, setSignedOut] = useState(false);
 
-  const { data: me, isLoading, isError, error } = useQuery({
-    queryKey: ["auth-me"],
-    queryFn: ({ signal }) => api.getMe({ signal }),
-    initialData: readStoredUser,
-    initialDataUpdatedAt: 0,
-    retry: false,
-    enabled: !signedOut,
-    staleTime: 5 * 60_000,
-  });
-
-  useEffect(() => {
-    if (me) {
-      saveStoredUser(me);
-    }
-    if (me?.csrf_token) {
-      setCsrfToken(me.csrf_token);
-    }
-  }, [me]);
-
-  useEffect(() => {
-    if (isError && error instanceof ApiError && error.status === 401) {
-      clearStoredUser();
-      setAuthToken("");
-      setCsrfToken("");
-      setSignedOut(true);
-      qc.removeQueries({ queryKey: ["auth-me"] });
-    }
-  }, [isError, error, qc]);
-
-  const handleAuthenticated = ({ login }: { login: LoginResponse }) => {
-    setSessionNotice(null);
-    setSignedOut(false);
-    setAuthToken("");
-    setCsrfToken(login.csrf_token);
-    saveStoredUser(login.user);
-    qc.setQueryData(["auth-me"], login.user);
+  const handleAuthenticated = () => {
     navigate("/");
   };
 
   const handleLogout = () => {
-    void api.logout().catch(() => {});
-    clearStoredUser();
-    setSignedOut(true);
-    setAuthToken("");
-    setCsrfToken("");
-    setSessionNotice(null);
-    qc.clear();
+    logout();
   };
 
   const prefetchRoute = (to: string) => {
@@ -132,13 +53,11 @@ export const Layout: React.FC = () => {
     }
   };
 
-  const unauthorized = isError && error instanceof ApiError && error.status === 401;
-
-  if (signedOut || unauthorized || (!me && isError)) {
+  if (status === "unauthenticated") {
     return <LoginScreen sessionNotice={sessionNotice} onAuthenticated={handleAuthenticated} />;
   }
 
-  if (isLoading && !me) {
+  if (status === "loading" && !me) {
     return <div className="min-h-screen bg-slate-50" aria-busy="true" />;
   }
 
@@ -190,17 +109,50 @@ export const Layout: React.FC = () => {
               <span className="sidebar-label">{item.label}</span>
             </NavLink>
           ))}
+          {me?.role === "admin" && (
+            <>
+              <p className="sidebar-section mt-3 px-3 pb-1.5 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-500">
+                Administration
+              </p>
+              <NavLink
+                to="/admin/users"
+                aria-label="User Management"
+                title={sidebarCollapsed ? "User Management" : undefined}
+                onClick={() => setMenuOpen(false)}
+                className={({ isActive }) =>
+                  `flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2 text-[13.5px] font-medium transition ${
+                    isActive ? "bg-indigo-50 text-indigo-700 font-semibold" : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                  }`
+                }
+              >
+                <UserCog className="h-4 w-4 shrink-0" />
+                <span className="sidebar-label">User Management</span>
+              </NavLink>
+            </>
+          )}
         </nav>
 
         <div className="sidebar-footer flex items-center justify-between gap-3 border-t border-slate-200/80 bg-slate-50/60 p-3 lg:block lg:space-y-2.5">
-          <div className="sidebar-user flex min-w-0 items-center justify-between gap-2 rounded-xl border border-slate-200/70 bg-white px-2.5 py-2 text-xs">
-            <span className="truncate font-semibold text-slate-700">{me ? me.full_name : "Loading..."}</span>
+          <NavLink
+            to="/profile"
+            aria-label="Profile"
+            title={sidebarCollapsed ? "Profile" : undefined}
+            onClick={() => setMenuOpen(false)}
+            className={({ isActive }) =>
+              `sidebar-user flex min-w-0 items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-xs transition ${
+                isActive
+                  ? "border-indigo-300 bg-indigo-50/70 text-indigo-900"
+                  : "border-slate-200/70 bg-white text-slate-700 hover:border-slate-300"
+              }`
+            }
+          >
+            <span className="truncate font-semibold">{me ? me.full_name : "Loading..."}</span>
             {me && (
               <span className="shrink-0 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-700">
                 {me.role}
               </span>
             )}
-          </div>
+          </NavLink>
           <div className="sidebar-actions flex gap-2">
             <button
               type="button"
@@ -219,11 +171,35 @@ export const Layout: React.FC = () => {
       </aside>
 
       <main id="main-content" tabIndex={-1} className="app-main relative min-h-64 min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
-        <div className="workspace-breadcrumb mb-7 flex items-center gap-2 text-xs text-slate-500"><ShieldCheck className="h-3.5 w-3.5" /><span>Workspace</span><span aria-hidden="true">/</span><span className="font-medium text-slate-700">{navItems.find(item => item.to === pathname)?.label || "Research detail"}</span></div>
+        <div className="workspace-breadcrumb mb-7 flex items-center gap-2 text-xs text-slate-500">
+          <ShieldCheck className="h-3.5 w-3.5" />
+          <span>Workspace</span>
+          <span aria-hidden="true">/</span>
+          <span className="font-medium text-slate-700">
+            {navItems.find((item) => item.to === pathname)?.label ||
+              (pathname === "/profile"
+                ? "Account Profile"
+                : pathname === "/admin/users"
+                ? "User Management"
+                : "Research detail")}
+          </span>
+        </div>
         <Suspense fallback={<PageLoader />}>
           <Outlet />
         </Suspense>
       </main>
     </div>
+  );
+};
+
+export const Layout: React.FC = () => {
+  const existingAuth = useOptionalAuth();
+  if (existingAuth) {
+    return <LayoutContent />;
+  }
+  return (
+    <AuthProvider>
+      <LayoutContent />
+    </AuthProvider>
   );
 };

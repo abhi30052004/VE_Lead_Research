@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.api.v1.deps import authenticate_token, enforce_rate_limit, ensure_scope, get_request_id, resolve_access_token
+from app.api.v1.deps import authenticate_token, can_access_all_records, enforce_rate_limit, ensure_scope, get_request_id, resolve_access_token
 from app.core.config import get_settings
 from app.core.security import role_satisfies
 from app.db.models import (
@@ -155,7 +155,7 @@ def execute_mcp_tool(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Viewer role required")
         job_id = uuid.UUID(str(arguments["job_id"]))
         job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
-        if job is None:
+        if job is None or (user.role == "user" and job.created_by_user_id != user.id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
         # A retried job keeps the previous run's scores until it finishes; do not present them as current.
         finalized = job.status in ("COMPLETED", "PARTIAL")
@@ -188,8 +188,10 @@ def execute_mcp_tool(
         job_id = uuid.UUID(str(arguments["job_id"]))
         fmt = str(arguments.get("format", "markdown")).lower()
         job = db.get(ResearchJob, job_id)
-        company = db.get(Company, job.company_id) if job else None
-        if job is None or company is None:
+        if job is None or (user.role == "user" and job.created_by_user_id != user.id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job or company not found")
+        company = db.get(Company, job.company_id)
+        if company is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job or company not found")
         payload = load_company_report(db, job, company)
         _audit("research_job", str(job_id))
@@ -204,7 +206,7 @@ def execute_mcp_tool(
         job_id = uuid.UUID(str(arguments["job_id"]))
         agent = arguments.get("agent")
         job = db.get(ResearchJob, job_id)
-        if job is None:
+        if job is None or (user.role == "user" and job.created_by_user_id != user.id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
         stmt = select(Evidence).where(Evidence.job_id == job_id, Evidence.retrieved_at >= current_run_cutoff(job))
         if agent:

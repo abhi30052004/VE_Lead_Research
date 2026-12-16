@@ -29,7 +29,7 @@ def _policy_summary() -> dict[str, object]:
 @router.get("")
 def list_providers(
     request: Request,
-    _user: User = Depends(require_role("viewer")),
+    _user: User = Depends(require_role("admin")),
     db: Session = Depends(get_db),
 ):
     items = provider_manager.get_all_providers_status(db, force_probe=False)
@@ -43,7 +43,7 @@ def list_providers(
 @router.get("/health")
 def get_providers_health(
     request: Request,
-    _user: User = Depends(require_role("viewer")),
+    _user: User = Depends(require_role("admin")),
     db: Session = Depends(get_db),
 ):
     results = provider_manager.probe_all_health(db)
@@ -57,7 +57,7 @@ def get_providers_health(
 @router.get("/usage")
 def get_providers_usage(
     request: Request,
-    _user: User = Depends(require_role("viewer")),
+    _user: User = Depends(require_role("admin")),
     db: Session = Depends(get_db),
 ):
     mk = current_month_key()

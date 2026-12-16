@@ -7,7 +7,7 @@ from sqlalchemy import delete
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
-from app.db.models import AccessToken, ResearchJob, SourceFetch, WebhookReplay
+from app.db.models import AccessToken, AccountToken, AuthRefreshToken, AuthSession, ResearchJob, SourceFetch, WebhookReplay
 from app.db.session import session_scope
 from app.services.orchestrator.graph import execute_research_workflow
 from app.services.orchestrator.outbox import recover_outbox_events
@@ -112,6 +112,27 @@ def cleanup_retention_task() -> dict[str, int]:
                 )
             ).rowcount
             or 0
+        )
+        db.execute(
+            delete(AuthRefreshToken).where(
+                (AuthRefreshToken.expires_at < raw_cutoff)
+                | ((AuthRefreshToken.revoked_at.is_not(None)) & (AuthRefreshToken.revoked_at < raw_cutoff))
+            )
+        )
+        r3 += (
+            db.execute(
+                delete(AuthSession).where(
+                    (AuthSession.expires_at < raw_cutoff)
+                    | ((AuthSession.revoked_at.is_not(None)) & (AuthSession.revoked_at < raw_cutoff))
+                )
+            ).rowcount
+            or 0
+        )
+        db.execute(
+            delete(AccountToken).where(
+                (AccountToken.expires_at < raw_cutoff)
+                | ((AccountToken.used_at.is_not(None)) & (AccountToken.used_at < raw_cutoff))
+            )
         )
         r4 = (
             db.execute(

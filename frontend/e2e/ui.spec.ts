@@ -70,13 +70,13 @@ test('navigation and token dialog support keyboard dismissal', async ({ page }, 
 test('login form is accessible and reaches dashboard', async ({ page }, testInfo) => {
   await mockApi(page, false);
   await page.goto('/');
-  await page.getByLabel('Username or Email').fill('alex');
+  await page.getByLabel('Email or Username').fill('alex');
   await page.getByLabel('Password', { exact: true }).fill('test-only-password');
   await page.getByRole('button', { name: 'Show password', exact: true }).click();
   await expect(page.getByLabel('Password', { exact: true })).toHaveAttribute('type', 'text');
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   await page.screenshot({ path: `artifacts/login-${testInfo.project.name}.png`, fullPage: true });
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Lead Research Dashboard' })).toBeVisible();
 });
 

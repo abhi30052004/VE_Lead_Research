@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import ipaddress
+import json
 import re
 import secrets
 import socket
 import threading
 import time
+import uuid
 from collections import defaultdict, deque
 from typing import Any
 from urllib.parse import urlparse
@@ -20,9 +23,16 @@ from app.core.config import get_settings
 
 _password_hasher = PasswordHasher()
 DUMMY_PASSWORD_HASH = _password_hasher.hash(secrets.token_urlsafe(24))
+_EPHEMERAL_JWT_SECRET = secrets.token_urlsafe(48)
+ALLOWED_JWT_ALGORITHMS = ("HS256",)
+
+
+class JWTValidationError(Exception):
+    """Raised when a JWT fails signature, algorithm, issuer, audience, or expiration checks."""
 
 ROLE_LEVELS = {
     "viewer": 10,
+    "user": 20,
     "analyst": 20,
     "manager": 30,
     "admin": 40,
@@ -77,7 +87,7 @@ class SSRFError(Exception):
 
 
 def generate_token(prefix: str = "ve_pat_") -> tuple[str, str]:
-    """Generate a personal access token and its SHA-256 hash."""
+    """Generate a random token and its SHA-256 hash."""
     raw = f"{prefix}{secrets.token_urlsafe(32)}"
     return raw, hash_token(raw)
 
@@ -85,6 +95,103 @@ def generate_token(prefix: str = "ve_pat_") -> tuple[str, str]:
 def hash_token(raw_token: str) -> str:
     """Hash a token with SHA-256 for storage and constant-time comparison."""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(segment: str) -> bytes:
+    padding = "=" * (-len(segment) % 4)
+    return base64.urlsafe_b64decode(segment + padding)
+
+
+def get_jwt_signing_key() -> bytes:
+    """Return the configured HMAC-SHA256 JWT signing key or a process-local random fallback."""
+    configured = get_settings().jwt_secret_key.strip()
+    secret = configured if configured else _EPHEMERAL_JWT_SECRET
+    return secret.encode("utf-8")
+
+
+def create_access_jwt(
+    *,
+    user_id: uuid.UUID | str,
+    session_id: uuid.UUID | str,
+    role: str,
+    scopes: list[str],
+    ttl_seconds: int | None = None,
+    jti: str | None = None,
+) -> tuple[str, str, int]:
+    """Mint a signed HS256 JWT access token with strict iss/aud/exp/iat/jti/sid claims."""
+    settings = get_settings()
+    now = int(time.time())
+    lifetime = ttl_seconds if ttl_seconds is not None else settings.access_token_ttl_minutes * 60
+    exp = now + max(1, int(lifetime))
+    token_jti = jti or uuid.uuid4().hex
+    header = {"alg": "HS256", "typ": "JWT"}
+    payload = {
+        "iss": settings.jwt_issuer,
+        "aud": settings.jwt_audience,
+        "sub": str(user_id),
+        "sid": str(session_id),
+        "jti": token_jti,
+        "role": role,
+        "scopes": list(scopes),
+        "token_use": "access",
+        "iat": now,
+        "exp": exp,
+    }
+    header_b64 = _b64url_encode(json.dumps(header, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+    payload_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+    sig = hmac.new(get_jwt_signing_key(), signing_input, hashlib.sha256).digest()
+    return f"{header_b64}.{payload_b64}.{_b64url_encode(sig)}", token_jti, exp
+
+
+def decode_access_jwt(token: str) -> dict[str, Any]:
+    """Validate an HS256 JWT access token (algorithm, signature, issuer, audience, expiration)."""
+    parts = (token or "").strip().split(".")
+    if len(parts) != 3 or not all(parts):
+        raise JWTValidationError("Malformed access token")
+    header_b64, payload_b64, sig_b64 = parts
+    try:
+        header = json.loads(_b64url_decode(header_b64))
+        payload = json.loads(_b64url_decode(payload_b64))
+        provided_sig = _b64url_decode(sig_b64)
+    except Exception as exc:
+        raise JWTValidationError("Invalid access token encoding") from exc
+
+    if not isinstance(header, dict) or header.get("alg") not in ALLOWED_JWT_ALGORITHMS or header.get("typ") != "JWT":
+        raise JWTValidationError("Unsupported JWT algorithm or type")
+
+    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+    expected_sig = hmac.new(get_jwt_signing_key(), signing_input, hashlib.sha256).digest()
+    if not hmac.compare_digest(provided_sig, expected_sig):
+        raise JWTValidationError("Invalid access token signature")
+
+    if not isinstance(payload, dict):
+        raise JWTValidationError("Invalid JWT payload")
+
+    settings = get_settings()
+    if payload.get("iss") != settings.jwt_issuer:
+        raise JWTValidationError("Invalid access token issuer")
+    if payload.get("aud") != settings.jwt_audience:
+        raise JWTValidationError("Invalid access token audience")
+    if payload.get("token_use") != "access":
+        raise JWTValidationError("Invalid token usage claim")
+
+    now = int(time.time())
+    exp = payload.get("exp")
+    iat = payload.get("iat")
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+        raise JWTValidationError("Missing access token expiration")
+    if not isinstance(iat, (int, float)) or isinstance(iat, bool):
+        raise JWTValidationError("Missing access token issued-at claim")
+    if now >= int(exp):
+        raise JWTValidationError("Access token has expired")
+    if not payload.get("sub") or not payload.get("sid") or not payload.get("jti"):
+        raise JWTValidationError("Access token missing required subject or session claims")
+    return payload
 
 
 def compute_csrf_token(token_hash: str, token_id: str) -> str:
@@ -113,6 +220,16 @@ def verify_password(password: str, password_hash: str) -> bool:
         return bool(_password_hasher.verify(password_hash, password))
     except (VerifyMismatchError, VerificationError, InvalidHashError):
         return False
+
+
+def validate_password_strength(password: str) -> list[str]:
+    """Validate basic password bounds without enforcing rigid character-class restrictions."""
+    issues: list[str] = []
+    if not password:
+        issues.append("a password")
+    elif len(password) > 256:
+        issues.append("at most 256 characters")
+    return issues
 
 
 def role_satisfies(user_role: str, required_role: str) -> bool:
