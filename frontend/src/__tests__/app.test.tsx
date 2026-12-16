@@ -203,15 +203,16 @@ describe("VE Lead Research Frontend", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Retry temporarily unavailable");
   });
 
-  it("renders login form with displayed credentials and no PAT sign-in option", () => {
+  it("renders login form with Create Account, Forgot Password, and no demo credentials or PAT sign-in", () => {
     renderWithProviders(<LoginScreen onAuthenticated={vi.fn()} />);
-    expect(screen.getByRole("button", { name: "Login" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeVisible();
     expect(screen.queryByRole("button", { name: /Personal Access Token/i })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Personal Access Token")).not.toBeInTheDocument();
-    expect(screen.getByText("admin")).toBeInTheDocument();
-    expect(screen.getByText("admin123")).toBeInTheDocument();
-    expect(screen.getByLabelText("Username or Email")).toHaveValue("");
+    expect(screen.queryByText("admin123")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Email or Username")).toHaveValue("");
     expect(screen.getByLabelText("Password")).toHaveValue("");
+    expect(screen.getByRole("link", { name: /Forgot password/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Create Account/i })).toBeInTheDocument();
   });
 
   it("supports cookie-backed login, immediate dashboard access, and logout without artificial delays", async () => {
@@ -254,16 +255,16 @@ describe("VE Lead Research Frontend", () => {
     expect(await screen.findByText(/AI-Powered Lead Research & Verification/i)).toBeInTheDocument();
 
     // Validation on empty submit
-    fireEvent.click(screen.getByRole("button", { name: /^Login$/i }));
-    expect(await screen.findByText(/Please enter both username and password/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Sign in$/i }));
+    expect(await screen.findByText(/Please enter both email\/username and password/i)).toBeInTheDocument();
     expect(loginSpy).not.toHaveBeenCalled();
 
-    fireEvent.change(screen.getByLabelText(/Username/i), { target: { value: "ops_admin" } });
+    fireEvent.change(screen.getByLabelText(/Email or Username/i), { target: { value: "ops_admin" } });
     fireEvent.click(screen.getByRole("button", { name: /Show password/i }));
     expect((screen.getByLabelText(/^Password$/i) as HTMLInputElement).type).toBe("text");
 
     fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: "StrongProdPass#2026" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Login$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Sign in$/i }));
 
     // Immediate dashboard render with zero artificial welcome delay and no PAT sidebar control
     expect(await screen.findByText(/Lead Research Dashboard/i)).toBeInTheDocument();

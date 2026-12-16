@@ -34,13 +34,15 @@ def compute_lead_idempotency_key(
     website: str | None,
     country: str,
     explicit_key: str | None = None,
+    created_by_user_id: uuid.UUID | None = None,
 ) -> str:
     if explicit_key and explicit_key.strip():
         return explicit_key.strip()[:128]
     norm_name = normalize_company_name(company_name)
     domain = extract_domain(website) or ""
     norm_email = (business_email or "").strip().lower()
-    raw = f"{norm_name}|{domain}|{norm_email}|{country.strip().upper()}"
+    owner_scope = str(created_by_user_id) if created_by_user_id is not None else ""
+    raw = f"{owner_scope}|{norm_name}|{domain}|{norm_email}|{country.strip().upper()}" if owner_scope else f"{norm_name}|{domain}|{norm_email}|{country.strip().upper()}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -69,6 +71,7 @@ def intake_lead(
         website=website,
         country=country,
         explicit_key=idempotency_key,
+        created_by_user_id=created_by_user_id,
     )
     norm_name = normalize_company_name(company_name)
     norm_url = normalize_website_url(website)
@@ -160,6 +163,7 @@ def _new_intake(
         id=uuid.uuid4(),
         company_id=company.id,
         lead_id=lead.id,
+        created_by_user_id=created_by_user_id,
         status="QUEUED",
         depth=depth,
         progress_pct=0,
@@ -196,7 +200,7 @@ def intake_leads(
     The caller commits. One refused row fails the whole call, so the caller decides how to split it.
     """
     keys = [compute_lead_idempotency_key(company_name=r.company_name, business_email=r.business_email, website=r.website,
-                                         country=r.country, explicit_key=r.idempotency_key) for r in rows]
+                                         country=r.country, explicit_key=r.idempotency_key, created_by_user_id=created_by_user_id) for r in rows]
     names = [(normalize_company_name(r.company_name), r.country.strip().upper()) for r in rows]
     if db.get_bind().dialect.name == "postgresql":
         # Leads before companies, as intake_lead does, and each set in one fixed order, so two imports cannot block each other.
@@ -279,6 +283,7 @@ def create_manual_research_job(
     job = ResearchJob(
         company_id=company.id,
         lead_id=lead_id,
+        created_by_user_id=user_id,
         status="QUEUED",
         depth=depth,
         progress_pct=0,

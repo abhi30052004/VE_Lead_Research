@@ -6,12 +6,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, load_only
 
-from app.api.v1.deps import get_request_id, require_role
+from app.api.v1.deps import can_access_all_records, get_request_id, require_role
 from app.db.models import (
     AuditLog,
     Company,
     Conflict,
     Evidence,
+    Lead,
     Officer,
     RegistryRecord,
     ResearchJob,
@@ -38,12 +39,15 @@ def list_companies(
     country: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    _user: User = Depends(require_role("viewer")),
+    user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
+    unrestricted = can_access_all_records(user)
+    latest_job_stmt = select(ResearchJob.id).where(ResearchJob.company_id == Company.id)
+    if not unrestricted:
+        latest_job_stmt = latest_job_stmt.where(ResearchJob.created_by_user_id == user.id)
     latest_job_id = (
-        select(ResearchJob.id)
-        .where(ResearchJob.company_id == Company.id)
+        latest_job_stmt
         .order_by(ResearchJob.created_at.desc(), ResearchJob.id.desc())
         .limit(1)
         .correlate(Company)
@@ -64,6 +68,16 @@ def list_companies(
         .outerjoin(Scorecard, Scorecard.job_id == ResearchJob.id)
         .order_by(Company.updated_at.desc(), Company.id.desc())
     )
+    if not unrestricted:
+        owned_via_job = select(ResearchJob.id).where(
+            ResearchJob.company_id == Company.id,
+            ResearchJob.created_by_user_id == user.id,
+        ).exists()
+        owned_via_lead = select(Lead.id).where(
+            Lead.company_id == Company.id,
+            Lead.created_by_user_id == user.id,
+        ).exists()
+        stmt = stmt.where(or_(owned_via_job, owned_via_lead))
     if q:
         like = f"%{q.strip()}%"
         stmt = stmt.where(or_(Company.name.ilike(like), Company.domain.ilike(like)))
@@ -100,10 +114,13 @@ def get_company_intelligence(
     request: Request,
     job_id: uuid.UUID | None = Query(default=None),
     include_details: bool = Query(default=True),
-    _user: User = Depends(require_role("viewer")),
+    user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
+    unrestricted = can_access_all_records(user)
     wanted_job = ResearchJob.company_id == company_id
+    if not unrestricted:
+        wanted_job = and_(wanted_job, ResearchJob.created_by_user_id == user.id)
     if job_id:
         wanted_job = and_(wanted_job, ResearchJob.id == job_id)
     row = db.execute(
@@ -116,6 +133,10 @@ def get_company_intelligence(
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
     company, job = row
+    if not unrestricted and job is None:
+        has_lead = db.scalar(select(Lead.id).where(Lead.company_id == company_id, Lead.created_by_user_id == user.id).limit(1))
+        if has_lead is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
     company_data = {
         "id": str(company.id),
         "name": company.name,
@@ -313,23 +334,37 @@ def get_company_research_history(
     request: Request,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    _user: User = Depends(require_role("viewer")),
+    user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
     company = db.scalar(select(Company).where(Company.id == company_id))
     if company is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
+    unrestricted = can_access_all_records(user)
+    if not unrestricted:
+        owns_any = db.scalar(
+            select(ResearchJob.id).where(ResearchJob.company_id == company_id, ResearchJob.created_by_user_id == user.id).limit(1)
+        ) or db.scalar(
+            select(Lead.id).where(Lead.company_id == company_id, Lead.created_by_user_id == user.id).limit(1)
+        )
+        if owns_any is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
 
     evidence_count = (
         select(func.count(Evidence.id)).where(Evidence.job_id == ResearchJob.id).correlate(ResearchJob).scalar_subquery()
     )
-    jobs = db.execute(
+    jobs_stmt = (
         select(ResearchJob, TriageDecision.tier, TriageDecision.action, Scorecard.risk, Scorecard.opportunity, evidence_count)
         .options(load_only(ResearchJob.id, ResearchJob.status, ResearchJob.depth, ResearchJob.retry_count,
                            ResearchJob.execution_id, ResearchJob.created_at, ResearchJob.completed_at))
         .outerjoin(TriageDecision, TriageDecision.job_id == ResearchJob.id)
         .outerjoin(Scorecard, Scorecard.job_id == ResearchJob.id)
         .where(ResearchJob.company_id == company_id)
+    )
+    if not unrestricted:
+        jobs_stmt = jobs_stmt.where(ResearchJob.created_by_user_id == user.id)
+    jobs = db.execute(
+        jobs_stmt
         .order_by(ResearchJob.created_at.desc(), ResearchJob.id.desc())
         .offset(offset)
         .limit(limit)

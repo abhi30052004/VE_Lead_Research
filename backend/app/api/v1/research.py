@@ -6,11 +6,11 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
-from sqlalchemy import func, or_, select, true
+from sqlalchemy import distinct, func, or_, select, true
 from sqlalchemy.orm import Session, defer, load_only, selectinload
 from sse_starlette.sse import EventSourceResponse
 
-from app.api.v1.deps import enforce_rate_limit, get_request_id, require_role
+from app.api.v1.deps import can_access_all_records, enforce_rate_limit, get_authorized_job, get_authorized_lead, get_request_id, require_role
 from app.core.config import get_settings
 from app.db.models import (
     AgentRun,
@@ -45,22 +45,43 @@ TERMINAL_STATES = {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"}
 @router.get("/dashboard/stats")
 def dashboard_stats(
     request: Request,
-    _user: User = Depends(require_role("viewer")),
+    user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
     # One trip for every total: each subquery returns exactly one row.
+    unrestricted = can_access_all_records(user)
     statuses = ("COMPLETED", "PARTIAL", "QUEUED", "DISPATCHED", "RUNNING", "RETRYING", "FAILED")
     tiers = ("LOW", "MEDIUM", "HIGH")
-    jobs_q = select(*(func.count().filter(ResearchJob.status == s).label(f"jobs_{s}") for s in statuses)).subquery()
-    triage_q = select(*(func.count().filter(TriageDecision.tier == t).label(f"tier_{t}") for t in tiers)).subquery()
-    score_q = select(
+
+    jobs_stmt = select(*(func.count().filter(ResearchJob.status == s).label(f"jobs_{s}") for s in statuses))
+    triage_stmt = select(*(func.count().filter(TriageDecision.tier == t).label(f"tier_{t}") for t in tiers))
+    score_stmt = select(
         func.avg(Scorecard.opportunity).label("avg_opportunity"),
         func.count().filter(Scorecard.opportunity >= 60.0).label("high_opportunity"),
-    ).subquery()
+    )
+    leads_count_stmt = select(func.count(Lead.id))
+    companies_count_stmt = select(func.count(Company.id))
+
+    if not unrestricted:
+        jobs_stmt = jobs_stmt.where(ResearchJob.created_by_user_id == user.id)
+        triage_stmt = triage_stmt.join(ResearchJob, ResearchJob.id == TriageDecision.job_id).where(
+            ResearchJob.created_by_user_id == user.id
+        )
+        score_stmt = score_stmt.join(ResearchJob, ResearchJob.id == Scorecard.job_id).where(
+            ResearchJob.created_by_user_id == user.id
+        )
+        leads_count_stmt = leads_count_stmt.where(Lead.created_by_user_id == user.id)
+        companies_count_stmt = select(func.count(distinct(ResearchJob.company_id))).where(
+            ResearchJob.created_by_user_id == user.id
+        )
+
+    jobs_q = jobs_stmt.subquery()
+    triage_q = triage_stmt.subquery()
+    score_q = score_stmt.subquery()
     totals = db.execute(
         select(
-            select(func.count(Lead.id)).scalar_subquery(),
-            select(func.count(Company.id)).scalar_subquery(),
+            leads_count_stmt.scalar_subquery(),
+            companies_count_stmt.scalar_subquery(),
             *jobs_q.c, *triage_q.c, *score_q.c,
         ).select_from(jobs_q.join(triage_q, true()).join(score_q, true()))
     ).one()
@@ -70,7 +91,7 @@ def dashboard_stats(
     avg_opp, high_opp_count = totals[12:]
     completed_jobs = int(completed_only_jobs) + int(partial_jobs)
     running_jobs = int(queued_jobs) + int(dispatched_jobs) + int(active_running_jobs) + int(retrying_jobs)
-    recent_jobs = db.execute(
+    recent_stmt = (
         select(ResearchJob, Company.name, Company.domain, Company.country, TriageDecision.tier,
                TriageDecision.action, Scorecard.risk, Scorecard.opportunity)
         .options(load_only(ResearchJob.id, ResearchJob.company_id, ResearchJob.status, ResearchJob.current_stage,
@@ -79,6 +100,11 @@ def dashboard_stats(
         .outerjoin(Company, Company.id == ResearchJob.company_id)
         .outerjoin(TriageDecision, TriageDecision.job_id == ResearchJob.id)
         .outerjoin(Scorecard, Scorecard.job_id == ResearchJob.id)
+    )
+    if not unrestricted:
+        recent_stmt = recent_stmt.where(ResearchJob.created_by_user_id == user.id)
+    recent_jobs = db.execute(
+        recent_stmt
         .order_by(ResearchJob.created_at.desc(), ResearchJob.id.desc())
         .limit(25)
     )
@@ -142,10 +168,17 @@ def start_manual_research(
     lead_id = body.lead_id
     if body.company_id:
         company = db.scalar(select(Company).where(Company.id == body.company_id))
+        if company is not None and not can_access_all_records(user):
+            owns_company = db.scalar(
+                select(ResearchJob.id).where(ResearchJob.company_id == company.id, ResearchJob.created_by_user_id == user.id).limit(1)
+            ) or db.scalar(
+                select(Lead.id).where(Lead.company_id == company.id, Lead.created_by_user_id == user.id).limit(1)
+            )
+            if owns_company is None:
+                company = None
     elif body.lead_id:
-        lead = db.scalar(select(Lead).where(Lead.id == body.lead_id))
-        if lead:
-            company = db.scalar(select(Company).where(Company.id == lead.company_id))
+        lead = get_authorized_lead(db, body.lead_id, user)
+        company = db.scalar(select(Company).where(Company.id == lead.company_id))
     if company is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target company or lead not found")
 
@@ -174,7 +207,7 @@ def get_research_status(
     job_id: uuid.UUID,
     request: Request,
     include_details: bool = Query(default=True),
-    _user: User = Depends(require_role("viewer")),
+    user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
     latest_outbox_id = (
@@ -193,6 +226,8 @@ def get_research_status(
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
     job, company, latest_outbox = row
+    if not can_access_all_records(user) and job.created_by_user_id != user.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
     runs_stmt = select(AgentRun).where(AgentRun.job_id == job.id, AgentRun.created_at >= current_run_cutoff(job)).order_by(AgentRun.created_at.asc())
     if not include_details:
         runs_stmt = runs_stmt.options(defer(AgentRun.result))
@@ -326,9 +361,11 @@ def get_research_status(
 async def stream_research_events(
     job_id: uuid.UUID,
     request: Request,
-    _user: User = Depends(require_role("viewer")),
+    user: User = Depends(require_role("viewer")),
+    db: Session = Depends(get_db),
 ):
     """Server-Sent Events (SSE) progress endpoint reading Redis Pub/Sub (cross-process) + DB snapshots."""
+    get_authorized_job(db, job_id, user)
     jid = str(job_id)
     settings = get_settings()
 
@@ -411,9 +448,7 @@ def retry_research_job(
     db: Session = Depends(get_db),
 ):
     """Retry a research job with a brand-new execution_id so LangGraph never reuses an earlier checkpoint."""
-    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id).with_for_update())
-    if job is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
+    job = get_authorized_job(db, job_id, user, for_update=True)
     if job.status not in TERMINAL_STATES:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only terminal research jobs can be retried")
 
@@ -464,9 +499,7 @@ def cancel_research_job(
     user: User = Depends(require_role("analyst")),
     db: Session = Depends(get_db),
 ):
-    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id).with_for_update())
-    if job is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
+    job = get_authorized_job(db, job_id, user, for_update=True)
     if job.status in TERMINAL_STATES:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Job already in terminal state {job.status}")
     job.status = "CANCELLED"
@@ -498,12 +531,10 @@ def get_job_evidence(
     exclude_duplicates: bool = Query(default=False),
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
-    _user: User = Depends(require_role("viewer")),
+    user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
-    if job is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
+    job = get_authorized_job(db, job_id, user)
     stmt = (select(Evidence).where(Evidence.job_id == job_id, Evidence.retrieved_at >= current_run_cutoff(job))
             .order_by(Evidence.retrieved_at.asc(), Evidence.id.asc()))
     if agent:
@@ -569,12 +600,10 @@ def get_job_claims(
     request: Request,
     claim_type: str | None = Query(default=None),
     verification_status: str | None = Query(default=None),
-    _user: User = Depends(require_role("viewer")),
+    user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
-    if job is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
+    job = get_authorized_job(db, job_id, user)
     # Current execution only; earlier retries' claims stay in the DB for audit.
     cutoff = current_run_cutoff(job)
     stmt = (select(Claim).where(Claim.job_id == job_id, Claim.created_at >= cutoff)
@@ -628,12 +657,10 @@ def get_job_claims(
 def get_job_conflicts(
     job_id: uuid.UUID,
     request: Request,
-    _user: User = Depends(require_role("viewer")),
+    user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
-    if job is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research job not found")
+    job = get_authorized_job(db, job_id, user)
     rows = list(db.scalars(select(Conflict).where(Conflict.job_id == job_id, Conflict.created_at >= current_run_cutoff(job))).all())
     return ok_response(
         [
@@ -657,9 +684,10 @@ def get_job_conflicts(
 def get_job_triage(
     job_id: uuid.UUID,
     request: Request,
-    _user: User = Depends(require_role("viewer")),
+    user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
+    get_authorized_job(db, job_id, user)
     # A retried job keeps the previous run's decision until it finishes; do not present it as current.
     td = db.scalar(
         select(TriageDecision)
@@ -763,6 +791,7 @@ def submit_sales_feedback(
     user: User = Depends(require_role("analyst")),
     db: Session = Depends(get_db),
 ):
+    get_authorized_job(db, job_id, user)
     # A retried job keeps the previous run's decision until it finishes; do not present it as current.
     td = db.scalar(
         select(TriageDecision)

@@ -43,8 +43,30 @@ services:
         sync: false
       - key: ADMIN_PASSWORD_HASH
         sync: false
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: JWT_ISSUER
+        value: ve-lead-research-api
+      - key: JWT_AUDIENCE
+        value: ve-lead-research-web
+      - key: ACCESS_TOKEN_TTL_MINUTES
+        value: "15"
+      - key: REFRESH_TOKEN_TTL_DAYS
+        value: "7"
       - key: SESSION_TTL_HOURS
         value: "24"
+      - key: FRONTEND_BASE_URL
+        value: https://frontend-seven-taupe-49.vercel.app
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM_EMAIL
+        sync: false
       - key: WEBHOOK_HMAC_SECRET
         generateValue: true
       - key: BOOTSTRAP_ADMIN_TOKEN

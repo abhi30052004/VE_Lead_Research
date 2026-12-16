@@ -2,19 +2,45 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import inspect, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.security import generate_token, hash_password, hash_token
-from app.db.models import AccessToken, AuditLog, User
+from app.db.models import AccessToken, AuditLog, AuthRefreshToken, AuthSession, User
 
 logger = get_logger(__name__)
 
 
-def revoke_user_sessions(db: Session, user_id, *, keep_token_id=None, include_bootstrap: bool = False) -> int:
-    """Revoke active tokens for a user (used on credential rotation or password change)."""
+def revoke_session(db: Session, session_id, *, reason: str = "revoked") -> int:
+    """Revoke a specific AuthSession and all of its refresh tokens."""
+    now = datetime.now(timezone.utc)
+    if not hasattr(db, "execute"):
+        return 0
+    res = db.execute(
+        update(AuthSession)
+        .where(AuthSession.id == session_id, AuthSession.revoked_at.is_(None))
+        .values(revoked_at=now, revocation_reason=reason[:120])
+    )
+    db.execute(
+        update(AuthRefreshToken)
+        .where(AuthRefreshToken.session_id == session_id, AuthRefreshToken.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+    return int(getattr(res, "rowcount", 0) or 0)
+
+
+def revoke_user_sessions(
+    db: Session,
+    user_id,
+    *,
+    keep_token_id=None,
+    keep_session_id=None,
+    include_bootstrap: bool = False,
+    reason: str = "credentials_rotated",
+) -> int:
+    """Revoke active tokens and auth sessions for a user (used on credential rotation or password change)."""
     now = datetime.now(timezone.utc)
     if not hasattr(db, "execute"):
         return 0
@@ -28,7 +54,34 @@ def revoke_user_sessions(db: Session, user_id, *, keep_token_id=None, include_bo
     if not include_bootstrap:
         stmt = stmt.where(AccessToken.name != "bootstrap-admin")
     result = db.execute(stmt)
-    return int(getattr(result, "rowcount", 0) or 0)
+    revoked_count = int(getattr(result, "rowcount", 0) or 0)
+
+    try:
+        bind = db.get_bind() if hasattr(db, "get_bind") else None
+        has_sessions_table = bind is None or inspect(bind).has_table("auth_sessions")
+    except Exception:
+        has_sessions_table = True
+
+    if has_sessions_table:
+        sess_stmt = (
+            update(AuthSession)
+            .where(AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None))
+            .values(revoked_at=now, revocation_reason=reason[:120])
+        )
+        if keep_session_id is not None:
+            sess_stmt = sess_stmt.where(AuthSession.id != keep_session_id)
+        sess_res = db.execute(sess_stmt)
+        revoked_count += int(getattr(sess_res, "rowcount", 0) or 0)
+
+        rt_subq = select(AuthSession.id).where(AuthSession.user_id == user_id)
+        if keep_session_id is not None:
+            rt_subq = rt_subq.where(AuthSession.id != keep_session_id)
+        db.execute(
+            update(AuthRefreshToken)
+            .where(AuthRefreshToken.session_id.in_(rt_subq), AuthRefreshToken.revoked_at.is_(None))
+            .values(revoked_at=now)
+        )
+    return revoked_count
 
 
 def ensure_bootstrap_admin(db: Session) -> str | None:
@@ -57,17 +110,22 @@ def ensure_bootstrap_admin(db: Session) -> str | None:
                 password_hash=admin_password_hash,
                 role="admin",
                 is_active=True,
+                is_email_verified=True,
+                email_verified_at=datetime.now(timezone.utc),
             )
             db.add(admin)
             db.flush()
             logger.info("Provisioned administrator account from environment configuration.")
         else:
             creds_changed = admin.username != admin_username or admin.password_hash != admin_password_hash
-            if creds_changed or admin.role != "admin" or not admin.is_active:
+            if creds_changed or admin.role != "admin" or not admin.is_active or not admin.is_email_verified:
                 admin.username = admin_username
                 admin.password_hash = admin_password_hash
                 admin.role = "admin"
                 admin.is_active = True
+                admin.is_email_verified = True
+                if admin.email_verified_at is None:
+                    admin.email_verified_at = datetime.now(timezone.utc)
                 db.flush()
             if creds_changed:
                 revoked = revoke_user_sessions(db, admin.id, include_bootstrap=False)
@@ -92,6 +150,8 @@ def ensure_bootstrap_admin(db: Session) -> str | None:
             password_hash=None,
             role="admin",
             is_active=True,
+            is_email_verified=True,
+            email_verified_at=datetime.now(timezone.utc),
         )
         db.add(admin)
         db.flush()

@@ -10,7 +10,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.v1.deps import enforce_rate_limit, get_request_id, require_role
+from app.api.v1.deps import can_access_all_records, enforce_rate_limit, get_authorized_lead, get_request_id, require_role
 from app.core.config import get_settings
 from app.db.models import AuditLog, Company, Lead, ResearchJob, TriageDecision, User
 from app.db.session import get_db
@@ -26,20 +26,28 @@ _IMPORT_MAX_ROWS = 2000  # each new row starts a research job
 _IMPORT_MAX_BYTES = 5_000_000
 
 
-def _leads_with_research():
-    latest_job = (
+def _leads_with_research(user: User):
+    latest_job_stmt = (
         select(ResearchJob.id)
         .where(ResearchJob.company_id == Lead.company_id)
+    )
+    if not can_access_all_records(user):
+        latest_job_stmt = latest_job_stmt.where(ResearchJob.created_by_user_id == user.id)
+    latest_job = (
+        latest_job_stmt
         .order_by(ResearchJob.created_at.desc(), ResearchJob.id.desc())
         .limit(1)
         .correlate(Lead)
         .scalar_subquery()
     )
-    return (
+    stmt = (
         select(Lead, ResearchJob.id, ResearchJob.status, TriageDecision.tier, TriageDecision.action, TriageDecision.rule_fired)
         .outerjoin(ResearchJob, ResearchJob.id == latest_job)
         .outerjoin(TriageDecision, TriageDecision.job_id == ResearchJob.id)
     )
+    if not can_access_all_records(user):
+        stmt = stmt.where(Lead.created_by_user_id == user.id)
+    return stmt
 
 
 def _serialize_lead(
@@ -104,7 +112,7 @@ def create_lead(
     dispatch_after_response(background, db)
     if get_settings().celery_task_always_eager:
         db.expire_all()
-        row = db.execute(_leads_with_research().where(Lead.id == outcome.lead.id)).one()
+        row = db.execute(_leads_with_research(user).where(Lead.id == outcome.lead.id)).one()
         db.commit()  # release the connection before returning
         payload = _serialize_lead(*row, include_contact=True)
     elif outcome.deduplicated:
@@ -140,7 +148,7 @@ def list_leads(
     user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
-    stmt = _leads_with_research().order_by(Lead.created_at.desc())
+    stmt = _leads_with_research(user).order_by(Lead.created_at.desc())
     if q:
         like = f"%{q.strip()}%"
         stmt = stmt.where(or_(Lead.company_name.ilike(like), Lead.website.ilike(like), Lead.industry.ilike(like)))
@@ -154,7 +162,7 @@ def list_leads(
     rows = db.execute(stmt.offset(offset).limit(limit + 1)).all()
     has_more = len(rows) > limit
     rows = rows[:limit]
-    include_contact = user.role in ("admin", "manager", "analyst")
+    include_contact = user.role in ("admin", "manager", "analyst", "user")
     serialized = [_serialize_lead(*row, include_contact=include_contact) for row in rows]
     return ok_response(
         serialized,
@@ -171,9 +179,7 @@ def update_lead(
     user: User = Depends(require_role("analyst")),
     db: Session = Depends(get_db),
 ):
-    lead = db.scalar(select(Lead).where(Lead.id == lead_id))
-    if lead is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lead not found")
+    lead = get_authorized_lead(db, lead_id, user)
     if body.website is not None:
         lead.website = body.website
     if body.industry is not None:
@@ -183,7 +189,7 @@ def update_lead(
     if body.status is not None:
         lead.status = body.status
     db.commit()
-    row = db.execute(_leads_with_research().where(Lead.id == lead.id)).one()
+    row = db.execute(_leads_with_research(user).where(Lead.id == lead.id)).one()
     return ok_response(_serialize_lead(*row, include_contact=True), request_id=get_request_id(request))
 
 
@@ -195,9 +201,7 @@ def delete_lead(
     db: Session = Depends(get_db),
 ):
     """Remove a lead, its lead-scoped research jobs, and its orphaned company if unreferenced."""
-    lead = db.scalar(select(Lead).where(Lead.id == lead_id))
-    if lead is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lead not found")
+    lead = get_authorized_lead(db, lead_id, user)
 
     company_id = lead.company_id
     company_name = lead.company_name
@@ -205,10 +209,23 @@ def delete_lead(
         db.scalar(select(func.count(Lead.id)).where(Lead.company_id == company_id, Lead.id != lead.id)) or 0
     )
 
-    job_ids = list(db.scalars(select(ResearchJob.id).where(ResearchJob.lead_id == lead.id)).all())
-    if remaining_leads == 0:
+    jobs_stmt = select(ResearchJob.id).where(ResearchJob.lead_id == lead.id)
+    if not can_access_all_records(user):
+        jobs_stmt = jobs_stmt.where(ResearchJob.created_by_user_id == user.id)
+    job_ids = list(db.scalars(jobs_stmt).all())
+    if remaining_leads == 0 and can_access_all_records(user):
         company_job_ids = list(db.scalars(select(ResearchJob.id).where(ResearchJob.company_id == company_id)).all())
         job_ids = list({*job_ids, *company_job_ids})
+    remaining_other_jobs = (
+        db.scalar(
+            select(func.count(ResearchJob.id)).where(
+                ResearchJob.company_id == company_id,
+                ResearchJob.id.notin_(job_ids) if job_ids else True,
+            )
+        )
+        or 0
+    )
+    delete_company = remaining_leads == 0 and remaining_other_jobs == 0
 
     db.add(
         AuditLog(
@@ -221,7 +238,7 @@ def delete_lead(
                 "company_id": str(company_id),
                 "company_name": company_name,
                 "deleted_job_ids": [str(jid) for jid in job_ids],
-                "company_deleted": remaining_leads == 0,
+                "company_deleted": delete_company,
             },
             request_id=get_request_id(request),
         )
@@ -230,7 +247,7 @@ def delete_lead(
     if job_ids:
         db.execute(delete(ResearchJob).where(ResearchJob.id.in_(job_ids)))
     db.execute(delete(Lead).where(Lead.id == lead.id))
-    if remaining_leads == 0:
+    if delete_company:
         db.execute(delete(Company).where(Company.id == company_id))
     db.commit()
     db.expire_all()
@@ -240,7 +257,7 @@ def delete_lead(
             "deleted": True,
             "lead_id": str(lead_id),
             "company_id": str(company_id),
-            "company_deleted": remaining_leads == 0,
+            "company_deleted": delete_company,
             "deleted_job_count": len(job_ids),
         },
         request_id=get_request_id(request),

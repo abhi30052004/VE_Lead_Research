@@ -14,6 +14,8 @@ _EVIDENCE_ROUTING_COLUMNS = frozenset(
     {"source_role", "target_entity", "source_entity", "provider", "routing_version", "eligible_for_research"}
 )
 _USER_AUTH_COLUMNS = frozenset({"username", "password_hash"})
+_AUTH_SESSION_TABLES = frozenset({"auth_sessions", "auth_refresh_tokens"})
+_USER_ISOLATION_TABLES = frozenset({"account_tokens"})
 _CLAIMS_TABLES = frozenset({"claims", "claim_evidence"})
 _ENTITY_PLAN_TABLES = frozenset({"entity_candidates", "research_plans"})
 
@@ -24,6 +26,12 @@ def detect_schema_revision(conn: Connection) -> str | None:
     tables = set(inspector.get_table_names())
     if not _CORE_SCHEMA_TABLES.issubset(tables):
         return None
+
+    if _USER_ISOLATION_TABLES.issubset(tables) and _AUTH_SESSION_TABLES.issubset(tables):
+        return "a1b2c3d4e5f6"
+
+    if _AUTH_SESSION_TABLES.issubset(tables):
+        return "f9c2d4e6a1b2"
 
     evidence_cols = {col["name"] for col in inspector.get_columns("evidence")}
     if _EVIDENCE_ROUTING_COLUMNS.issubset(evidence_cols):
