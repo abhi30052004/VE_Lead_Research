@@ -341,7 +341,7 @@ def run_a1_website_investigator(
     merged_json_ld: dict[str, Any] = {}
 
     for page in pages:
-        successful = 200 <= page.status_code < 300 and bool(page.text.strip()) and getattr(page, "page_status", "ACCESSIBLE") != "BLOCKED"
+        successful = 200 <= page.status_code < 300 and bool(page.text.strip()) and getattr(page, "page_status", "ACCESSIBLE") not in ("BLOCKED", "JS_REQUIRED")
         page_jld = getattr(page, "json_ld_org", None) or {}
         if page_jld and not merged_json_ld:
             merged_json_ld = {**page_jld, "source_url": page.final_url or page.url}
@@ -377,7 +377,7 @@ def run_a1_website_investigator(
 
     available_pages = [
         page for page in pages
-        if 200 <= page.status_code < 300 and page.text.strip() and getattr(page, "page_status", "ACCESSIBLE") != "BLOCKED"
+        if 200 <= page.status_code < 300 and page.text.strip() and getattr(page, "page_status", "ACCESSIBLE") not in ("BLOCKED", "JS_REQUIRED")
     ]
     reachable = bool(available_pages)
     first_page = pages[0] if pages else None

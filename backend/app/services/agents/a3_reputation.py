@@ -15,7 +15,8 @@ from app.services.agents.base import create_evidence
 from app.services.orchestrator.budget_manager import SharedResearchBudget
 from app.services.pipeline.curator import is_third_party_homepage
 from app.services.pipeline.normalization import normalize_company_name
-from app.services.providers.search import SearchHit, SearchUnavailable, search_web_public
+from app.services.providers.search import SearchBudgetExceeded, SearchHit, SearchUnavailable, search_web_public
+from app.services.providers.source_roles import CANONICAL_SOCIAL_PLATFORMS, normalize_platform_url
 
 _ADVERSE_KEYWORDS = re.compile(r"\b(?:lawsuits?|complaints?|warnings?|sanctions?|fines?|penalt(?:y|ies)|scams?|fraud|enforcement|order)\b", re.I)
 _REGULATORY_HOSTS = (".gov", ".gov.uk", ".gov.au", ".gc.ca", ".gov.in", "sec.gov", "fca.org.uk", "ftc.gov", "accc.gov.au", "asic.gov.au")
@@ -63,22 +64,29 @@ def _detect_conflicting_domain(hit: SearchHit, official_domain: str | None) -> s
     return conflicts[0] if conflicts else None
 
 
+_PLATFORM_SITE_FILTERS: dict[str, str] = {
+    "linkedin": "site:linkedin.com/company",
+    "facebook": "site:facebook.com",
+    "instagram": "site:instagram.com",
+    "x": "site:x.com",
+    "youtube": "site:youtube.com",
+    "github": "site:github.com",
+    "google_business": "site:google.com/maps",
+}
+_DISCOVERY_PLATFORMS: tuple[str, ...] = (*CANONICAL_SOCIAL_PLATFORMS, "google_business")
+
+
 def _detect_platform(url: str) -> str:
-    host = (urlparse(url).hostname or "").lower().removeprefix("www.")
-    if host == "linkedin.com" or host.endswith(".linkedin.com"):
-        return "linkedin"
-    if host == "facebook.com" or host.endswith(".facebook.com"):
-        return "facebook"
-    if host in {"twitter.com", "x.com"} or host.endswith(".twitter.com"):
-        return "x"
-    if host == "github.com" or host.endswith(".github.com"):
-        return "github"
-    if host in {"google.com", "maps.google.com", "business.google.com"} and ("maps" in url or "business" in url):
-        return "google_business"
+    match = normalize_platform_url(url)
+    if match and match.category == "social":
+        return match.platform
     return "other"
 
 
 def _extract_handle(url: str, platform: str) -> str | None:
+    match = normalize_platform_url(url)
+    if match and match.platform == platform and match.handle:
+        return match.handle
     path = urlparse(url).path.strip("/")
     if not path:
         return None
@@ -125,6 +133,8 @@ def run_a3_reputation_investigator(
     inconsistent_profiles: list[str] = []
     seen_urls: set[str] = set()
     search_available = True
+    search_budget_exhausted = False
+    completed_searches = 0
 
     # 0. Reuse existing collected job evidence first to avoid duplicate work
     existing_evs: list[Evidence] = []
@@ -139,14 +149,21 @@ def run_a3_reputation_investigator(
         existing_evs = []
     reused_urls = {ev.url for ev in existing_evs if getattr(ev, "url", None)}
 
-    # 1. Start with social links published directly by the official website + JSON-LD sameAs (verified ownership!)
-    official_social_urls: dict[str, str] = {
-        platform: url for platform, url in (website_report.social_links or {}).items() if not is_third_party_homepage(url, domain)
-    }
+    # 1. Start with social links published directly by the official website + JSON-LD sameAs
+    #    (outbound link from official site; profile page itself is not opened).
+    official_social_urls: dict[str, str] = {}
+    for _plat, url in (website_report.social_links or {}).items():
+        if is_third_party_homepage(url, domain):
+            continue
+        match = normalize_platform_url(url)
+        if match and match.category == "social":
+            official_social_urls.setdefault(match.platform, match.canonical_url)
     for sa in (website_report.json_ld_org or {}).get("sameAs") or []:
-        plat = _detect_platform(sa)
-        if plat != "other" and plat not in official_social_urls and not is_third_party_homepage(sa, domain):
-            official_social_urls[plat] = sa
+        if is_third_party_homepage(sa, domain):
+            continue
+        match = normalize_platform_url(sa)
+        if match and match.category == "social" and match.platform not in official_social_urls:
+            official_social_urls[match.platform] = match.canonical_url
 
     for platform, url in official_social_urls.items():
         if url in seen_urls:
@@ -162,8 +179,8 @@ def run_a3_reputation_investigator(
             url=url,
             source_type="official_social_link",
             excerpt=f"Platform: {platform}; Official website outbound social link: {url}",
-            verification_status="VERIFIED",
-            confidence=0.9,
+            verification_status="PARTIALLY_VERIFIED",
+            confidence=0.75,
             related_score_factor="social_presence",
             is_primary_source=True,
         )
@@ -176,8 +193,8 @@ def run_a3_reputation_investigator(
                 platform=platform,
                 url=url,
                 handle=handle,
-                links_to_official_domain=True,
-                verified=True,
+                links_to_official_domain=False,
+                verified=False,
                 evidence_id=ev.id,
             )
         )
@@ -186,43 +203,56 @@ def run_a3_reputation_investigator(
                 platform=platform,
                 url=url,
                 handle=handle,
-                links_to_official_domain=True,
-                verified=True,
-                ownership_status="VERIFIED_OWNERSHIP",
+                links_to_official_domain=False,
+                verified=False,
+                ownership_status="UNVERIFIED",
+                outbound_from_official_site=True,
                 evidence_id=str(ev.id),
             )
         )
 
-    # 2. Public search for LinkedIn / Facebook / X / Google Business / GitHub (public snippets only, no login)
+    # 2. Public search for missing enabled platforms (public snippets only, no login)
     country_hint = "" if country.strip().upper() in ("WORLDWIDE", "GLOBAL", "") else f" {country.strip()}"
     social_hits: list[SearchHit] = []
-    social_query = f'"{company_name}"{country_hint} (site:linkedin.com/company OR site:facebook.com OR site:x.com OR site:google.com/maps)'
-    if len(profiles_out) < 4 and (budget is None or budget.acquire_search(social_query, agent="A3_REPUTATION")):
+    found_platforms = {p.platform for p in profiles_out}
+    missing_platforms = [p for p in _DISCOVERY_PLATFORMS if p not in found_platforms and p in _PLATFORM_SITE_FILTERS]
+    for i in range(0, len(missing_platforms), 4):
+        chunk = missing_platforms[i : i + 4]
+        site_clause = " OR ".join(_PLATFORM_SITE_FILTERS[p] for p in chunk)
+        social_query = f'"{company_name}"{country_hint} ({site_clause})'
+        if budget is not None and not budget.acquire_search(social_query, agent="A3_REPUTATION"):
+            search_budget_exhausted = True
+            continue
         try:
-            social_hits = search_web_public(
+            batch_hits = search_web_public(
                 db,
                 social_query,
                 job_id=job_id,
                 max_results=5,
             )
+            completed_searches += 1
+            social_hits.extend(batch_hits)
+        except SearchBudgetExceeded:
+            search_budget_exhausted = True
         except SearchUnavailable:
             search_available = False
-            social_hits = []
 
     social_hits = [hit for hit in social_hits if not is_third_party_homepage(hit.url, domain)]
     for hit in social_hits:
-        if hit.url in seen_urls or hit.url in reused_urls:
+        match = normalize_platform_url(hit.url)
+        if not match or match.category != "social":
             continue
-        platform = _detect_platform(hit.url)
-        if platform == "other":
+        canonical_url = match.canonical_url
+        if canonical_url in seen_urls or canonical_url in reused_urls or hit.url in seen_urls or hit.url in reused_urls:
             continue
+        platform = match.platform
 
         conflict_dom = _detect_conflicting_domain(hit, domain)
         norm_name = normalize_company_name(company_name)
         name_in_blob = bool(norm_name and re.search(rf"(?<![\w]){re.escape(norm_name)}(?![\w])", f"{hit.title} {hit.snippet}".lower()))
         if conflict_dom and name_in_blob:
-            seen_urls.add(hit.url)
-            inconsistent_profiles.append(f"{platform}: {hit.url} (references different domain '{conflict_dom}')")
+            seen_urls.add(canonical_url)
+            inconsistent_profiles.append(f"{platform}: {canonical_url} (references different domain '{conflict_dom}')")
             ev_inc = create_evidence(
                 db,
                 company_id=company_id,
@@ -230,7 +260,7 @@ def run_a3_reputation_investigator(
                 agent="A3_REPUTATION",
                 title=f"Potentially misleading or unlinked {platform} profile",
                 summary=f"Social search result references '{conflict_dom}', conflicting with official domain '{domain}'.",
-                url=hit.url,
+                url=canonical_url,
                 source_type=f"social_search_{hit.provider}",
                 excerpt=hit.snippet,
                 verification_status="CONFLICTING",
@@ -243,8 +273,8 @@ def run_a3_reputation_investigator(
             profiles_out.append(
                 SocialProfileOut(
                     platform=platform,
-                    url=hit.url,
-                    handle=_extract_handle(hit.url, platform),
+                    url=canonical_url,
+                    handle=_extract_handle(canonical_url, platform),
                     links_to_official_domain=False,
                     verified=False,
                     ownership_status="INCONSISTENT",
@@ -256,8 +286,8 @@ def run_a3_reputation_investigator(
         if not _matches_target_entity(hit, company_name, domain):
             continue
 
-        seen_urls.add(hit.url)
-        mentions_domain = bool(domain and re.search(rf"(?<![\w.-]){re.escape(domain.lower())}(?![\w.-])", (hit.snippet or "").lower()))
+        seen_urls.add(canonical_url)
+        mentions_domain = bool(domain and re.search(rf"(?<![\w.-]){re.escape(domain.lower())}(?![\w.-])", f"{hit.title} {hit.snippet}".lower()))
         emp_match = re.search(r"(\d[\d,]*\+?)\s+employees", hit.snippet or "", re.I) if mentions_domain else None
         emp_signal = f"{emp_match.group(1)} employees (public snippet)" if emp_match else None
         if emp_signal:
@@ -270,7 +300,7 @@ def run_a3_reputation_investigator(
             agent="A3_REPUTATION",
             title=hit.title or f"Public {platform} result",
             summary=f"Public search snippet for {platform} profile.",
-            url=hit.url,
+            url=canonical_url,
             source_type=f"social_search_{hit.provider}",
             excerpt=hit.snippet,
             verification_status="PARTIALLY_VERIFIED",
@@ -280,13 +310,13 @@ def run_a3_reputation_investigator(
             published_at=_parse_iso_dt(hit.published_at),
         )
         evidence_ids.append(str(ev.id))
-        handle = _extract_handle(hit.url, platform)
+        handle = _extract_handle(canonical_url, platform)
         db.add(
             SocialProfile(
                 company_id=company_id,
                 job_id=job_id,
                 platform=platform,
-                url=hit.url,
+                url=canonical_url,
                 handle=handle,
                 links_to_official_domain=mentions_domain,
                 verified=False,
@@ -297,7 +327,7 @@ def run_a3_reputation_investigator(
         profiles_out.append(
             SocialProfileOut(
                 platform=platform,
-                url=hit.url,
+                url=canonical_url,
                 handle=handle,
                 links_to_official_domain=mentions_domain,
                 verified=False,
@@ -310,9 +340,14 @@ def run_a3_reputation_investigator(
     # 3. Public reviews, complaints, news & regulatory warning search
     rep_hits: list[SearchHit] = []
     rep_query = f'"{company_name}"{country_hint} (reviews OR complaints OR news OR "regulatory warning")'
-    if budget is None or budget.acquire_search(rep_query, agent="A3_REPUTATION"):
+    if budget is not None and not budget.acquire_search(rep_query, agent="A3_REPUTATION"):
+        search_budget_exhausted = True
+    else:
         try:
             rep_hits = search_web_public(db, rep_query, job_id=job_id, max_results=5)
+            completed_searches += 1
+        except SearchBudgetExceeded:
+            search_budget_exhausted = True
         except SearchUnavailable:
             search_available = False
 
@@ -360,20 +395,25 @@ def run_a3_reputation_investigator(
     db.flush()
 
     missing_info: list[str] = []
-    if not any(p.verified for p in profiles_out):
+    if not any(p.links_to_official_domain for p in profiles_out):
         missing_info.append("Official website-verified social profile backlink")
     if not mentions_out:
         missing_info.append("Independent public customer reviews or press coverage")
 
     if inconsistent_profiles:
         rep_ver_status = "CONFLICTING"
-    elif any(p.verified for p in profiles_out):
+    elif any(p.links_to_official_domain for p in profiles_out):
         rep_ver_status = "VERIFIED"
     elif profiles_out or mentions_out:
         rep_ver_status = "PARTIALLY_VERIFIED"
     else:
         rep_ver_status = "UNVERIFIED"
 
+    search_outcome = (
+        "UNAVAILABLE" if not search_available
+        else "BUDGET_SKIPPED" if search_budget_exhausted and completed_searches == 0
+        else "COMPLETED"
+    )
     reviews_summary = (
         f"Discovered {len(profiles_out)} social profile(s) and {len(mentions_out)} classified public mention(s); "
         "missing profiles or negative customer feedback alone do not establish fraud."
@@ -388,6 +428,10 @@ def run_a3_reputation_investigator(
         limitations.append("One or more public searches were unavailable. Coverage and absence of results could not be established.")
         if not profiles_out and not mentions_out:
             reviews_summary = "Public social or review searches could not be completed."
+    elif search_budget_exhausted:
+        limitations.append("One or more public searches were skipped because the per-job search budget was reached.")
+        if not profiles_out and not mentions_out and completed_searches == 0:
+            reviews_summary = "Public social or review searches were skipped due to job search budget limits."
 
     return (
         ReputationReport(
@@ -395,6 +439,8 @@ def run_a3_reputation_investigator(
             mentions=mentions_out,
             public_reviews_summary=reviews_summary,
             search_available=search_available,
+            search_outcome=search_outcome,  # type: ignore[arg-type]
+            search_budget_exhausted=search_budget_exhausted,
             complaints_or_news=complaints_or_news[:8],
             employee_presence_signals=employee_signals,
             inconsistent_profiles=inconsistent_profiles,

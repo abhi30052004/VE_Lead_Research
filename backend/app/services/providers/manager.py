@@ -174,6 +174,15 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
         default_per_job_limit=4,
         description="GDELT Project Doc 2.0 free public global news index API.",
     ),
+    "github": ProviderSpec(
+        provider="github",
+        capability="signal",
+        cost_policy="free_public",
+        free_verified=True,
+        docs_url="https://docs.github.com/en/rest",
+        default_per_job_limit=2,
+        description="GitHub public organization and repository REST API (anonymous public access).",
+    ),
     "greenhouse": ProviderSpec(
         provider="greenhouse",
         capability="hiring",

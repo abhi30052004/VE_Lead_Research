@@ -30,16 +30,12 @@ from app.core.security import (
 from app.services.providers.job_boards import find_job_board_links
 from app.services.providers.page_technology import find_page_technologies
 from app.services.providers.manager import parse_retry_after, provider_manager
+from app.services.providers.source_roles import extract_social_links
 
 logger = get_logger(__name__)
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 _PHONE_RE = re.compile(r"(?:\+?\d[\d\-\s().]{7,18}\d)")
-_SOCIAL_PATTERNS = {
-    "linkedin": re.compile(r"https?://(?:[a-z]+\.)?linkedin\.com/(?:company|in)/[A-Za-z0-9_\-]+", re.IGNORECASE),
-    "facebook": re.compile(r"https?://(?:www\.)?facebook\.com/(?!sharer(?:\.php)?|share\.php|dialog/)[A-Za-z0-9_.\-]+", re.IGNORECASE),
-    "x": re.compile(r"https?://(?:www\.)?(?:twitter\.com|x\.com)/(?!intent/|share\b|home\b|search\b)[A-Za-z0-9_]+", re.IGNORECASE),
-}
 
 _IMPORTANT_PAGE_KEYWORDS = ("about", "service", "product", "solution", "contact", "team", "career", "portfolio", "client", "work", "leadership", "case-stud", "investor", "procurement", "supplier")
 _CAREERS_PATH_RE = re.compile(r"/(?:careers?|jobs|vacancies)(?:/|$)", re.IGNORECASE)
@@ -225,8 +221,23 @@ def _fetch_http_network(safe_url: str, timeout: int, http_client: httpx.Client |
 
 
 def _failure_text(page: CrawledPage) -> str:
-    blocked = " access blocked" if page.page_status == "BLOCKED" else ""
-    return page.error_detail or f"HTTP {page.status_code}{blocked}"
+    if page.error_detail:
+        return page.error_detail
+    if page.page_status == "BLOCKED":
+        return f"HTTP {page.status_code} access blocked"
+    if page.page_status != "ACCESSIBLE":
+        return f"HTTP {page.status_code} ({page.page_status})"
+    if not page.text.strip():
+        return f"HTTP {page.status_code} empty content"
+    return f"HTTP {page.status_code}"
+
+
+def _is_usable_browser_page(page: CrawledPage) -> bool:
+    return (
+        200 <= page.status_code < 400
+        and page.page_status not in ("BLOCKED", "NOT_FOUND", "INACCESSIBLE", "JS_REQUIRED")
+        and bool(page.text.strip())
+    )
 
 
 def fetch_page(
@@ -319,10 +330,22 @@ def fetch_page(
                     lambda: _crawl_with_crawl4ai(safe_url, settings.provider_timeout_seconds),
                 )
                 lat = int((time.perf_counter() - t0) * 1000)
-                provider_manager.finalize_reservation(db, res_c4, provider="crawl4ai", operation="crawl", job_id=job_id, success=True, latency_ms=lat)
-                if page.page_status not in ("BLOCKED", "INACCESSIBLE"):
+                usable = _is_usable_browser_page(page)
+                provider_manager.finalize_reservation(
+                    db,
+                    res_c4,
+                    provider="crawl4ai",
+                    operation="crawl",
+                    job_id=job_id,
+                    success=usable,
+                    latency_ms=lat,
+                    error=None if usable else _failure_text(page),
+                )
+                if usable:
                     provider_manager.put_cached(db, "crawl", safe_url, safe_url, {"provider": "crawl4ai", "page": page.__dict__}, settings.cache_ttl_crawl_seconds, page.status_code)
-                return page
+                    return page
+                if page.page_status in ("BLOCKED", "NOT_FOUND") or page.status_code in (401, 403, 404, 410, 429):
+                    return page
             except Exception as exc:
                 lat = int((time.perf_counter() - t0) * 1000)
                 provider_manager.finalize_reservation(db, res_c4, provider="crawl4ai", operation="crawl", job_id=job_id, success=False, latency_ms=lat, error=str(exc))
@@ -337,10 +360,22 @@ def fetch_page(
                     lambda: _crawl_with_playwright(safe_url, settings.provider_timeout_seconds, settings.crawler_max_response_bytes),
                 )
                 lat = int((time.perf_counter() - t0) * 1000)
-                provider_manager.finalize_reservation(db, res_pw, provider="playwright", operation="crawl", job_id=job_id, success=True, latency_ms=lat)
-                if page.page_status not in ("BLOCKED", "INACCESSIBLE"):
+                usable = _is_usable_browser_page(page)
+                provider_manager.finalize_reservation(
+                    db,
+                    res_pw,
+                    provider="playwright",
+                    operation="crawl",
+                    job_id=job_id,
+                    success=usable,
+                    latency_ms=lat,
+                    error=None if usable else _failure_text(page),
+                )
+                if usable:
                     provider_manager.put_cached(db, "crawl", safe_url, safe_url, {"provider": "playwright", "page": page.__dict__}, settings.cache_ttl_crawl_seconds, page.status_code)
-                return page
+                    return page
+                if page.page_status in ("BLOCKED", "NOT_FOUND") or page.status_code in (401, 403, 404, 410, 429):
+                    return page
             except Exception as exc:
                 lat = int((time.perf_counter() - t0) * 1000)
                 provider_manager.finalize_reservation(db, res_pw, provider="playwright", operation="crawl", job_id=job_id, success=False, latency_ms=lat, error=str(exc))
@@ -399,29 +434,54 @@ def _crawl_with_playwright(url: str, timeout: int, max_bytes: int = 2_000_000) -
     safe_url = validate_browser_request_url(url, resolve_dns=True)
     from playwright.sync_api import sync_playwright  # type: ignore
 
+    t0 = time.perf_counter()
+    nav_timeout_ms = min(20, max(5, timeout)) * 1000
+    hydrate_wait_ms = min(3000, max(1000, timeout * 250))
+
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
         context = browser.new_context(
             user_agent="VELeadResearchBot/1.0 (+https://virtualemployee.com; public-info-check)",
             ignore_https_errors=False,
         )
-        page = context.new_page()
+        try:
+            page = context.new_page()
 
-        def _handle_route(route) -> None:
-            allowed, _reason = _validate_browser_subresource_decision(route.request.url)
-            if not allowed:
-                route.abort("blockedbyclient")
-            else:
-                route.continue_()
+            def _handle_route(route) -> None:
+                allowed, _reason = _validate_browser_subresource_decision(route.request.url)
+                if not allowed:
+                    route.abort("blockedbyclient")
+                else:
+                    route.continue_()
 
-        page.route("**/*", _handle_route)
-        resp = page.goto(safe_url, wait_until="domcontentloaded", timeout=min(20, max(5, timeout)) * 1000)
-        final_url = validate_browser_request_url(page.url or safe_url, resolve_dns=True)
-        status_code = int(resp.status if resp else 200)
-        html = (page.content() or "")[:max_bytes]
-        context.close()
-        browser.close()
-    return extract_page_signals(safe_url, final_url, status_code, html, provider="playwright")
+            page.route("**/*", _handle_route)
+            resp = page.goto(safe_url, wait_until="domcontentloaded", timeout=nav_timeout_ms)
+            status_code = int(resp.status if resp else 200)
+            if 200 <= status_code < 300:
+                try:
+                    page.wait_for_function(
+                        "() => (document.body && document.body.innerText ? document.body.innerText.trim().length : 0) >= 150",
+                        timeout=hydrate_wait_ms,
+                    )
+                except Exception:
+                    # Shell did not finish hydrating within the bounded window; extract whatever rendered.
+                    pass
+            final_url = validate_browser_request_url(page.url or safe_url, resolve_dns=True)
+            html = (page.content() or "")[:max_bytes]
+        finally:
+            context.close()
+            browser.close()
+    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    parsed = extract_page_signals(safe_url, final_url, status_code, html, provider="playwright")
+    logger.info(
+        "Playwright render finished for %s in %dms (status=%d, page_status=%s, chars=%d)",
+        final_url,
+        elapsed_ms,
+        status_code,
+        parsed.page_status,
+        len(parsed.text),
+    )
+    return parsed
 
 
 def _crawl_firecrawl(url: str, api_key: str, timeout: int) -> CrawledPage:
@@ -623,15 +683,7 @@ def extract_page_signals(url: str, final_url: str, status_code: int, html: str, 
     if json_ld_org.get("telephone") and json_ld_org["telephone"] not in phones:
         phones = sorted(set([*phones, json_ld_org["telephone"]]))[:8]
 
-    social_links: dict[str, str] = {}
-    for platform, pat in _SOCIAL_PATTERNS.items():
-        m = pat.search(html or "")
-        if m:
-            social_links[platform] = m.group(0)
-    for sa_url in json_ld_org.get("sameAs") or []:
-        for platform, pat in _SOCIAL_PATTERNS.items():
-            if platform not in social_links and pat.search(sa_url):
-                social_links[platform] = sa_url
+    social_links = extract_social_links(html or "", json_ld_org.get("sameAs") or [])
 
     content_hash = hashlib.sha256((clean_text or html or "").encode("utf-8")).hexdigest()
     origin = urlparse(final_url)

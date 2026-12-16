@@ -10,8 +10,9 @@ from sqlalchemy.orm import Session
 from app.core.security import enforce_legal_safe_language, wrap_untrusted_content
 from app.db.models import AgentRun, Claim, Company, Conflict, Evidence, Report, ResearchJob, RiskFlag, Scorecard, TriageDecision
 from app.schemas.reports import (
-    CompanyReport, ReportCompany, ReportDecision, ReportEditorialSelection, ReportFinding, ReportJob,
-    ReportMetadata, ReportScores, ReportSection, ReportSource, SourceActivity, SourceSummary, Verification,
+    CompanyReport, PublicCompanySignalItem, PublicCompanySignals, ReportCompany, ReportDecision,
+    ReportEditorialSelection, ReportFinding, ReportJob, ReportMetadata, ReportScores, ReportSection,
+    ReportSource, SourceActivity, SourceSummary, Verification,
 )
 from app.schemas.research import (
     BusinessActivityReport,
@@ -88,6 +89,7 @@ _SOURCE_KINDS = (
     ("wiki", "Public knowledge base", "Public API"),
     ("search_", "Web search", "Search result excerpt"),
     ("business_search_", "Web search", "Search result excerpt"),
+    ("github_repository", "Public technical signal", "GitHub public API"),
 )
 
 
@@ -151,6 +153,7 @@ def _deduplicate(findings: list[ReportFinding]) -> list[ReportFinding]:
 
 def _source_list(
     company: Company, evidence: list[Evidence], verified_profile_ids: set[str], registry_ids: set[str],
+    github_signal_ids: set[str] | None = None,
 ) -> tuple[list[ReportSource], dict[str, ReportSource], int]:
     company_name = normalize_company_name(company.name)
     domain = (company.domain or "").removeprefix("www.").lower()
@@ -177,6 +180,7 @@ def _source_list(
         named = names_company or matches_domain
         eid = str(item.id)
         registry_match = eid in registry_ids and item.source_type.startswith("registry_") and item.verification_status == "VERIFIED"
+        github_match = eid in (github_signal_ids or set()) and item.source_type == "github_repository"
         official_link = eid in verified_profile_ids and item.source_type == "official_social_link"
         domain_check = item.source_type == "rdap_dns_tls" and domain in (item.title.casefold() + item.url.casefold()) and bool(domain)
         archive_check = item.source_type in ("archive_wayback_commoncrawl", "archived_homepage") and bool(domain) and domain in (item.title.casefold() + item.url.casefold())
@@ -187,7 +191,7 @@ def _source_list(
             excluded += 1
             continue
         if re.match(r"^(?:404(?:\b|_)|page not found\b)", item.title.strip(), re.I) or not (
-            official_host or domain_check or archive_check or job_board or official_link or registry_match or named
+            official_host or domain_check or archive_check or job_board or official_link or registry_match or github_match or named
         ):
             excluded += 1
             continue
@@ -287,9 +291,20 @@ def build_company_report(
     registry_ids = set(registry.evidence_ids) if registry.match_found and (
         normalize_company_name(registry.legal_name or "") == normalize_company_name(company.name)
     ) else set()
-    linked_ids = {row.evidence_id for row in reputation.profiles if row.links_to_official_domain and row.evidence_id}
-    sources, source_index, excluded = _source_list(company, evidence_items, linked_ids, registry_ids)
     evidence_by_id = {str(item.id): item for item in evidence_items}
+    linked_ids = {
+        row.evidence_id for row in reputation.profiles
+        if row.evidence_id and (
+            row.links_to_official_domain
+            or row.outbound_from_official_site
+            or (row.evidence_id in evidence_by_id and evidence_by_id[row.evidence_id].source_type == "official_social_link")
+        )
+    }
+    github_raw = partial.get("github_signals") if isinstance(partial.get("github_signals"), dict) else None
+    github_signal_ids = {
+        str(eid) for eid in (github_raw.get("evidence_ids") or []) if eid
+    } if github_raw else set()
+    sources, source_index, excluded = _source_list(company, evidence_items, linked_ids, registry_ids, github_signal_ids)
 
     def finding(label: str, detail: str, status: Verification = "UNKNOWN", ids: list[str] | None = None,
                 confidence: float | None = None, severity: str | None = None) -> ReportFinding:
@@ -338,8 +353,16 @@ def build_company_report(
 
     profiles = [row for row in reputation.profiles if row.evidence_id in source_index]
     for row in profiles:
-        detail = ("The public website links to this profile." if row.links_to_official_domain
-                  else "Public search surfaced a candidate profile. Ownership remains unconfirmed.")
+        is_outbound = row.outbound_from_official_site or (
+            row.evidence_id in evidence_by_id and evidence_by_id[row.evidence_id].source_type == "official_social_link"
+        )
+        detail = (
+            "Public profile corroborated by official domain reference."
+            if row.links_to_official_domain and not is_outbound
+            else "The public website links to this profile."
+            if is_outbound
+            else "Public search surfaced a candidate profile. Ownership remains unconfirmed."
+        )
         grouped["reputation"].append(finding(row.platform.replace("_", " ").title(), detail, "PARTIALLY_VERIFIED", [row.evidence_id]))
     if not profiles:
         grouped["reputation"].append(finding("Public profiles", "No attributable public profile was verified."))
@@ -529,6 +552,47 @@ def build_company_report(
             report_scores.risk = None
         if not opportunity.recommendations:
             report_scores.opportunity = None
+    public_signals_out: PublicCompanySignals | None = None
+    if github_raw is not None:
+        raw_items = github_raw.get("items") or []
+        valid_items: list[PublicCompanySignalItem] = []
+        omitted_count = 0
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            eid = str(item.get("evidence_id") or "")
+            src = source_index.get(eid)
+            if src is None:
+                omitted_count += 1
+                continue
+            valid_items.append(
+                PublicCompanySignalItem(
+                    source=str(item.get("source") or "github"),
+                    organization=str(item.get("organization") or github_raw.get("organization") or ""),
+                    repository=str(item.get("repository") or ""),
+                    description=item.get("description"),
+                    url=str(item.get("url") or src.url),
+                    last_pushed_at=item.get("last_pushed_at"),
+                    match_reason=str(item.get("match_reason") or github_raw.get("reason") or ""),
+                    references=[src.reference],
+                )
+            )
+        gh_reason = github_raw.get("reason")
+        if omitted_count and not valid_items:
+            gh_reason = "Collected GitHub repository evidence could not be attributed to this company."
+        elif omitted_count:
+            gh_reason = f"{gh_reason or ''} ({omitted_count} item(s) omitted because supporting evidence was excluded.)".strip()
+        gh_status = str(github_raw.get("status") or "NOT_ATTEMPTED")
+        if raw_items and not valid_items and gh_status == "COLLECTED":
+            gh_status = "EMPTY"
+        public_signals_out = PublicCompanySignals(
+            status=gh_status,  # type: ignore[arg-type]
+            organization=github_raw.get("organization"),
+            organization_url=github_raw.get("organization_url"),
+            reason=gh_reason,
+            items=valid_items,
+        )
+
     return CompanyReport(
         generated_at=job.completed_at or job.created_at,
         company=ReportCompany(id=str(company.id), name=company.name, domain=company.domain, country=company.country, industry=company.industry),
@@ -538,6 +602,7 @@ def build_company_report(
         score_factors=factors, triage=_decision(triage), important_sources=important, sources=sources,
         financial_intelligence=financial.model_dump(mode="json") if financial is not None else None,
         regulatory_news_intelligence=reg_news.model_dump(mode="json") if reg_news is not None else None,
+        public_company_signals=public_signals_out,
         validated_claims=validated_claims_out,
         research_metadata=metadata_out,
         intelligence_sections=intelligence, unavailable_sections=unavailable,

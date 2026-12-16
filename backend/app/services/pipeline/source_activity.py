@@ -14,6 +14,7 @@ from app.db.models import Evidence, ProviderUsageLog
 from app.schemas.reports import ReportSource, SourceActivity
 from app.services.providers.manager import provider_manager
 from app.services.providers.registry import get_country_coverage
+from app.services.providers.source_roles import normalize_platform_url
 
 PROVIDER_NAMES = {
     "website": "Official website",
@@ -23,16 +24,17 @@ PROVIDER_NAMES = {
     "wikidata": "Wikidata", "wikipedia": "Wikipedia", "rdap_dns_tls": "Domain registration, DNS and TLS",
     "wayback": "Wayback Machine", "commoncrawl": "Common Crawl",
     "greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby",
+    "github": "GitHub",
 }
 OPERATION_CATEGORIES = {
     "crawl": "Website", "domain_check": "Domain records", "search": "Web search", "news": "News",
     "registry_lookup": "Company registry", "financial_filing": "Financial filings", "archive": "Website history",
-    "entity_discovery": "Public knowledge base", "job_board": "Job board",
+    "entity_discovery": "Public knowledge base", "job_board": "Job board", "public_signal": "Public technical signal",
 }
 CATEGORY_METHODS = {
     "Domain records": "RDAP, DNS and TLS lookup", "Web search": "Search discovery", "News": "Public news index",
     "Company registry": "Public registry API", "Financial filings": "Public filing API", "Website history": "Public archive API",
-    "Public knowledge base": "Public API", "Job board": "Public job board API",
+    "Public knowledge base": "Public API", "Job board": "Public job board API", "Public technical signal": "Public API",
 }
 _CRAWLERS = {"http_crawler": "HTML extraction", "crawl4ai": "Crawl4AI", "playwright": "Playwright", "firecrawl": "Firecrawl"}
 # Pages on these sites are linked as evidence but never opened by the crawler.
@@ -45,7 +47,7 @@ _PLATFORMS = {
     "yelp.com": ("yelp", "Yelp", "Reputation"), "bbb.org": ("bbb", "Better Business Bureau", "Reputation"),
 }
 # A successful call to one of these can still find nothing about the company.
-_LOOKUPS = {"Web search", "News", "Company registry", "Financial filings", "Public knowledge base"}
+_LOOKUPS = {"Web search", "News", "Company registry", "Financial filings", "Public knowledge base", "Public technical signal"}
 # Switched on and off by a setting rather than by a credential.
 _TOGGLED = {"duckduckgo", "gdelt", "wayback", "commoncrawl", "ca_orgbook", "greenhouse", "lever", "ashby"}
 
@@ -126,6 +128,14 @@ def _inactive_sources(db: Session, country: str, attempted: set[str]) -> list[So
 
 
 def _platform(url: str) -> tuple[str, str, str] | None:
+    match = normalize_platform_url(url)
+    if match:
+        if match.category == "social":
+            return (match.platform, match.display_name, "Social profile")
+        if match.category == "review":
+            return (match.platform, match.display_name, "Reputation")
+        if match.category == "directory":
+            return (match.platform, match.display_name, "Company directory")
     host = (urlsplit(url).hostname or "").lower()
     return next((info for domain, info in _PLATFORMS.items() if host == domain or host.endswith(f".{domain}")), None)
 
@@ -135,10 +145,11 @@ def link_sources(activity: list[SourceActivity], sources: list[ReportSource]) ->
     rows = [row.model_copy(update={"references": []}) for row in activity]
     if not rows:
         return rows  # nothing was recorded for this run
+    attempted_keys = {row.key for row in rows if row.attempts > 0 and row.key}
     platforms: dict[str, SourceActivity] = {}
     for source in sources:
         info = _platform(source.url)
-        if info and source.source_type != "official_website":
+        if info and source.source_type != "official_website" and info[0] not in attempted_keys:
             key, name, category = info
             social = category == "Social profile"
             row = platforms.setdefault(key, SourceActivity(

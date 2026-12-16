@@ -115,6 +115,7 @@ class SocialProfileOut(BaseModel):
     links_to_official_domain: bool = False
     verified: bool = False
     ownership_status: Literal["VERIFIED_OWNERSHIP", "IDENTITY_MATCHED", "UNVERIFIED", "INCONSISTENT"] = "UNVERIFIED"
+    outbound_from_official_site: bool = False
     employee_signal: str | None = None
     evidence_id: str | None = None
 
@@ -139,6 +140,8 @@ class ReputationReport(BaseModel):
     mentions: list[ReputationMention] = Field(default_factory=list)
     public_reviews_summary: str = ""
     search_available: bool = True
+    search_outcome: Literal["COMPLETED", "BUDGET_SKIPPED", "UNAVAILABLE"] = "COMPLETED"
+    search_budget_exhausted: bool = False
     complaints_or_news: list[str] = Field(default_factory=list)
     employee_presence_signals: list[str] = Field(default_factory=list)
     inconsistent_profiles: list[str] = Field(default_factory=list)

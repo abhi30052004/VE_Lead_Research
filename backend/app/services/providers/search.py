@@ -24,6 +24,10 @@ class SearchUnavailable(RuntimeError):
     """No search provider returned a usable response."""
 
 
+class SearchBudgetExceeded(SearchUnavailable):
+    """Per-job search budget was exhausted before issuing the query."""
+
+
 @dataclass
 class SearchHit:
     title: str
@@ -92,7 +96,7 @@ def search_web_public(
         )
         if used_calls >= settings.max_search_calls_per_job:
             logger.info("Search budget (%d) reached for job %s", settings.max_search_calls_per_job, job_id)
-            return []
+            raise SearchBudgetExceeded(f"Per-job search budget ({settings.max_search_calls_per_job}) reached")
 
     # 2. Tavily free tier if explicitly enabled and quota remains
     if provider_manager.is_provider_configured("tavily") and verify_tavily_free_account(settings.tavily_api_key, settings.provider_timeout_seconds):
