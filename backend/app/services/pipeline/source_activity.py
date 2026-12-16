@@ -170,7 +170,7 @@ def link_sources(activity: list[SourceActivity], sources: list[ReportSource]) ->
             if not row.attempts:
                 continue
             matches = (
-                source.source_type in ("official_website", "website_code") if row.key == "website"
+                source.source_type in ("official_website", "website_code", "website_search_indexed") if row.key == "website"
                 else source.source_type.startswith(("archive_", "archived_")) if row.category == "Website history"
                 else row.key == source.provider or row.key in source.source_type
                 or (bool(info) and row.key == info[0] and source.source_type.startswith("social_search_"))

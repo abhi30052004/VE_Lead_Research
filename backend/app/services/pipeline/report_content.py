@@ -74,6 +74,7 @@ SCORE_LABELS = {
 # source_type prefix -> (category, how it was collected). First match wins.
 _SOURCE_KINDS = (
     ("official_website", "Website", "Page fetched directly"),
+    ("website_search_", "Website", "Indexed search excerpt"),
     ("website_code", "Website", "Read from the page code"),
     ("official_social_link", "Social profile", "Link found on the company website"),
     ("social_search_", "Social profile", "Search result excerpt"),
@@ -204,7 +205,7 @@ def _source_list(
         eid = str(item.id)
         registry_match = eid in registry_ids and item.source_type.startswith("registry_") and item.verification_status == "VERIFIED"
         github_match = eid in (github_signal_ids or set()) and item.source_type == "github_repository"
-        official_link = eid in verified_profile_ids and item.source_type == "official_social_link"
+        official_link = eid in verified_profile_ids and (item.source_type == "official_social_link" or item.source_type.startswith("social_")) and item.verification_status != "CONFLICTING"
         domain_check = item.source_type == "rdap_dns_tls" and domain in (item.title.casefold() + item.url.casefold()) and bool(domain)
         archive_check = item.source_type in ("archive_wayback_commoncrawl", "archived_homepage") and bool(domain) and domain in (item.title.casefold() + item.url.casefold())
         job_board = item.source_type.startswith("job_board_") and bool(domain) and domain in item.title.casefold()
@@ -323,6 +324,8 @@ def build_company_report(
             or (row.evidence_id in evidence_by_id and evidence_by_id[row.evidence_id].source_type == "official_social_link")
         )
     }
+    linked_ids.update(eid for profile in reputation.profiles if profile.ownership_status != "INCONSISTENT"
+                      for eid in [profile.evidence_id, *(item.evidence_id for item in profile.collected)] if eid)
     github_raw = partial.get("github_signals") if isinstance(partial.get("github_signals"), dict) else None
     github_signal_ids = {
         str(eid) for eid in (github_raw.get("evidence_ids") or []) if eid
@@ -585,7 +588,7 @@ def build_company_report(
     )
     report_scores = ReportScores.model_validate(scorecard, from_attributes=True) if scorecard else None
     if report_scores:
-        if not sources or report_scores.research_coverage < 20:
+        if not sources or report_scores.research_coverage < 20 or (triage and triage.insufficient_data and report_scores.risk == 0):
             report_scores.risk = None
         if not opportunity.recommendations:
             report_scores.opportunity = None

@@ -160,7 +160,7 @@ def _extract_deterministic_business_intel(
         or any("careers" in (getattr(p, "sections_detected", []) or []) for p in pages)
         or any(w in full_lower for w in ("careers", "hiring", "open positions", "join our team", "we are hiring"))
     ):
-        hiring_signals.append("Public careers or active hiring references observed on collected pages")
+        hiring_signals.append("Careers or hiring language observed; current vacancies not confirmed")
     if any(w in full_lower for w in ("new office", "expanding", "global delivery", "regional hub")):
         hiring_signals.append("Geographic or service expansion messaging noted in public text")
     if website_report.job_board and website_report.job_board.total:
@@ -243,6 +243,8 @@ def _extract_deterministic_business_intel(
         services_and_products=sorted(set(services))[:8],
         operating_regions=sorted(set(operating_regions))[:8],
         identifiable_clients_or_projects=list(dict.fromkeys(clients))[:8],
+        confirmed_hiring=bool(website_report.job_board and website_report.job_board.total > 0 and website_report.job_board.evidence_id),
+        hiring_evidence_ids=[website_report.job_board.evidence_id] if website_report.job_board and website_report.job_board.total > 0 and website_report.job_board.evidence_id else [],
         hiring_and_expansion_signals=list(dict.fromkeys(hiring_signals))[:6],
         technology_and_ops_capabilities=sorted(set(tech_caps))[:10],
         business_processes=sorted(set(processes))[:8],

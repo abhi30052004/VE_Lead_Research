@@ -137,6 +137,7 @@ def test_http_redirects_dns_rebinding_and_ssrf_blocked(monkeypatch: pytest.Monke
 
 
 def test_http_404_403_429_captcha_and_robots_distinction(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(provider_manager, "is_provider_configured", lambda *_a: False)
     stub = _StubSession()
     monkeypatch.setattr(provider_manager, "get_cached", lambda *_a, **_kw: None)
     monkeypatch.setattr(provider_manager, "put_cached", lambda *_a, **_kw: None)
@@ -403,6 +404,7 @@ def test_iana_rdap_bootstrap_domain_intel_and_historical_archive_checks(monkeypa
 
 
 def test_a1_website_distinguishes_blocked_vs_not_found_and_persists_json_ld(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.services.agents.website_enrichment.search_web_public", lambda *_a, **_kw: [])
     stub = _StubSession()
     monkeypatch.setattr(provider_manager, "get_cached", lambda *_a, **_kw: None)
     monkeypatch.setattr(provider_manager, "put_cached", lambda *_a, **_kw: None)

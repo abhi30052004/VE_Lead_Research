@@ -66,6 +66,10 @@ def build_intelligence_sections(
         when = f", {item.published_at.date().isoformat()}" if item.published_at else ""
         return f"{item.title} ({_host(item.url)}{when})"
 
+    for detail in website.collected_details:
+        if detail.section in grouped:
+            add(detail.section, detail.label, f"{detail.text} ({detail.method})", "PARTIALLY_VERIFIED", [detail.evidence_id])
+
     # Structured data the company publishes about itself
     org = website.json_ld_org or {}
     org_ids = page_ids(org.get("source_url"))
@@ -174,7 +178,7 @@ def build_intelligence_sections(
         if key in _SEARCH_SECTIONS and not reputation.search_available:
             return "Public search was unavailable for this run."
         if key == "leadership" and not registry_ids:
-            return "No matching registry record was found, and the website data names no founder."
+            return "Leadership was not established from the pages and registry records collected."
         if key == "history":
             return "No archived copy was found, or the archive check was off or unavailable."
         return "Nothing attributable to this company was found in the sources checked."

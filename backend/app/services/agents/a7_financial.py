@@ -125,8 +125,8 @@ def _derive_size_range_estimate(reputation_report: ReputationReport, business_re
             if num <= 1000:
                 return "Estimate: 201-1,000 employees (derived from public profile snippet)"
             return "Estimate: 1,000+ employees (derived from public profile snippet)"
-    if business_report.hiring_and_expansion_signals:
-        return "Estimate: Active hiring observed; exact headcount unverified"
+    if business_report.confirmed_hiring:
+        return "Open vacancies observed; exact headcount unverified"
     return None
 
 

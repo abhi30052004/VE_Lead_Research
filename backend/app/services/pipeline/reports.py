@@ -104,7 +104,7 @@ def render_markdown_report(report: CompanyReport) -> str:
         lines.extend([
             f"*Research date:* {meta.research_date.date().isoformat()} · *Duration:* {dur} · "
             f"*Status:* {meta.completion_status} · *Providers:* {_md(provs)} · "
-            f"*Fact-check:* {'Passed' if meta.fact_check_passed else 'Partial'}",
+            f"*Evidence consistency check:* {'Passed' if meta.fact_check_passed else 'Partial'}",
             "",
         ])
     lines.extend(["## Executive summary", "", *table(report.executive_summary),
@@ -139,6 +139,13 @@ def render_markdown_report(report: CompanyReport) -> str:
         lines.append("")
     if report.sources:
         lines.extend([*(f"- {_md_link(s.reference, s)} — {_md(s.title)} ({_md(_source_line(s))})" for s in report.sources), ""])
+    for row in report.source_activity:
+        for profile in row.profiles:
+            if profile.collected:
+                lines.extend([f"### {_md(row.source)} collected details", ""])
+            for item in profile.collected:
+                lines.extend([f"- **{_md(item.section.title())}**: {_md(item.text)}", f"  Source: {_md(item.url)}; {_md(item.method)}; collected {_md(item.retrieved_at)}."])
+    lines.append("Workflow completion and evidence consistency checks do not establish comprehensive coverage.")
     lines.append(f"> {_md(report.disclaimer)}")
     return "\n".join(lines) + "\n"
 
@@ -232,7 +239,7 @@ def render_pdf_report(report: CompanyReport) -> bytes:
             paragraph(
                 f"Research date: {meta.research_date.date().isoformat()} · Duration: {dur} · "
                 f"Status: {meta.completion_status} · Providers: {provs} · "
-                f"Fact-check: {'Passed' if meta.fact_check_passed else 'Partial'}",
+                f"Evidence consistency check: {'Passed' if meta.fact_check_passed else 'Partial'}",
                 caption,
             )
         )
@@ -273,6 +280,12 @@ def render_pdf_report(report: CompanyReport) -> bytes:
         story.append(grid(rows, [doc.width * share for share in (0.3, 0.2, 0.15, 0.35)]))
     for source in report.sources:
         story.append(Paragraph(f"{link(source.reference)} — {plain(source.title)} ({plain(_source_line(source))})", caption))
+    for row in report.source_activity:
+        for profile in row.profiles:
+            for item in profile.collected:
+                story.append(paragraph(f"{row.source} / {item.section}: {item.text}"))
+                story.append(paragraph(f"{item.url} - {item.method} - {item.retrieved_at}", caption))
+    story.append(paragraph("Workflow completion and evidence consistency checks do not establish comprehensive coverage.", caption))
     story.extend([Spacer(1, 8), paragraph(report.disclaimer, caption)])
 
     def footer(canvas, document) -> None:

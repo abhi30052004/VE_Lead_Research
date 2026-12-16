@@ -120,10 +120,11 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
               {` · Research outcome:${report.research_metadata.research_outcome || "Not assessed"}`}
               {report.research_metadata.duration_seconds !== null ? ` · ${report.research_metadata.duration_seconds}s` : ""}
               {report.research_metadata.providers_used.length > 0 ? ` · Providers: ${report.research_metadata.providers_used.join(", ")}` : ""}
-              {` · Fact-check: ${!["COMPLETED", "PARTIAL"].includes(report.research_metadata.completion_status) ? "Not finalized" : report.research_metadata.fact_check_passed ? "Passed" : "Partial"}`}
+              {` · Evidence consistency: ${!["COMPLETED", "PARTIAL"].includes(report.research_metadata.completion_status) ? "Not finalized" : report.research_metadata.fact_check_passed ? "Passed" : "Partial"}`}
             </span>
           )}
         </div>
+        <p className="mb-2 text-xs text-slate-500">Workflow completion and evidence consistency checks do not establish comprehensive coverage.</p>
         {report.triage ? (
           <div className="space-y-2">
             <TriageBadge tier={report.triage.tier} action={report.triage.action} insufficientData={report.triage.insufficient_data} />

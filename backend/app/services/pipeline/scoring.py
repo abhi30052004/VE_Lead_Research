@@ -18,7 +18,7 @@ from app.services.pipeline.cross_verifier import ConflictDraft
 from app.services.pipeline.curator import parse_publication_date
 from app.services.pipeline.normalization import analyze_email_domain
 
-SCORING_RULE_VERSION = "2026.12.phase9"
+SCORING_RULE_VERSION = "2026.12.evidence-coverage"
 
 _VERIFICATION_MULTIPLIER = {
     "VERIFIED": 1.0,
@@ -208,7 +208,7 @@ def compute_deterministic_scores(
             )
         )
     elif legal_report.coverage_status == "NOT_COVERED":
-        web_allowance = 15.0 if (website_report.reachable and website_report.tls_valid and (website_report.domain_age_days or 0) >= 365) else 0.0
+        web_allowance = 0.0
         id_score += web_allowance
         missing_info.append(f"National corporate registry for {legal_report.country} is not covered.")
         factors.append(
@@ -554,8 +554,8 @@ def compute_deterministic_scores(
                 confidence=0.75,
             )
         )
-    if business_report.hiring_and_expansion_signals:
-        _, hire_evs = _evidence_weight(business_report.evidence_ids[:2], ev_map)
+    if business_report.confirmed_hiring and business_report.hiring_evidence_ids:
+        _, hire_evs = _evidence_weight(business_report.hiring_evidence_ids, ev_map)
         opp_score += 15.0
         factors.append(
             ScoreFactorDraft(
@@ -563,7 +563,7 @@ def compute_deterministic_scores(
                 factor="Hiring & expansion signals",
                 weight=0.15,
                 contribution=15.0,
-                reasoning=f"Observed {len(business_report.hiring_and_expansion_signals)} active hiring/growth signal(s).",
+                reasoning=f"Observed {len(business_report.hiring_and_expansion_signals)} confirmed hiring signal(s).",
                 evidence_ids=hire_evs,
                 confidence=0.8,
             )
@@ -592,7 +592,7 @@ def compute_deterministic_scores(
     if legal_report.match_found:
         cov += 25.0
     elif legal_report.coverage_status == "NOT_COVERED":
-        cov += 10.0  # registry attempted & explicitly documented as uncovered
+        missing_info.append("Registry coverage unavailable; no coverage credit awarded.")
     elif legal_report.lookup_outcome == "REGISTRY_UNAVAILABLE":
         missing_info.append(f"Registry provider unavailable for {legal_report.country}.")
     # The summary text is always populated, so it only counts when a search actually completed.
@@ -617,7 +617,7 @@ def compute_deterministic_scores(
             factor="Multi-pillar public data coverage",
             weight=1.0,
             contribution=_clamp(cov),
-            reasoning=f"Collected {total_evidence_count} evidence record(s) across website, domain, registry ({legal_report.coverage_status}), social, and business activity.",
+            reasoning=f"Collected {total_evidence_count} evidence record(s). Website available: {website_report.reachable}; domain age available: {website_report.domain_age_days is not None}; registry matched: {legal_report.match_found}; social profiles: {len(reputation_report.profiles)}. Unavailable registry data earns no coverage credit.",
             evidence_ids=[],
             confidence=0.95,
         )
