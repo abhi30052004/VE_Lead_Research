@@ -276,6 +276,12 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
         </div>
       </div>
 
+      {!activity.some(row => row.category === "Social profile") && activity.some(row => row.category === "Web search" && ["FAILED", "RESTRICTED", "QUOTA_EXCEEDED", "DISABLED", "NOT_CONFIGURED"].includes(row.status)) && (
+        <p role="status" className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+          Social profiles could not be discovered because public search was unavailable and no usable profile links were retained from the website. Check the search provider details below. This does not mean the company has no social accounts.
+        </p>
+      )}
+
       <ul aria-label="Sources checked" className="mt-3 space-y-2">
         {rows.map((row) => (
           <li key={`${row.category}-${row.source}`}>

@@ -493,7 +493,7 @@ def _crawl_firecrawl(url: str, api_key: str, timeout: int) -> CrawledPage:
         resp = client.post(
             "https://api.firecrawl.dev/v2/scrape",
             headers={"Authorization": f"Bearer {api_key.strip()}"},
-            json={"url": url, "formats": ["markdown", "html"]},
+            json={"url": url, "formats": ["markdown", "html", "links"]},
         )
         resp.raise_for_status()
         data = resp.json().get("data", {})
@@ -505,6 +505,7 @@ def _crawl_firecrawl(url: str, api_key: str, timeout: int) -> CrawledPage:
     if not (200 <= status_code < 300) or not (html or md):
         raise ValueError("Firecrawl did not return accessible page content")
     page = extract_page_signals(url, final_url, status_code, html, provider="firecrawl")
+    page.social_links.update(extract_social_links(md, [link for link in data.get("links", []) if isinstance(link, str)]))
     if md and len(md) > len(page.text):
         page.text = sanitize_untrusted_text(md, max_len=12000)
     return page
