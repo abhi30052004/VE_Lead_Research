@@ -815,8 +815,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ company_id: companyId, depth }),
     }),
-  getResearchJob: (jobId: string, options?: { signal?: AbortSignal }) =>
-    request<ResearchJobDetail>(`/research/${jobId}?include_details=false`, { signal: options?.signal }),
+  /** includeReport: false is much faster; the report is then left out until research ends. */
+  getResearchJob: (jobId: string, options?: { signal?: AbortSignal; includeReport?: boolean }) =>
+    request<ResearchJobDetail>(
+      `/research/${jobId}?include_details=false${options?.includeReport === false ? "&include_report=false" : ""}`,
+      { signal: options?.signal }
+    ),
   getJobEvidence: (
     jobId: string,
     params?: { q?: string; agent?: string; verification_status?: string; exclude_duplicates?: boolean },

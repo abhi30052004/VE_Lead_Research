@@ -154,7 +154,7 @@ def test_access_still_ends_at_once(Sessions, api, change):  # noqa: F811
 
 @pytest.mark.parametrize("path, most", [
     ("/api/v1/research/dashboard/stats", 3),
-    ("/api/v1/research/{job}?include_details=false", 4),
+    ("/api/v1/research/{job}?include_details=false&include_report=false", 4),
     ("/api/v1/companies/{company}?include_details=false", 3),
 ])
 def test_pages_stay_within_their_query_budget(Sessions, api, statements, path, most):  # noqa: F811

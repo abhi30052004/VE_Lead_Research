@@ -207,6 +207,7 @@ def get_research_status(
     job_id: uuid.UUID,
     request: Request,
     include_details: bool = Query(default=True),
+    include_report: bool = Query(default=True, description="false leaves out the report until research ends, for fast progress checks"),
     user: User = Depends(require_role("viewer")),
     db: Session = Depends(get_db),
 ):
@@ -240,7 +241,7 @@ def get_research_status(
     )
     factors = list(sc.factors) if sc else []
     td = db.scalar(select(TriageDecision).where(TriageDecision.job_id == job.id)) if detailed_finalized else None
-    should_include_report = bool(company)
+    should_include_report = bool(company) and (include_report or job.status in TERMINAL_STATES)
     lifecycle = dict((job.partial_results or {}).get("_lifecycle") or {})
     dispatched_at_iso = (
         latest_outbox.dispatched_at.isoformat()

@@ -97,7 +97,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
 
   const { data: job, isLoading, isError, error, isPlaceholderData: isStarting } = useQuery({
     queryKey: ["research-job", jobId],
-    queryFn: ({ signal }) => api.getResearchJob(jobId!, { signal }),
+    queryFn: ({ signal }) => api.getResearchJob(jobId!, { signal, includeReport: false }),
     enabled: Boolean(jobId),
     placeholderData: starting && startingJob(starting),
     retry: (failureCount, err) =>
@@ -108,8 +108,16 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
       if (err instanceof ApiError && (err.status === 404 || err.status === 401 || err.status === 403)) return false;
       const st = query.state.data?.status;
       if (st && TERMINAL_JOB_STATUSES.has(st)) return false;
-      return 2000;
+      return 1000;
     },
+  });
+
+  // Findings so far take longer to load, so they are read apart from the progress.
+  const findings = useQuery({
+    queryKey: ["research-job", jobId, "findings", job?.execution_id],
+    queryFn: ({ signal }) => api.getResearchJob(jobId!, { signal }),
+    enabled: job?.status === "RUNNING",
+    refetchInterval: 5000,
   });
 
   useEffect(() => {
@@ -188,6 +196,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
   if (!job) return null;
 
   const isTerminal = TERMINAL_JOB_STATUSES.has(job.status);
+  const report = job.report || (isTerminal ? null : findings.data?.report);
   const staleQueueFailure = job.status === "FAILED" && job.current_stage === "WAITING_FOR_WORKER";
   const displayStage = staleQueueFailure ? "FAILED" : job.current_stage;
   const displayError = staleQueueFailure
@@ -366,7 +375,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
         </div>
       </div>
 
-      {job.report && <CompanyReport report={job.report} />}
+      {report && <CompanyReport report={report} />}
 
       <details
         className="rounded-xl border border-slate-200 bg-white p-4"
