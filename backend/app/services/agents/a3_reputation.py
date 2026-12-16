@@ -70,6 +70,10 @@ def _matches_target_entity(hit: SearchHit, company_name: str, domain: str | None
     norm_name = normalize_company_name(company_name)
     if norm_name and re.search(rf"(?<![\w]){re.escape(norm_name)}(?![\w])", blob):
         return True
+    if domain:
+        stem = domain.lower().removeprefix("www.").split(".", 1)[0]
+        if len(stem) >= 4 and re.search(rf"(?<![\w]){re.escape(stem)}(?![\w])", blob):
+            return True
     return False
 
 
@@ -85,10 +89,10 @@ def _detect_conflicting_domain(hit: SearchHit, official_domain: str | None) -> s
 
 
 _PLATFORM_SITE_FILTERS: dict[str, str] = {
-    "linkedin": "site:linkedin.com/company",
+    "linkedin": "site:linkedin.com",
     "facebook": "site:facebook.com",
     "instagram": "site:instagram.com",
-    "x": "site:x.com",
+    "x": "site:x.com OR site:twitter.com",
     "youtube": "site:youtube.com",
     "github": "site:github.com",
     "google_business": "site:google.com/maps",
@@ -248,7 +252,8 @@ def run_a3_reputation_investigator(
     missing_platforms = [p for p in ordered_platforms if p not in found_platforms and p in _PLATFORM_SITE_FILTERS]
     platform_outcomes: dict[str, str] = {platform: "FOUND" for platform in found_platforms}
     for platform in missing_platforms:
-        social_query = f'"{search_name}"{country_hint} ({_PLATFORM_SITE_FILTERS[platform]})'
+        name_part = f"({search_name} OR {domain})" if domain else search_name
+        social_query = f"{name_part}{country_hint} ({_PLATFORM_SITE_FILTERS[platform]})"
         if budget is not None and not budget.acquire_search(social_query, agent="A3_REPUTATION"):
             search_budget_exhausted = True
             platform_outcomes[platform] = "BUDGET_SKIPPED"
@@ -284,8 +289,10 @@ def run_a3_reputation_investigator(
             continue
         normalized_title = normalize_company_name(hit.title)
         normalized_company = normalize_company_name(company_name)
-        domain_match = bool(domain and domain.lower() in hit.snippet.lower())
-        if normalized_company not in normalized_title and not domain_match:
+        domain_stem = domain.lower().removeprefix("www.").split(".", 1)[0] if domain else ""
+        domain_match = bool(domain and domain.lower() in f"{hit.title} {hit.snippet}".lower())
+        stem_match = bool(len(domain_stem) >= 4 and domain_stem in f"{normalized_title} {canonical_url}".lower())
+        if normalized_company not in normalized_title and not domain_match and not stem_match:
             continue
         if canonical_url in seen_urls or canonical_url in reused_urls or hit.url in seen_urls or hit.url in reused_urls:
             continue
