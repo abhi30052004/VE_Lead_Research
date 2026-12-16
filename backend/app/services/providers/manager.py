@@ -90,7 +90,7 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
         cost_policy="free_tier_keyed",
         free_verified=True,
         docs_url="https://docs.tavily.com/",
-        default_per_job_limit=8,
+        default_per_job_limit=15,
         description="Tavily Search API (strictly disabled when TAVILY_MONTHLY_LIMIT=0).",
     ),
     "duckduckgo": ProviderSpec(
@@ -173,6 +173,24 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
         docs_url="https://www.gdeltproject.org/",
         default_per_job_limit=4,
         description="GDELT Project Doc 2.0 free public global news index API.",
+    ),
+    "google_news": ProviderSpec(
+        provider="google_news",
+        capability="news",
+        cost_policy="free_public",
+        free_verified=True,
+        docs_url="https://news.google.com/",
+        default_per_job_limit=4,
+        description="Google News public RSS search feed.",
+    ),
+    "serper": ProviderSpec(
+        provider="serper",
+        capability="search",
+        cost_policy="free_quota_verified",
+        free_verified=False,
+        docs_url="https://serper.dev/",
+        default_per_job_limit=15,
+        description="Google Search results via Serper API (optional key).",
     ),
     "github": ProviderSpec(
         provider="github",
@@ -403,6 +421,10 @@ class ProviderManager:
             return bool(settings.enable_ca_orgbook)
         if provider == "gdelt":
             return bool(settings.enable_gdelt_news)
+        if provider == "google_news":
+            return bool(settings.enable_google_news)
+        if provider == "serper":
+            return bool(settings.serper_api_key.strip())
         if provider in ("greenhouse", "lever", "ashby"):
             return bool(settings.enable_public_job_boards)
         if provider == "mca_india":

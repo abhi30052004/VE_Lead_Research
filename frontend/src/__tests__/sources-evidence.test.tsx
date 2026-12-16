@@ -86,7 +86,7 @@ describe("SourcesEvidence", () => {
     show(report);
     expect(screen.getByRole("heading", { name: "Research Sources & Evidence" })).toBeInTheDocument();
     expect(screen.getByText("Acme Ltd research report")).toBeInTheDocument();
-    for (const [label, value] of [["Sources attempted", "2"], ["Successful", "1"], ["Partial", "0"], ["Restricted", "0"], ["Failed", "1"], ["Nothing found", "0"]])
+    for (const [label, value] of [["Sources attempted", "2"], ["Successful", "1"], ["Restricted", "0"], ["Failed", "1"], ["Nothing found", "0"]])
       expect(screen.getByText(label, { selector: "dt" }).nextSibling).toHaveTextContent(value);
     expect(screen.getAllByText(/collected 2026-12-01 00:00 UTC/)).toHaveLength(2);
     expect(names().getByText("HTML extraction")).toBeInTheDocument();

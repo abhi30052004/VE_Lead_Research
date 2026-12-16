@@ -24,7 +24,7 @@ _ADVERSE_KEYWORDS = re.compile(r"\b(?:lawsuits?|complaints?|warnings?|sanctions?
 _REGULATORY_HOSTS = (".gov", ".gov.uk", ".gov.au", ".gc.ca", ".gov.in", "sec.gov", "fca.org.uk", "ftc.gov", "accc.gov.au", "asic.gov.au")
 _REVIEW_HOSTS = ("trustpilot.com", "g2.com", "capterra.com", "yelp.com", "glassdoor.com", "bbb.org", "clutch.co", "goodfirms.co")
 _SOCIAL_AND_DIR_HOSTS = {"linkedin.com", "facebook.com", "twitter.com", "x.com", "github.com", "google.com", "instagram.com", "youtube.com", "wikipedia.org", *_REVIEW_HOSTS}
-_DOMAIN_IN_TEXT_RE = re.compile(r"\b([a-z0-9][a-z0-9\-]{1,62}\.(?:com|io|co|net|org|ai|dev|co\.uk|com\.au|ca|in|example))\b", re.I)
+_DOMAIN_IN_TEXT_RE = re.compile(r"\b([a-z0-9][a-z0-9\-]{1,62}\.(?:co\.uk|com\.au|com|io|co|net|org|ai|dev|ca|in|example))(?![\w.-])", re.I)
 _LOGIN_WALL_RE = re.compile(r"\b(?:sign\s+in|log\s+in|join\s+linkedin|create\s+an\s+account|authwall)\b", re.I)
 _LOGIN_URL_RE = re.compile(r"/(?:login|signin|authwall|uas/login|accounts/login)(?:/|$|\?)", re.I)
 _FOLLOWER_RE = re.compile(r"(\d[\d,.]*[KkMm]?\+?)\s+(?:followers?|subscribers?|members?)\b", re.I)
@@ -94,10 +94,13 @@ _PLATFORM_SITE_FILTERS: dict[str, str] = {
     "instagram": "site:instagram.com",
     "x": "site:x.com OR site:twitter.com",
     "youtube": "site:youtube.com",
-    "github": "site:github.com",
-    "google_business": "site:google.com/maps",
 }
-_DISCOVERY_PLATFORMS: tuple[str, ...] = (*CANONICAL_SOCIAL_PLATFORMS, "google_business")
+_REVIEW_PLATFORM_FILTERS: dict[str, str] = {
+    "glassdoor": "site:glassdoor.com",
+    "trustpilot": "site:trustpilot.com/review",
+    "g2": "site:g2.com/products",
+}
+_DISCOVERY_PLATFORMS: tuple[str, ...] = ("linkedin", "facebook", "instagram", "x", "youtube")
 
 
 def _detect_platform(url: str) -> str:
@@ -239,6 +242,9 @@ def run_a3_reputation_investigator(
     # 2. Public search for missing enabled platforms (one targeted query per platform;
     #    core social platforms get budget priority before general reviews/contacts).
     search_name = normalize_company_name(company_name) or company_name
+    domain_stem = domain.lower().removeprefix("www.").split(".", 1)[0] if domain else ""
+    if len(domain_stem) >= 4 and search_name.startswith(domain_stem):
+        search_name = domain_stem
     country_clean = country.strip()
     country_hint = (
         ""
@@ -272,10 +278,37 @@ def run_a3_reputation_investigator(
             search_available = False
             platform_outcomes[platform] = "SEARCH_FAILED"
 
+    # Combine review platforms (Glassdoor, Trustpilot, G2) into one search to conserve quota.
+    review_targets = [rp for rp in _REVIEW_PLATFORM_FILTERS if rp not in found_platforms]
+    if review_targets:
+        review_query = f"{search_name}{country_hint} ({' OR '.join(_REVIEW_PLATFORM_FILTERS[rp] for rp in review_targets)})"
+        if budget is not None and not budget.acquire_search(review_query, agent="A3_REPUTATION"):
+            search_budget_exhausted = True
+            for rp in review_targets:
+                platform_outcomes[rp] = "BUDGET_SKIPPED"
+        else:
+            try:
+                rev_hits = search_web_public(db, review_query, job_id=job_id, max_results=6)
+                completed_searches += 1
+                for rp in review_targets:
+                    platform_outcomes[rp] = "NOT_FOUND"
+                social_hits.extend(
+                    hit for hit in rev_hits
+                    if (m := normalize_platform_url(hit.url)) and m.platform in _REVIEW_PLATFORM_FILTERS
+                )
+            except SearchBudgetExceeded:
+                search_budget_exhausted = True
+                for rp in review_targets:
+                    platform_outcomes[rp] = "BUDGET_SKIPPED"
+            except SearchUnavailable:
+                search_available = False
+                for rp in review_targets:
+                    platform_outcomes[rp] = "SEARCH_FAILED"
+
     social_hits = [hit for hit in social_hits if not is_third_party_homepage(hit.url, domain)]
     for hit in social_hits:
         match = normalize_platform_url(hit.url)
-        if not match or match.category != "social":
+        if not match or (match.category != "social" and match.platform not in ("glassdoor", "trustpilot", "g2", "crunchbase")):
             continue
         canonical_url = match.canonical_url
         # Keep personal profiles (e.g. LinkedIn /in/...) under potential_leads, never as company accounts.
@@ -364,31 +397,44 @@ def run_a3_reputation_investigator(
         evidence_ids.append(str(ev.id))
         existing_evs.append(ev)
         handle = _extract_handle(canonical_url, platform)
-        db.add(
-            SocialProfile(
-                company_id=company_id,
-                job_id=job_id,
-                platform=platform,
-                url=canonical_url,
-                handle=handle,
-                links_to_official_domain=mentions_domain,
-                verified=False,
-                employee_signal=emp_signal,
-                evidence_id=ev.id,
+        if match.category == "review":
+            mentions_out.append(
+                ReputationMention(
+                    classification="CUSTOMER_OPINION",
+                    title=hit.title or f"{platform.title()} review",
+                    source_url=canonical_url,
+                    source_name=(urlparse(canonical_url).hostname or "").lower().removeprefix("www."),
+                    published_at=hit.published_at,
+                    excerpt=enforce_legal_safe_language(hit.snippet[:400]),
+                    evidence_id=str(ev.id),
+                )
             )
-        )
-        profiles_out.append(
-            SocialProfileOut(
-                platform=platform,
-                url=canonical_url,
-                handle=handle,
-                links_to_official_domain=mentions_domain,
-                verified=False,
-                ownership_status="IDENTITY_MATCHED" if mentions_domain else "UNVERIFIED",
-                employee_signal=emp_signal,
-                evidence_id=str(ev.id),
+        if match.category == "social":
+            db.add(
+                SocialProfile(
+                    company_id=company_id,
+                    job_id=job_id,
+                    platform=platform,
+                    url=canonical_url,
+                    handle=handle,
+                    links_to_official_domain=mentions_domain,
+                    verified=False,
+                    employee_signal=emp_signal,
+                    evidence_id=ev.id,
+                )
             )
-        )
+            profiles_out.append(
+                SocialProfileOut(
+                    platform=platform,
+                    url=canonical_url,
+                    handle=handle,
+                    links_to_official_domain=mentions_domain,
+                    verified=False,
+                    ownership_status="IDENTITY_MATCHED" if mentions_domain else "UNVERIFIED",
+                    employee_signal=emp_signal,
+                    evidence_id=str(ev.id),
+                )
+            )
 
     for profile in profiles_out:
         if profile.ownership_status != "INCONSISTENT":

@@ -113,8 +113,9 @@ class Settings(BaseSettings):
     tavily_api_key: str = ""
     tavily_paygo_disabled_confirmed: bool = False
     tavily_monthly_limit: int = 0
-    tavily_daily_limit: int = Field(default=50, ge=-1)
+    tavily_daily_limit: int = Field(default=200, ge=-1)
     enable_duckduckgo_fallback: bool = False
+    serper_api_key: str = ""
 
     firecrawl_api_key: str = ""
     firecrawl_monthly_limit: int = 0
@@ -135,6 +136,7 @@ class Settings(BaseSettings):
     data_gov_in_api_key: str = ""
     enable_ca_orgbook: bool = True
     enable_gdelt_news: bool = True
+    enable_google_news: bool = True
     enable_public_job_boards: bool = True
     news_stale_days: int = 365
 
@@ -145,7 +147,7 @@ class Settings(BaseSettings):
     provider_circuit_breaker_cooldown_seconds: int = Field(default=60, ge=5, le=600)
     provider_default_rpm_limit: int = Field(default=30, ge=1, le=300)
     research_job_budget_seconds: int = 480
-    max_search_calls_per_job: int = 16
+    max_search_calls_per_job: int = 20
     max_pages_per_job: int = 16
     max_llm_calls_per_job: int = Field(default=12, ge=1, le=50)
     max_provider_calls_per_job: int = Field(default=40, ge=1, le=200)

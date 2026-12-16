@@ -274,6 +274,7 @@ def test_a8_absence_of_warnings_does_not_confirm_legitimacy(monkeypatch: pytest.
     provider_manager.reset_runtime_guards()
     stub = _StubSession()
     monkeypatch.setenv("ENABLE_GDELT_NEWS", "false")
+    monkeypatch.setenv("ENABLE_GOOGLE_NEWS", "false")
     get_settings.cache_clear()
     monkeypatch.setattr("app.services.agents.a8_regulatory.search_web_public", lambda *_a, **_kw: [])
     rep, _, _, _ = run_a8_regulatory_investigator(

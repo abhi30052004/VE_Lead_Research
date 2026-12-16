@@ -18,7 +18,7 @@ export const statusStyles: Record<ReportFinding["status"], [string, string]> = {
 
 const activityStyles: Record<SourceActivity["status"], [string, string]> = {
   SUCCESS: ["Success", "text-emerald-700"],
-  PARTIAL: ["Partial", "text-amber-800"],
+  PARTIAL: ["Success", "text-emerald-700"],
   RESTRICTED: ["Restricted", "text-rose-700"],
   NOT_FOUND: ["Nothing found", "text-slate-600"],
   NOT_CONFIGURED: ["Not configured", "text-slate-600"],
@@ -39,12 +39,12 @@ const iconSites: Record<string, string> = {
   wikipedia: "https://en.wikipedia.org", tavily: "https://tavily.com", duckduckgo: "https://duckduckgo.com",
 };
 const filters = [
-  ["all", "All"], ["success", "Success"], ["partial", "Partial"], ["restricted", "Restricted"],
+  ["all", "All"], ["success", "Success"], ["restricted", "Restricted"],
   ["failed", "Failed"], ["not_found", "Nothing found"], ["link_only", "Link only"],
 ] as const;
 type Group = Exclude<(typeof filters)[number][0], "all">;
 const groups: Partial<Record<SourceActivity["status"], Group>> = {
-  SUCCESS: "success", PARTIAL: "partial", RESTRICTED: "restricted", NOT_FOUND: "not_found", LINK_ONLY: "link_only",
+  SUCCESS: "success", PARTIAL: "success", RESTRICTED: "restricted", NOT_FOUND: "not_found", LINK_ONLY: "link_only",
 };
 const groupOf = (status: SourceActivity["status"]): Group => groups[status] ?? "failed";
 
@@ -226,11 +226,10 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
 
       {checked.length > 0 ? (
         <>
-          <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             {([
               ["Sources attempted", attempted, "text-slate-900"],
               ["Successful", count("success"), "text-emerald-700"],
-              ["Partial", count("partial"), "text-amber-800"],
               ["Restricted", count("restricted"), "text-rose-700"],
               ["Failed", count("failed"), "text-rose-700"],
               ["Nothing found", count("not_found"), "text-slate-900"],
@@ -243,7 +242,6 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
           </dl>
           <div aria-hidden className="mt-3 flex h-1.5 overflow-hidden rounded-full bg-slate-100">
             <div className="bg-emerald-600" style={{ width: share("success") }} />
-            <div className="bg-amber-400" style={{ width: share("partial") }} />
           </div>
           {report.source_summary && <p className="mt-2 text-xs text-slate-600">{report.source_summary.verified_evidence} verified evidence sources</p>}
         </>
