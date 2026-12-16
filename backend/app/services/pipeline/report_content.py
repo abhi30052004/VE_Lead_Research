@@ -572,7 +572,7 @@ def build_company_report(
     for platform, outcome in outcomes.items():
         row = next((r for r in activity if r.key == platform and r.category == "Social profile"), None)
         if row is None:
-            row = SourceActivity(source={"linkedin": "LinkedIn", "facebook": "Facebook", "instagram": "Instagram", "x": "X"}.get(platform, platform.title()),
+            row = SourceActivity(source={"linkedin": "LinkedIn", "facebook": "Facebook", "instagram": "Instagram", "x": "X", "glassdoor": "Glassdoor", "trustpilot": "Trustpilot", "g2": "G2", "crunchbase": "Crunchbase"}.get(platform, platform.title()),
                 key=platform, category="Social profile", method="Platform discovery",
                 status=discovery_status_map.get(outcome, "NOT_FOUND"),
                 reason=discovery_reasons.get(outcome, ""))

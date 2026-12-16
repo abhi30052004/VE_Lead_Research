@@ -3,7 +3,9 @@ from __future__ import annotations
 import re
 import time
 import uuid
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlparse
 
@@ -185,6 +187,83 @@ def _query_gdelt_doc(db: Session, company_name: str, timeout: int, job_id: uuid.
         return [], False
 
 
+def _query_google_news_rss(
+    db: Session,
+    company_name: str,
+    country: str,
+    timeout: int,
+    job_id: uuid.UUID | None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Query Google News public RSS search feed for recent company coverage."""
+    norm_q = " ".join(company_name.strip().split())
+    if not norm_q:
+        return [], True
+    gl = country.strip().upper() if len(country.strip()) == 2 else "US"
+    cache_key = f"google_news:{gl}:{norm_q.lower()}"
+    cached = provider_manager.get_cached(db, "google_news", cache_key)
+    if cached is not None:
+        provider_manager.finalize_reservation(db, None, provider="google_news", operation="news", job_id=job_id, success=True, cached=True)
+        return list(cached.get("articles") or []), True
+
+    if not provider_manager.is_provider_configured("google_news"):
+        return [], False
+
+    try:
+        res = provider_manager.reserve_quota(db, "google_news", job_id=job_id, units=1)
+    except AttributeError:
+        return [], False
+    if res is None:
+        return [], False
+
+    url = "https://news.google.com/rss/search"
+    t0 = time.perf_counter()
+    try:
+        def _do_req() -> list[dict[str, Any]]:
+            with httpx.Client(timeout=timeout, follow_redirects=True, trust_env=False) as client:
+                resp = client.get(url, params={"q": f'"{norm_q}"', "hl": "en-US", "gl": gl, "ceid": f"{gl}:en"})
+                resp.raise_for_status()
+                if len(resp.content) > 2_000_000:
+                    raise ValueError("Google News RSS response exceeded size limit")
+                root = ET.fromstring(resp.content)
+            parsed: list[dict[str, Any]] = []
+            for item in root.findall("./channel/item")[:10]:
+                link = (item.findtext("link") or "").strip()
+                title = (item.findtext("title") or "").strip()
+                pub_raw = (item.findtext("pubDate") or "").strip()
+                src_el = item.find("source")
+                src_url = (src_el.attrib.get("url") or "") if src_el is not None else ""
+                src_domain = (urlparse(src_url).hostname or urlparse(link).hostname or "").lower().removeprefix("www.")
+                pub_iso = None
+                if pub_raw:
+                    try:
+                        dt = parsedate_to_datetime(pub_raw)
+                        pub_iso = (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).isoformat()
+                    except Exception:
+                        pub_iso = None
+                if link:
+                    parsed.append({
+                        "url": link,
+                        "title": title,
+                        "domain": src_domain,
+                        "seendate": pub_iso,
+                        "_news_provider": "google_news",
+                    })
+            return parsed
+
+        articles = provider_manager.execute_with_policy("google_news", _do_req, max_retries=0)
+        lat = int((time.perf_counter() - t0) * 1000)
+        provider_manager.finalize_reservation(db, res, provider="google_news", operation="news", job_id=job_id, success=True, latency_ms=lat)
+        provider_manager.put_cached(
+            db, "google_news", cache_key, url, {"articles": articles}, get_settings().cache_ttl_search_seconds
+        )
+        return articles, True
+    except Exception as exc:
+        lat = int((time.perf_counter() - t0) * 1000)
+        provider_manager.finalize_reservation(db, res, provider="google_news", operation="news", job_id=job_id, success=False, latency_ms=lat, error=str(exc))
+        logger.debug("Google News RSS query failed for %s: %s", company_name, exc)
+        return [], False
+
+
 def run_a8_regulatory_investigator(
     db: Session,
     *,
@@ -222,12 +301,16 @@ def run_a8_regulatory_investigator(
         "India SEBI Orders & Warnings (sebi.gov.in)",
     ]
 
-    # 1. GDELT Doc 2.0 global news discovery
+    # 1. GDELT Doc 2.0 + Google News RSS discovery
     articles, gdelt_ok = _query_gdelt_doc(db, company_name, settings.provider_timeout_seconds, job_id)
     if not gdelt_ok:
         limitations.append("GDELT global news index was unavailable or disabled.")
+    gnews_articles, gnews_ok = _query_google_news_rss(db, company_name, country, settings.provider_timeout_seconds, job_id)
+    all_news_articles = [*articles, *gnews_articles]
 
-    for art in articles:
+    for art in all_news_articles:
+        src_provider = str(art.get("_news_provider") or "gdelt")
+        src_label = "Google News" if src_provider == "google_news" else "GDELT"
         url = str(art.get("url") or "").strip()
         if not url or url in seen_urls or is_third_party_homepage(url, website_report.domain):
             continue
@@ -262,10 +345,11 @@ def run_a8_regulatory_investigator(
             company_id=company_id,
             job_id=job_id,
             agent="A8_REGULATORY",
-            title=title or "GDELT public news mention",
-            summary=enforce_legal_safe_language(f"[{cat}] News article via GDELT ({domain_src})"),
+            title=title or f"{src_label} public news mention",
+            summary=enforce_legal_safe_language(f"[{cat}] News article via {src_label} ({domain_src})"),
             url=url,
-            source_type="news_gdelt",
+            source_type=f"news_{src_provider}",
+            provider=src_provider,
             excerpt=f"{title} | Source: {domain_src} | Seen: {seen_date or 'unknown'}",
             verification_status="PARTIALLY_VERIFIED" if auth in ("OFFICIAL_REGULATOR", "GOVERNMENT_PUBLICATION", "REPUTABLE_MEDIA") else "UNVERIFIED",
             confidence=0.8 if auth == "OFFICIAL_REGULATOR" else (0.7 if auth == "REPUTABLE_MEDIA" else 0.55),

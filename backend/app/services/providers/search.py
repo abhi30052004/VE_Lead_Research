@@ -79,7 +79,7 @@ def search_web_public(
 
     # Check cache first
     cached = provider_manager.get_cached(db, "search", f"v2:{norm_q}:{max_results}")
-    if cached is not None and cached.get("provider") in ("tavily", "duckduckgo"):
+    if cached is not None and cached.get("provider") in ("tavily", "serper", "duckduckgo"):
         provider_manager.finalize_reservation(
             db, None, provider=cached.get("provider", "cache"), operation="search", job_id=job_id, success=True, cached=True
         )
@@ -143,6 +143,38 @@ def search_web_public(
             logger.warning("Tavily search skipped: %s", reason)
             provider_manager.finalize_reservation(db, None, provider="tavily", operation="search_gate", job_id=job_id,
                                                  success=False, error=reason, affect_health=False)
+
+    # 2b. Optional Google Search via Serper API when configured
+    if provider_manager.is_provider_configured("serper"):
+        res = provider_manager.reserve_quota(db, "serper", job_id=job_id, units=1)
+        if res is not None:
+            t0 = time.perf_counter()
+            try:
+                hits = provider_manager.execute_with_policy(
+                    "serper",
+                    lambda: _search_serper(norm_q, settings.serper_api_key.strip(), max_results, settings.provider_timeout_seconds),
+                    max_retries=0,
+                )
+                hits = _dedupe_hits(hits, max_results)
+                lat = int((time.perf_counter() - t0) * 1000)
+                provider_manager.finalize_reservation(
+                    db, res, provider="serper", operation="search", job_id=job_id, success=True, latency_ms=lat
+                )
+                provider_manager.put_cached(
+                    db,
+                    "search",
+                    f"v2:{norm_q}:{max_results}",
+                    norm_q,
+                    {"provider": "serper", "hits": [h.__dict__ for h in hits]},
+                    settings.cache_ttl_search_seconds,
+                )
+                return hits
+            except Exception as exc:
+                lat = int((time.perf_counter() - t0) * 1000)
+                provider_manager.finalize_reservation(
+                    db, res, provider="serper", operation="search", job_id=job_id, success=False, latency_ms=lat, error=str(exc)
+                )
+                logger.warning("Serper search failed, falling back: %s", exc)
 
     # 3. Free no-key fallback: DuckDuckGo HTML (when automated commercial fallback is enabled)
     if provider_manager.is_provider_configured("duckduckgo"):
@@ -229,6 +261,34 @@ def _search_tavily(query: str, api_key: str, max_results: int, timeout: int) -> 
                 snippet=sanitize_untrusted_text(item.get("content", ""), max_len=800),
                 provider="tavily",
                 published_at=item.get("published_date"),
+            )
+        )
+    return hits
+
+
+def _search_serper(query: str, api_key: str, max_results: int, timeout: int) -> list[SearchHit]:
+    with httpx.Client(timeout=timeout, trust_env=False) as client:
+        resp = client.post(
+            "https://google.serper.dev/search",
+            headers={"X-API-KEY": api_key.strip(), "Content-Type": "application/json"},
+            json={"q": query, "num": max_results},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    hits: list[SearchHit] = []
+    for item in data.get("organic", [])[:max_results]:
+        url = item.get("link", "")
+        try:
+            validate_url_ssrf(url, resolve_dns=False)
+        except Exception:
+            continue
+        hits.append(
+            SearchHit(
+                title=sanitize_untrusted_text(item.get("title", ""), max_len=240),
+                url=url,
+                snippet=sanitize_untrusted_text(item.get("snippet", ""), max_len=800),
+                provider="serper",
+                published_at=item.get("date"),
             )
         )
     return hits

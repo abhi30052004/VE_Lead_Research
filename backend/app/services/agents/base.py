@@ -90,7 +90,7 @@ def create_evidence(
         source_role=classify_source(url, source_type),
         target_entity=(target_entity or str(company_id))[:255],
         source_entity=(source_entity or "UNKNOWN")[:255],
-        provider=(provider or next((name for name in ("tavily", "wikidata", "wikipedia", "gleif", "companies_house", "sec_edgar", "gdelt", "duckduckgo", "rdap") if name in source_type), "public_http"))[:64],
+        provider=(provider or next((name for name in ("tavily", "serper", "wikidata", "wikipedia", "gleif", "companies_house", "sec_edgar", "gdelt", "google_news", "duckduckgo", "rdap") if name in source_type), "public_http"))[:64],
         routing_version=2,
         eligible_for_research=True,
         published_at=published_at,

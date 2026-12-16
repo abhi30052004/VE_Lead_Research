@@ -18,7 +18,8 @@ from app.services.providers.source_roles import normalize_platform_url
 
 PROVIDER_NAMES = {
     "website": "Official website",
-    "tavily": "Tavily search", "duckduckgo": "DuckDuckGo search", "gdelt": "GDELT news index",
+    "tavily": "Tavily search", "serper": "Google search (Serper)", "duckduckgo": "DuckDuckGo search",
+    "gdelt": "GDELT news index", "google_news": "Google News",
     "gleif": "GLEIF", "companies_house": "UK Companies House", "sec_edgar": "SEC EDGAR",
     "abr_au": "Australian Business Register", "ca_orgbook": "Canada OrgBook", "mca_india": "India MCA open data",
     "wikidata": "Wikidata", "wikipedia": "Wikipedia", "rdap_dns_tls": "Domain registration, DNS and TLS",
@@ -52,7 +53,7 @@ _PLATFORMS = {
 # A successful call to one of these can still find nothing about the company.
 _LOOKUPS = {"Web search", "News", "Company registry", "Financial filings", "Public knowledge base", "Public technical signal"}
 # Switched on and off by a setting rather than by a credential.
-_TOGGLED = {"duckduckgo", "gdelt", "wayback", "commoncrawl", "ca_orgbook", "greenhouse", "lever", "ashby"}
+_TOGGLED = {"duckduckgo", "gdelt", "google_news", "wayback", "commoncrawl", "ca_orgbook", "greenhouse", "lever", "ashby"}
 
 
 def classify_failure(error: str | None) -> tuple[str, str]:

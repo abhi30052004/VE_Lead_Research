@@ -495,3 +495,90 @@ def test_per_platform_search_personal_leads_and_all_outcomes(monkeypatch: pytest
     assert rep.platform_outcomes["instagram"] == "NOT_FOUND"
     assert rep.platform_outcomes["x"] == "NOT_FOUND"
     assert not any("/in/" in p.url for p in rep.profiles)
+
+
+def test_prepare_tavily_query_and_extended_platform_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.providers.search import _prepare_tavily_query
+
+    cleaned, domains = _prepare_tavily_query("teckvalley india (site:x.com OR site:twitter.com)")
+    assert cleaned == "teckvalley india"
+    assert domains == ["x.com", "twitter.com"]
+
+    stub = _StubSession()
+    w_rep = WebsiteReport(domain="teckvalley.co.in", reachable=True, http_status=200)
+
+    def _mock_search(_db, query: str, **_kw):
+        if "glassdoor.com" in query:
+            return [SearchHit(title="TeckValley Reviews | Glassdoor", url="https://www.glassdoor.com/Overview/Working-at-TeckValley-EI_IE123.htm", snippet="TeckValley India", provider="tavily")]
+        if "trustpilot.com" in query:
+            return [SearchHit(title="TeckValley Reviews | Trustpilot", url="https://www.trustpilot.com/review/teckvalley.co.in", snippet="TeckValley customer reviews", provider="tavily")]
+        if "g2.com" in query:
+            return [SearchHit(title="TeckValley | G2", url="https://www.g2.com/products/teckvalley/reviews", snippet="TeckValley software", provider="tavily")]
+        if "crunchbase.com" in query:
+            return [SearchHit(title="TeckValley - Crunchbase Company Profile", url="https://www.crunchbase.com/organization/teckvalley", snippet="TeckValley funding", provider="tavily")]
+        return []
+
+    monkeypatch.setattr("app.services.agents.a3_reputation.search_web_public", _mock_search)
+    rep, _ = run_a3_reputation_investigator(
+        stub,
+        company_id=uuid.uuid4(),
+        job_id=uuid.uuid4(),
+        company_name="TeckValley India Pvt. Ltd.",
+        country="IN",
+        website_report=w_rep,
+        budget=SharedResearchBudget(depth="standard"),
+    )
+    for plat in ("glassdoor", "trustpilot", "g2", "crunchbase"):
+        assert rep.platform_outcomes[plat] == "FOUND"
+    assert any("trustpilot.com" in m.source_url for m in rep.mentions)
+
+
+def test_google_news_rss_and_tech_fingerprinting(monkeypatch: pytest.MonkeyPatch) -> None:
+    from bs4 import BeautifulSoup
+    from app.services.agents.a8_regulatory import _query_google_news_rss
+    from app.services.providers.page_technology import find_page_technologies
+
+    rss_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>TeckValley expands operations - Example Times</title>
+        <link>https://exampletimes.com/teckvalley-expands</link>
+        <pubDate>Mon, 16 Dec 2026 10:00:00 GMT</pubDate>
+        <source url="https://exampletimes.com">Example Times</source>
+      </item>
+    </channel></rss>"""
+
+    class _Resp:
+        content = rss_xml
+        def raise_for_status(self) -> None:
+            return None
+
+    class _Client:
+        def __init__(self, **_kw): ...
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def get(self, *_a, **_kw): return _Resp()
+
+    monkeypatch.setattr("app.services.agents.a8_regulatory.httpx.Client", _Client)
+    monkeypatch.setattr("app.services.agents.a8_regulatory.provider_manager.get_cached", lambda *_a, **_kw: None)
+    monkeypatch.setattr("app.services.agents.a8_regulatory.provider_manager.put_cached", lambda *_a, **_kw: None)
+    monkeypatch.setattr("app.services.agents.a8_regulatory.provider_manager.is_provider_configured", lambda p: p == "google_news")
+    monkeypatch.setattr("app.services.agents.a8_regulatory.provider_manager.reserve_quota", lambda *_a, **_kw: object())
+    monkeypatch.setattr("app.services.agents.a8_regulatory.provider_manager.finalize_reservation", lambda *_a, **_kw: None)
+
+    articles, ok = _query_google_news_rss(_StubSession(), "TeckValley", "IN", 5, uuid.uuid4())
+    assert ok is True
+    assert len(articles) == 1
+    assert articles[0]["_news_provider"] == "google_news"
+    assert articles[0]["domain"] == "exampletimes.com"
+
+    html = """
+    <html><head>
+      <link rel="stylesheet" href="/assets/tailwindcss.min.css" />
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/app.js"></script>
+      <script src="https://cdn.mxpnl.com/libs/mixpanel-2-latest.min.js"></script>
+      <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+    </head><body></body></html>
+    """
+    techs = find_page_technologies(BeautifulSoup(html, "html.parser"), "https://teckvalley.co.in/")
+    assert {"Tailwind CSS", "Cloudflare", "Mixpanel", "Razorpay"}.issubset(set(techs))

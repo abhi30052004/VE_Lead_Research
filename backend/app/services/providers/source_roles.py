@@ -44,7 +44,11 @@ SOCIAL_LABELS: dict[str, str] = {
     "google_business": "Google Maps",
 }
 
-_FACEBOOK_EXCLUDED = {"sharer", "sharer.php", "share.php", "dialog", "login", "help", "policies", "privacy", "watch", "events", "groups", "marketplace", "plugins", "pg"}
+_FACEBOOK_EXCLUDED = {
+    "sharer", "sharer.php", "share.php", "dialog", "login", "help", "policies", "privacy",
+    "watch", "events", "groups", "marketplace", "plugins", "pg", "reel", "reels",
+    "photo", "photos", "videos", "posts", "story.php", "permalink.php", "profile.php",
+}
 _INSTAGRAM_EXCLUDED = {"p", "reel", "reels", "stories", "explore", "accounts", "tv", "direct", "about"}
 _X_EXCLUDED = {"intent", "share", "home", "search", "i", "hashtag", "login", "signup", "explore", "settings"}
 _YOUTUBE_EXCLUDED = {"watch", "shorts", "results", "playlist", "feed", "embed", "live"}
@@ -92,6 +96,10 @@ def normalize_platform_url(url: str) -> PlatformMatch | None:
                 return None
             handle = parts[1]
             return PlatformMatch("facebook", "Facebook", "social", f"https://www.facebook.com/p/{handle}", handle)
+        if first == "people" and len(parts) >= 2:
+            handle = parts[1][:80]
+            page_path = "/".join(parts[:3]) if len(parts) >= 3 and parts[2].isdigit() else "/".join(parts[:2])
+            return PlatformMatch("facebook", "Facebook", "social", f"https://www.facebook.com/{page_path}", handle)
         if first == "pages" and len(parts) >= 2:
             handle = parts[1][:80]
             page_path = "/".join(parts[:3]) if len(parts) >= 3 and parts[2].isdigit() else "/".join(parts[:2])
