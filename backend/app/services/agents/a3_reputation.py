@@ -72,7 +72,10 @@ def _matches_target_entity(hit: SearchHit, company_name: str, domain: str | None
         return True
     if domain:
         stem = domain.lower().removeprefix("www.").split(".", 1)[0]
-        if len(stem) >= 4 and re.search(rf"(?<![\w]){re.escape(stem)}(?![\w])", blob):
+        if len(stem) >= 4 and (
+            re.search(rf"(?<![\w]){re.escape(stem)}(?![\w])", blob)
+            or stem in re.sub(r"\s+", "", blob)
+        ):
             return True
     return False
 
@@ -89,18 +92,18 @@ def _detect_conflicting_domain(hit: SearchHit, official_domain: str | None) -> s
 
 
 _PLATFORM_SITE_FILTERS: dict[str, str] = {
+    "x": "site:x.com OR site:twitter.com",
+    "instagram": "site:instagram.com",
+    "youtube": "site:youtube.com",
     "linkedin": "site:linkedin.com",
     "facebook": "site:facebook.com",
-    "instagram": "site:instagram.com",
-    "x": "site:x.com OR site:twitter.com",
-    "youtube": "site:youtube.com",
 }
 _REVIEW_PLATFORM_FILTERS: dict[str, str] = {
     "glassdoor": "site:glassdoor.com",
     "trustpilot": "site:trustpilot.com/review",
     "g2": "site:g2.com/products",
 }
-_DISCOVERY_PLATFORMS: tuple[str, ...] = ("linkedin", "facebook", "instagram", "x", "youtube")
+_DISCOVERY_PLATFORMS: tuple[str, ...] = ("x", "instagram", "youtube", "linkedin", "facebook")
 
 
 def _detect_platform(url: str) -> str:
@@ -253,7 +256,7 @@ def run_a3_reputation_investigator(
     )
     social_hits: list[SearchHit] = []
     found_platforms = {p.platform for p in profiles_out}
-    core_social = ("linkedin", "facebook", "instagram", "x")
+    core_social = ("x", "instagram", "youtube", "linkedin", "facebook")
     ordered_platforms = [*core_social, *(p for p in _DISCOVERY_PLATFORMS if p not in core_social)]
     missing_platforms = [p for p in ordered_platforms if p not in found_platforms and p in _PLATFORM_SITE_FILTERS]
     platform_outcomes: dict[str, str] = {platform: "FOUND" for platform in found_platforms}
@@ -267,10 +270,41 @@ def run_a3_reputation_investigator(
             batch_hits = search_web_public(db, social_query, job_id=job_id, max_results=5)
             completed_searches += 1
             platform_outcomes[platform] = "NOT_FOUND"
-            social_hits.extend(
-                hit for hit in batch_hits
-                if (m := normalize_platform_url(hit.url)) and m.platform == platform
-            )
+            for hit in batch_hits:
+                m = normalize_platform_url(hit.url)
+                if m and m.platform == platform:
+                    social_hits.append(hit)
+                elif platform == "instagram" and "instagram.com/" in hit.url.lower():
+                    hm = re.search(r"@([a-zA-Z0-9._]{3,30})", f"{hit.title} {hit.snippet}")
+                    if hm and _matches_target_entity(hit, company_name, domain):
+                        social_hits.append(SearchHit(
+                            title=hit.title,
+                            url=f"https://www.instagram.com/{hm.group(1)}",
+                            snippet=hit.snippet,
+                            provider=hit.provider,
+                            published_at=hit.published_at,
+                        ))
+                elif platform == "youtube" and "youtube.com/" in hit.url.lower() and _matches_target_entity(hit, company_name, domain):
+                    platform_outcomes["youtube"] = "FOUND"
+                    if hit.url not in seen_urls and hit.url not in reused_urls:
+                        seen_urls.add(hit.url)
+                        ev_yt = create_evidence(
+                            db,
+                            company_id=company_id,
+                            job_id=job_id,
+                            agent="A3_REPUTATION",
+                            title=hit.title or "YouTube video mention",
+                            summary="Public YouTube result matching company.",
+                            url=hit.url,
+                            source_type=f"social_search_{hit.provider}",
+                            excerpt=hit.snippet,
+                            verification_status="PARTIALLY_VERIFIED",
+                            confidence=0.6,
+                            related_score_factor="social_presence",
+                            is_primary_source=False,
+                            published_at=_parse_iso_dt(hit.published_at),
+                        )
+                        evidence_ids.append(str(ev_yt.id))
         except SearchBudgetExceeded:
             search_budget_exhausted = True
             platform_outcomes[platform] = "BUDGET_SKIPPED"
@@ -323,7 +357,8 @@ def run_a3_reputation_investigator(
         normalized_company = normalize_company_name(company_name)
         domain_stem = domain.lower().removeprefix("www.").split(".", 1)[0] if domain else ""
         domain_match = bool(domain and domain.lower() in f"{hit.title} {hit.snippet}".lower())
-        stem_match = bool(len(domain_stem) >= 4 and domain_stem in f"{normalized_title} {canonical_url}".lower())
+        collapsed_blob = re.sub(r"\s+", "", f"{normalized_title} {canonical_url}".lower())
+        stem_match = bool(len(domain_stem) >= 4 and (domain_stem in collapsed_blob or domain_stem in re.sub(r"\s+", "", hit.snippet.lower())))
         if normalized_company not in normalized_title and not domain_match and not stem_match:
             continue
         if canonical_url in seen_urls or canonical_url in reused_urls or hit.url in seen_urls or hit.url in reused_urls:
