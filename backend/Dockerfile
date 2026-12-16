@@ -4,10 +4,11 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core fonts-noto-core \
     && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    && python -m playwright install --with-deps chromium
 
 ARG INSTALL_BROWSER=false
-RUN if [ "$INSTALL_BROWSER" = "true" ]; then pip install --no-cache-dir crawl4ai playwright && python -m playwright install --with-deps chromium; fi
+RUN if [ "$INSTALL_BROWSER" = "true" ]; then pip install --no-cache-dir crawl4ai; fi
 
 COPY . .
 EXPOSE 8000
