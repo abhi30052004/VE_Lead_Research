@@ -12,10 +12,10 @@ import {
   UserCog,
   Users,
 } from "lucide-react";
+import { prefetchLeads } from "../lib/leadsQuery";
 import { api } from "../lib/api";
 import { AuthProvider, useAuth, useOptionalAuth } from "../contexts/AuthContext";
 import { LoginScreen } from "./LoginScreen";
-import { PageLoader } from "./PageLoader";
 
 const navItems = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -45,7 +45,7 @@ const LayoutContent: React.FC = () => {
       void qc.prefetchQuery({ queryKey: ["dashboard-stats"], queryFn: ({ signal }) => api.getDashboardStats({ signal }) });
     } else if (to === "/leads") {
       void import("../pages/LeadsPage");
-      void qc.prefetchQuery({ queryKey: ["leads", "", "", "", 0], queryFn: ({ signal }) => api.listLeads({ limit: 50, offset: 0 }, { signal }) });
+      prefetchLeads(qc);
     } else if (to === "/evidence") {
       void import("../pages/EvidenceExplorerPage");
     } else if (to === "/reports") {
@@ -184,7 +184,7 @@ const LayoutContent: React.FC = () => {
                 : "Research detail")}
           </span>
         </div>
-        <Suspense fallback={<PageLoader />}>
+        <Suspense fallback={null}>
           <Outlet />
         </Suspense>
       </main>

@@ -1,24 +1,25 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Loader2,
   Plus,
   Search,
-  Trash2,
   Upload,
 } from "lucide-react";
 import { api, CsvImportResult, LeadCreateInput, LeadItem } from "../lib/api";
+import { LEADS_PAGE_SIZE, leadsQuery } from "../lib/leadsQuery";
+import { BrandLoader } from "../components/BrandLoader";
+import { LeadsSection } from "../components/LeadsSection";
 import { ResearchProgressPanel } from "../components/ResearchProgressPanel";
-import { TriageBadge } from "../components/TriageBadge";
 import { Dialog } from "../components/Dialog";
 
 const ACTIVE_JOB_STATUSES = new Set(["QUEUED", "DISPATCHED", "RUNNING", "RETRYING"]);
-const PAGE_SIZE = 50;
+const FINISHED_JOB_STATUSES = new Set(["COMPLETED", "PARTIAL"]);
+const PROGRESS_WAIT_MS = 5000;
+
+const isActive = (lead: LeadItem) => ACTIVE_JOB_STATUSES.has(lead.latest_job_status || "");
 
 const COUNTRY_OPTIONS: { value: string; label: string }[] = [
   { value: "WORLDWIDE", label: "Worldwide / Global" },
@@ -115,7 +116,8 @@ export const LeadsPage: React.FC = () => {
   const [q, setQ] = useState("");
   const [tierFilter, setTierFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
-  const [page, setPage] = useState(0);
+  const [openPage, setOpenPage] = useState(0);
+  const [finishedPage, setFinishedPage] = useState(0);
   const [expandedJobId, setExpandedJobId] = useState<string | null>(initialJobId);
   const [showAddForm, setShowAddForm] = useState(false);
   const [createdLead, setCreatedLead] = useState<LeadItem | null>(null);
@@ -132,45 +134,68 @@ export const LeadsPage: React.FC = () => {
     depth: "standard",
   });
 
-  const { data: leads = [], isLoading, isError, error } = useQuery({
-    queryKey: ["leads", q, tierFilter, statusFilter, page],
-    queryFn: ({ signal }) =>
-      api.listLeads(
-        {
-          q: q || undefined,
-          triage_tier: tierFilter || undefined,
-          status: statusFilter || undefined,
-          limit: PAGE_SIZE,
-          offset: page * PAGE_SIZE,
-        },
-        { signal }
-      ),
+  const filters = { q, tier: tierFilter, status: statusFilter };
+  const open = useQuery({
+    ...leadsQuery("open", filters, openPage),
     placeholderData: keepPreviousData,
-    refetchInterval: (query) => {
-      const rows = query.state.data || [];
-      return rows.some((l) => l.latest_job_status && ACTIVE_JOB_STATUSES.has(l.latest_job_status)) ? 5000 : false;
-    },
+    refetchInterval: (query) => ((query.state.data || []).some(isActive) ? 5000 : false),
   });
+  const finished = useQuery({ ...leadsQuery("finished", filters, finishedPage), placeholderData: keepPreviousData });
+  const openLeads = open.data || [];
+  const finishedLeads = finished.data || [];
+  const hasFilters = Boolean(q || tierFilter || statusFilter);
+  const nothingToShow =
+    open.isSuccess && finished.isSuccess && openLeads.length + finishedLeads.length === 0 && openPage + finishedPage === 0;
+
+  // A lead that stops being active has probably finished, so look for it in the other section.
+  const activeJobIds = openLeads.filter(isActive).map((lead) => lead.latest_job_id).join();
+  const previousActiveJobIds = useRef(activeJobIds);
+  useEffect(() => {
+    const stopped = previousActiveJobIds.current.split(",").some((id) => id && !activeJobIds.includes(id));
+    previousActiveJobIds.current = activeJobIds;
+    if (stopped) void qc.invalidateQueries({ queryKey: ["leads", "finished"] });
+  }, [activeJobIds, qc]);
+
+  const resetPages = () => {
+    setOpenPage(0);
+    setFinishedPage(0);
+  };
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setQ(searchText);
-      setPage(0);
+      setOpenPage(0);
+      setFinishedPage(0);
     }, 250);
     return () => window.clearTimeout(timer);
   }, [searchText]);
 
   const createMutation = useMutation({
-    mutationFn: (payload: LeadCreateInput) => api.createLead(payload),
+    mutationFn: async (payload: LeadCreateInput) => {
+      const lead = await api.createLead(payload);
+      const jobId = lead.latest_job_id;
+      if (jobId) {
+        // Keep the loader up until progress can be shown, but never let a slow read hold back a saved lead.
+        await Promise.race([
+          qc.prefetchQuery({
+            queryKey: ["research-job", jobId],
+            queryFn: ({ signal }) => api.getResearchJob(jobId, { signal }),
+          }),
+          new Promise((resolve) => window.setTimeout(resolve, PROGRESS_WAIT_MS)),
+        ]);
+      }
+      return lead;
+    },
     onSuccess: (lead) => {
       setCreatedLead(lead);
       if (lead.latest_job_id) {
         setExpandedJobId(lead.latest_job_id);
       }
-      qc.setQueryData<LeadItem[]>(["leads", "", "", "", 0], (prev) => {
+      const group = FINISHED_JOB_STATUSES.has(lead.latest_job_status || "") ? "finished" : "open";
+      qc.setQueryData(leadsQuery(group).queryKey, (prev) => {
         if (!prev) return [lead];
         const filtered = prev.filter((item) => item.id !== lead.id);
-        return [lead, ...filtered].slice(0, PAGE_SIZE);
+        return [lead, ...filtered].slice(0, LEADS_PAGE_SIZE);
       });
       void qc.invalidateQueries({ queryKey: ["leads"], refetchType: "active" });
       void qc.invalidateQueries({ queryKey: ["dashboard-stats"], refetchType: "active" });
@@ -242,6 +267,23 @@ export const LeadsPage: React.FC = () => {
     }
   };
 
+  // A lead that was just added stays open here, so its report does not jump away when it moves to Completed Leads.
+  const pinnedJobId =
+    expandedJobId &&
+    (expandedJobId === createdLead?.latest_job_id ||
+      ![...openLeads, ...finishedLeads].some((lead) => lead.latest_job_id === expandedJobId))
+      ? expandedJobId
+      : null;
+  const rowProps = {
+    expandedJobId,
+    pinnedJobId,
+    onToggle: setExpandedJobId,
+    onRemove: (lead: LeadItem) => {
+      deleteMutation.reset();
+      setDeleteTarget(lead);
+    },
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -257,8 +299,9 @@ export const LeadsPage: React.FC = () => {
           </label>
           <button
             type="button"
+            disabled={createMutation.isPending}
             onClick={() => setShowAddForm((v) => !v)}
-            aria-expanded={showAddForm}
+            aria-expanded={showAddForm && !createMutation.isPending}
             aria-controls="lead-intake-form"
             className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
           >
@@ -355,7 +398,9 @@ export const LeadsPage: React.FC = () => {
         </div>
       )}
 
-      {showAddForm && (
+      {createMutation.isPending && <BrandLoader label="Starting research…" />}
+
+      {showAddForm && !createMutation.isPending && (
         <form id="lead-intake-form" onSubmit={handleSubmit} className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
           <h2 className="text-base font-semibold text-slate-900">New Lead Intake</h2>
           {createMutation.isError && (
@@ -459,32 +504,19 @@ export const LeadsPage: React.FC = () => {
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
           </div>
-          {createMutation.isPending && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800"
-            >
-              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
-              <span>Creating lead and starting research...</span>
-            </div>
-          )}
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              disabled={createMutation.isPending}
               onClick={() => setShowAddForm(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700 disabled:opacity-50"
+              className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={createMutation.isPending}
-              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
             >
-              {createMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-              <span>{createMutation.isPending ? "Starting Research..." : "Create & Start Research"}</span>
+              Create & Start Research
             </button>
           </div>
         </form>
@@ -504,7 +536,7 @@ export const LeadsPage: React.FC = () => {
         <select
           aria-label="Filter by triage tier"
           value={tierFilter}
-          onChange={(e) => { setTierFilter(e.target.value); setPage(0); }}
+          onChange={(e) => { setTierFilter(e.target.value); resetPages(); }}
           className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
         >
           <option value="">All Triage Tiers</option>
@@ -515,7 +547,7 @@ export const LeadsPage: React.FC = () => {
         <select
           aria-label="Filter by lead status"
           value={statusFilter}
-          onChange={(e) => { setStatusFilter(e.target.value); setPage(0); }}
+          onChange={(e) => { setStatusFilter(e.target.value); resetPages(); }}
           className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
         >
           <option value="">All Statuses</option>
@@ -528,10 +560,10 @@ export const LeadsPage: React.FC = () => {
         </select>
       </div>
 
-      {expandedJobId && !leads.some((l) => l.latest_job_id === expandedJobId) && (
+      {pinnedJobId && (
         <div className="rounded-xl border border-indigo-200 bg-slate-50/70 p-5 shadow-xs">
           <ResearchProgressPanel
-            jobId={expandedJobId}
+            jobId={pinnedJobId}
             onNotFound={() => {
               setExpandedJobId(null);
               if (routeJobId) {
@@ -546,128 +578,38 @@ export const LeadsPage: React.FC = () => {
         </div>
       )}
 
-      <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
-        {isLoading ? (
-          <div role="status" aria-label="Loading leads" className="space-y-3 p-5">
-            {[0, 1, 2, 3].map((idx) => (
-              <div key={idx} className="h-12 animate-pulse rounded-lg bg-slate-100" />
-            ))}
-          </div>
-        ) : isError ? (
-          <div className="p-6 text-sm text-rose-700">Error loading leads: {(error as Error).message}</div>
-        ) : leads.length === 0 ? (
-          <div className="p-10 text-center">
-            <Search className="mx-auto mb-3 h-7 w-7 text-indigo-500" />
-            <h2 className="text-base font-semibold text-slate-900">{q || tierFilter || statusFilter ? "No leads matched your filters." : "Start with your first lead"}</h2>
-            <p className="mt-2 text-sm text-slate-500">{q || tierFilter || statusFilter ? "Try a different search or clear your filters." : "Add a company or import a CSV to start researching."}</p>
-            {Boolean(q || tierFilter || statusFilter) && <button type="button" onClick={() => { setSearchText(""); setTierFilter(""); setStatusFilter(""); }} className="mt-4 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-indigo-700">Clear filters</button>}
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table aria-label="Leads" className="w-full min-w-[720px] text-left text-sm">
-              <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-                <tr>
-                  <th className="px-5 py-3">Company</th>
-                  <th className="px-5 py-3">Source</th>
-                  <th className="px-5 py-3">Country</th>
-                  <th className="px-5 py-3">Research Status</th>
-                  <th className="px-5 py-3">Triage</th>
-                  <th className="px-5 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {leads.map((lead) => {
-                  const isExpanded = Boolean(lead.latest_job_id && expandedJobId === lead.latest_job_id);
-                  return (
-                    <React.Fragment key={lead.id}>
-                      <tr className="hover:bg-slate-50">
-                        <td className="max-w-xs px-5 py-3">
-                          <div className="break-words font-medium text-slate-900">{lead.company_name}</div>
-                          <div className="break-all text-xs text-slate-500">{lead.website || "Auto-discovery"}</div>
-                          {lead.latest_job_id && (
-                            <button
-                              type="button"
-                              aria-expanded={isExpanded}
-                              onClick={() => setExpandedJobId(isExpanded ? null : lead.latest_job_id || null)}
-                              className="mt-1 inline-flex items-center gap-0.5 text-xs font-medium text-indigo-600 hover:underline"
-                            >
-                              <span>Progress</span>
-                              {isExpanded ? (
-                                <ChevronUp className="h-3 w-3" />
-                              ) : (
-                                <ChevronDown className="h-3 w-3" />
-                              )}
-                            </button>
-                          )}
-                        </td>
-                        <td className="px-5 py-3 text-xs uppercase text-slate-600">{lead.source}</td>
-                        <td className="px-5 py-3 text-slate-700">{lead.country}</td>
-                        <td className="px-5 py-3">
-                          <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                            {lead.latest_job_status || lead.status}
-                          </span>
-                        </td>
-                        <td className="px-5 py-3">
-                          <TriageBadge tier={lead.triage_tier} action={lead.triage_action} rule={lead.triage_rule} />
-                        </td>
-                        <td className="px-5 py-3 text-right">
-                          <div className="inline-flex items-center justify-end gap-3 whitespace-nowrap">
-                            <Link to={`/companies/${lead.company_id}${lead.latest_job_id ? `?job_id=${lead.latest_job_id}` : ""}`} className="text-xs font-semibold text-indigo-600 hover:underline">
-                              Intelligence
-                            </Link>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                deleteMutation.reset();
-                                setDeleteTarget(lead);
-                              }}
-                              aria-label={`Remove ${lead.company_name}`}
-                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 hover:text-rose-800"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              Remove
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                      {isExpanded && lead.latest_job_id && (
-                        <tr className="bg-slate-50/70">
-                          <td colSpan={6} className="px-5 py-4">
-                            <ResearchProgressPanel jobId={lead.latest_job_id} />
-                          </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {(page > 0 || leads.length === PAGE_SIZE) && (
-        <div className="flex items-center justify-between text-xs text-slate-600">
-          <span>Showing {page * PAGE_SIZE + 1}–{page * PAGE_SIZE + leads.length}</span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={page === 0}
-              onClick={() => setPage((p) => Math.max(0, p - 1))}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 disabled:opacity-40"
-            >
-              Previous
-            </button>
-            <button
-              type="button"
-              disabled={leads.length < PAGE_SIZE}
-              onClick={() => setPage((p) => p + 1)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 disabled:opacity-40"
-            >
-              Next
-            </button>
-          </div>
+      {nothingToShow ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center shadow-xs">
+          <Search className="mx-auto mb-3 h-7 w-7 text-indigo-500" />
+          <h2 className="text-base font-semibold text-slate-900">{hasFilters ? "No leads matched your filters." : "Start with your first lead"}</h2>
+          <p className="mt-2 text-sm text-slate-500">{hasFilters ? "Try a different search or clear your filters." : "Add a company or import a CSV to start researching."}</p>
+          {hasFilters && <button type="button" onClick={() => { setSearchText(""); setTierFilter(""); setStatusFilter(""); resetPages(); }} className="mt-4 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-indigo-700">Clear filters</button>}
         </div>
+      ) : (
+        <>
+          <LeadsSection
+            title="In Progress & Failed"
+            description="Research that is queued, running, failed or cancelled."
+            emptyText={hasFilters ? "No matching leads here." : "Nothing in progress. All research has finished."}
+            leads={openLeads}
+            isLoading={open.isLoading}
+            error={open.error}
+            page={openPage}
+            onPageChange={setOpenPage}
+            {...rowProps}
+          />
+          <LeadsSection
+            title="Completed Leads"
+            description="Research finished and the report is ready. Partial means some checks failed or found too little evidence."
+            emptyText={hasFilters ? "No matching leads here." : "No completed leads yet. They appear here when research finishes."}
+            leads={finishedLeads}
+            isLoading={finished.isLoading}
+            error={finished.error}
+            page={finishedPage}
+            onPageChange={setFinishedPage}
+            {...rowProps}
+          />
+        </>
       )}
 
       {deleteTarget && (

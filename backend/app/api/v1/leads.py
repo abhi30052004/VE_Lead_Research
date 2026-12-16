@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, UploadFile, status
 from pydantic import ValidationError
@@ -21,6 +22,7 @@ from app.services.orchestrator.outbox import dispatch_after_response
 
 router = APIRouter(prefix="/leads", tags=["leads"])
 
+_FINISHED_JOB_STATUSES = ("COMPLETED", "PARTIAL")
 _IMPORT_CHUNK = 200  # rows saved together
 _IMPORT_MAX_ROWS = 2000  # each new row starts a research job
 _IMPORT_MAX_BYTES = 5_000_000
@@ -143,6 +145,7 @@ def list_leads(
     status_filter: str | None = Query(default=None, alias="status"),
     country: str | None = Query(default=None),
     triage_tier: str | None = Query(default=None),
+    research: Literal["open", "finished"] | None = Query(default=None, description="Split leads by whether their latest research produced a report"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     user: User = Depends(require_role("viewer")),
@@ -158,6 +161,10 @@ def list_leads(
         stmt = stmt.where(Lead.country == country.upper())
     if triage_tier:
         stmt = stmt.where(TriageDecision.tier == triage_tier.upper())
+    if research == "finished":
+        stmt = stmt.where(ResearchJob.status.in_(_FINISHED_JOB_STATUSES))
+    elif research == "open":
+        stmt = stmt.where(or_(ResearchJob.status.is_(None), ResearchJob.status.notin_(_FINISHED_JOB_STATUSES)))
 
     rows = db.execute(stmt.offset(offset).limit(limit + 1)).all()
     has_more = len(rows) > limit

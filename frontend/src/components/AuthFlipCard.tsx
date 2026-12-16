@@ -88,6 +88,11 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
     flipTo(nextMode);
   };
 
+  const signIn = (username: string, password: string, remember: boolean): Promise<LoginResponse> => {
+    if (auth) return auth.login(username, password, remember);
+    return remember ? api.login(username, password, true) : api.login(username, password);
+  };
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedUser = identifier.trim();
@@ -99,9 +104,7 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
     setLoginSubmitting(true);
     setLoginError(null);
     try {
-      const res = auth
-        ? await auth.login(trimmedUser, loginPassword, rememberMe)
-        : await (rememberMe ? api.login(trimmedUser, loginPassword, true) : api.login(trimmedUser, loginPassword));
+      const res = await signIn(trimmedUser, loginPassword, rememberMe);
       onAuthenticated?.({ login: res });
     } catch (err) {
       if (err instanceof ApiError) {
@@ -145,8 +148,14 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
         password: regPassword,
         confirm_password: confirmPassword,
       });
-      setRegResult(res);
       setIdentifier(res.user.email);
+      const login = await signIn(res.user.email, regPassword, false).catch(() => null);
+      if (login) {
+        onAuthenticated?.({ login });
+        return;
+      }
+      // Sign-in was refused, e.g. because the email must be verified first.
+      setRegResult(res);
       setRegPassword("");
       setConfirmPassword("");
     } catch (err) {

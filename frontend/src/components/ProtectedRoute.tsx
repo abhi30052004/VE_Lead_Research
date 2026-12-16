@@ -1,13 +1,14 @@
 import React from "react";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
+import { BrandLoader } from "./BrandLoader";
 
 export const ProtectedRoute: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const { status } = useAuth();
   const location = useLocation();
 
   if (status === "loading") {
-    return <div className="min-h-screen bg-slate-50" aria-busy="true" />;
+    return <BrandLoader label="Checking your session…" />;
   }
 
   if (status === "unauthenticated") {

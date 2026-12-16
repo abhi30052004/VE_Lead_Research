@@ -778,13 +778,14 @@ export const api = {
   getDashboardStats: ({ signal }: { signal?: AbortSignal } = {}) =>
     request<DashboardStats>("/research/dashboard/stats", { signal }),
   listLeads: (
-    params?: { q?: string; status?: string; triage_tier?: string; limit?: number; offset?: number },
+    params?: { q?: string; status?: string; triage_tier?: string; research?: "open" | "finished"; limit?: number; offset?: number },
     options?: { signal?: AbortSignal }
   ) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set("q", params.q);
     if (params?.status) qs.set("status", params.status);
     if (params?.triage_tier) qs.set("triage_tier", params.triage_tier);
+    if (params?.research) qs.set("research", params.research);
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));
     if (params?.offset !== undefined) qs.set("offset", String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";

@@ -31,7 +31,7 @@ describe("VE Lead Research Frontend", () => {
   });
 
   it("renders leads list, creates a lead, and imports CSV", async () => {
-    vi.spyOn(api, "listLeads").mockResolvedValue([
+    vi.spyOn(api, "listLeads").mockImplementation(async (params) => params?.research !== "finished" ? [] : [
       {
         id: "lead-1",
         company_id: "comp-1",
@@ -300,16 +300,12 @@ describe("VE Lead Research Frontend", () => {
     expect(screen.queryByText(/Restoring session/i)).not.toBeInTheDocument();
   });
 
-  it("uses a plain spinner for page loading", async () => {
-    vi.spyOn(api, "getDashboardStats").mockImplementation(() => new Promise(() => {}));
+  it("shows no spinner while dashboard data loads", () => {
+    const stats = vi.spyOn(api, "getDashboardStats").mockImplementation(() => new Promise(() => {}));
     const { container } = renderWithProviders(<DashboardPage />);
-    const loader = await screen.findByTestId("ve-page-loader");
-    expect(loader).toBeInTheDocument();
-    expect(loader).toHaveClass("absolute", "inset-0", "items-center", "justify-center");
-    expect(screen.getByText(/Loading dashboard metrics/i)).toBeInTheDocument();
-    expect(container.querySelectorAll("svg")).toHaveLength(1);
-    expect(loader).not.toHaveTextContent("Virtual Employee");
-    expect(screen.queryByTestId("ve-post-login-loader")).not.toBeInTheDocument();
+    expect(stats).toHaveBeenCalled();
+    expect(container.querySelectorAll("svg")).toHaveLength(0);
+    expect(screen.queryByText(/Loading/i)).not.toBeInTheDocument();
   });
 
   it("shows queue degradation alert on Dashboard and Review Queue confirm/override/filters", async () => {

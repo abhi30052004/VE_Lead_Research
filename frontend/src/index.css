@@ -69,6 +69,27 @@ button:disabled { cursor: not-allowed; }
   .app-main button { min-height: 40px; }
   .workspace-breadcrumb { margin-bottom: 20px; }
 }
+.brand-loader { position: fixed; inset: 0; margin: 0; z-index: 100; display: grid; place-items: center; padding: 24px; background: #fff; transition: opacity 300ms ease; }
+.brand-loader[data-leaving="true"] { opacity: 0; pointer-events: none; }
+.brand-loader-lockup { display: flex; align-items: center; gap: 18px; color: #16282d; transition: transform 300ms ease; }
+.brand-loader[data-leaving="true"] .brand-loader-lockup { transform: scale(1.06); }
+.brand-loader-text { display: flex; flex-direction: column; align-items: flex-end; }
+.brand-loader-text > * { animation: brand-reveal 600ms cubic-bezier(.16, 1, .3, 1) 180ms backwards; }
+.brand-loader-text > :nth-child(2) { animation-delay: 260ms; }
+.brand-loader-text > :nth-child(3) { animation-delay: 380ms; }
+.brand-loader-name { font-size: 32px; font-weight: 900; line-height: 1.08; letter-spacing: -0.03em; }
+.brand-loader-tagline { margin-top: 6px; margin-right: -0.2em; font-size: 12px; letter-spacing: 0.2em; }
+.brand-loader-mark { width: 98px; height: 98px; flex-shrink: 0; border-radius: 15px; animation: brand-pop 650ms cubic-bezier(.34, 1.56, .64, 1) backwards, brand-ring 1.8s ease-out 800ms infinite; }
+.brand-loader-tm { align-self: flex-start; margin-left: -12px; font-size: 10px; font-weight: 800; animation: brand-reveal 600ms ease-out 380ms backwards; }
+.brand-loader-check { stroke-dasharray: 100; animation: brand-draw 700ms cubic-bezier(.65, 0, .35, 1) 250ms backwards; }
+.brand-loader-dot { transform-box: fill-box; transform-origin: center; animation: brand-dot 500ms cubic-bezier(.34, 1.56, .64, 1) 600ms backwards, brand-float 1.8s ease-in-out 1100ms infinite; }
+@keyframes brand-reveal { from { opacity: 0; transform: translateY(14px); clip-path: inset(0 0 100% 0); } to { clip-path: inset(0 0 -20% 0); } }
+@keyframes brand-pop { from { opacity: 0; transform: scale(.5) rotate(-12deg); } }
+@keyframes brand-ring { from { box-shadow: 0 0 0 0 rgb(6 214 180 / 40%); } 70%, to { box-shadow: 0 0 0 16px rgb(6 214 180 / 0%); } }
+@keyframes brand-draw { from { opacity: 0; stroke-dashoffset: 100; } 10% { opacity: 1; } to { stroke-dashoffset: 0; } }
+@keyframes brand-dot { from { opacity: 0; transform: scale(0); } }
+@keyframes brand-float { 50% { transform: translateY(-9px); } }
 @media (prefers-reduced-motion: reduce) {
+  .brand-loader * { animation-delay: 0s !important; }
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }

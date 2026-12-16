@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type CompanyReportData, type ReportFinding, type ReportSource, type SourceActivity, type EvidenceItem } from "../lib/api";
-import { PageLoader } from "./PageLoader";
+import { InlineLoader } from "./InlineLoader";
 import { Dialog } from "./Dialog";
 
 export const statusStyles: Record<ReportFinding["status"], [string, string]> = {
@@ -202,7 +202,7 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
   const onToggle = (event: SyntheticEvent<HTMLDetailsElement>) => event.currentTarget.open && setOpened(true);
   const evidenceList = (items: ReportSource[]) => (
     <>
-      {evidence.isLoading && <PageLoader inline label="Loading evidence records..." />}
+      {evidence.isLoading && <InlineLoader label="Loading evidence records..." />}
       {evidence.error && <p role="alert" className="text-xs text-rose-700">{evidence.error.message}</p>}
       <ul className="divide-y divide-slate-100 text-sm">
         {items.map((source) => <SourceDetails key={source.reference} source={source} supports={supports.get(source.reference)} records={records} active={active === source.reference} />)}
@@ -357,7 +357,7 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
           </section>)}
         </div>)}
         <div className="mt-4 space-y-3">
-          {evidence.isLoading && <PageLoader inline label="Loading collected details..." />}
+          {evidence.isLoading && <InlineLoader label="Loading collected details..." />}
           {evidence.error && <p role="alert" className="text-sm text-rose-700">Could not load full evidence records. <button type="button" className="underline" onClick={() => evidence.refetch()}>Retry</button></p>}
           {selected.sources.map(source => <article key={source.reference} className="rounded-xl border border-slate-200 p-3">
             <SourceLink source={source} label={source.title} />

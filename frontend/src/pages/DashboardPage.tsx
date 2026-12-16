@@ -2,8 +2,8 @@ import React, { useEffect } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, AlertTriangle, CheckCircle2, Clock, RefreshCw, Sparkles, TrendingUp, Users } from "lucide-react";
+import { prefetchLeads } from "../lib/leadsQuery";
 import { api } from "../lib/api";
-import { PageLoader } from "../components/PageLoader";
 import { TriageBadge } from "../components/TriageBadge";
 
 const toneClasses: Record<"indigo" | "emerald" | "amber" | "rose", string> = {
@@ -42,13 +42,10 @@ export const DashboardPage: React.FC = () => {
   useEffect(() => {
     if (!loaded) return;
     void import("./LeadsPage");
-    void qc.prefetchQuery({
-      queryKey: ["leads", "", "", "", 0],
-      queryFn: ({ signal }) => api.listLeads({ limit: 50, offset: 0 }, { signal }),
-    });
+    prefetchLeads(qc);
   }, [loaded, qc]);
 
-  if (isLoading) return <PageLoader label="Loading dashboard metrics..." />;
+  if (isLoading) return null;
   if (isError) {
     return (
       <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
