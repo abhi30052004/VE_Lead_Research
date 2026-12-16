@@ -292,7 +292,7 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
                   <span className="block break-words text-sm font-semibold text-slate-900">{row.source}</span>
                   <span className="block text-xs text-slate-600">{row.method || row.category}</span>
                 </span>
-                <span className={`shrink-0 text-xs font-medium ${activityStyles[row.status][1]}`}>{row.method === "Platform discovery" && row.discovery_status ? ({ FOUND: "Found", NOT_FOUND: "No matching profile", SEARCH_FAILED: "Search failed", BUDGET_SKIPPED: "Budget skipped" }[row.discovery_status] || row.discovery_status) : activityStyles[row.status][0]}</span>
+                <span className={`shrink-0 text-xs font-medium ${activityStyles[row.status][1]}`}>{row.method === "Platform discovery" && row.discovery_status ? ({ FOUND: "Found", NOT_FOUND: "No matching profile", SEARCH_FAILED: "Search failed", BUDGET_SKIPPED: "Budget skipped", RESTRICTED: "Access restricted" }[row.discovery_status] || row.discovery_status) : activityStyles[row.status][0]}</span>
                 <button type="button" aria-label={`Details for ${row.source}`} className="rounded-lg border border-slate-300 px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
                   onClick={(event) => { event.preventDefault(); event.stopPropagation(); showDetails(row); }}>Details</button>
                 <ChevronDown aria-hidden className="size-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180" />

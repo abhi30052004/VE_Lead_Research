@@ -234,7 +234,13 @@ def run_a3_reputation_investigator(
 
     # 2. Public search for missing enabled platforms (one targeted query per platform;
     #    core social platforms get budget priority before general reviews/contacts).
-    country_hint = "" if country.strip().upper() in ("WORLDWIDE", "GLOBAL", "") else f" {country.strip()}"
+    search_name = normalize_company_name(company_name) or company_name
+    country_clean = country.strip()
+    country_hint = (
+        ""
+        if country_clean.upper() in ("WORLDWIDE", "GLOBAL", "") or country_clean.lower() in search_name.lower()
+        else f" {country_clean}"
+    )
     social_hits: list[SearchHit] = []
     found_platforms = {p.platform for p in profiles_out}
     core_social = ("linkedin", "facebook", "instagram", "x")
@@ -242,7 +248,7 @@ def run_a3_reputation_investigator(
     missing_platforms = [p for p in ordered_platforms if p not in found_platforms and p in _PLATFORM_SITE_FILTERS]
     platform_outcomes: dict[str, str] = {platform: "FOUND" for platform in found_platforms}
     for platform in missing_platforms:
-        social_query = f'"{company_name}"{country_hint} ({_PLATFORM_SITE_FILTERS[platform]})'
+        social_query = f'"{search_name}"{country_hint} ({_PLATFORM_SITE_FILTERS[platform]})'
         if budget is not None and not budget.acquire_search(social_query, agent="A3_REPUTATION"):
             search_budget_exhausted = True
             platform_outcomes[platform] = "BUDGET_SKIPPED"

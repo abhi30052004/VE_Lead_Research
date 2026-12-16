@@ -559,14 +559,23 @@ def build_company_report(
         "SEARCH_FAILED": "Platform discovery search failed. Profile availability is unknown.",
         "BUDGET_SKIPPED": "Platform discovery was skipped because the search budget was reached.",
         "FOUND": "Company profile found; see the collected evidence and access status.",
+        "RESTRICTED": "The platform refused automated access to the profile page.",
     }
-    for platform, outcome in reputation.discovery_outcomes.items():
+    discovery_status_map = {
+        "NOT_FOUND": "NOT_FOUND",
+        "SEARCH_FAILED": "FAILED",
+        "BUDGET_SKIPPED": "DISABLED",
+        "FOUND": "LINK_ONLY",
+        "RESTRICTED": "RESTRICTED",
+    }
+    outcomes = reputation.platform_outcomes or reputation.discovery_outcomes
+    for platform, outcome in outcomes.items():
         row = next((r for r in activity if r.key == platform and r.category == "Social profile"), None)
         if row is None:
             row = SourceActivity(source={"linkedin": "LinkedIn", "facebook": "Facebook", "instagram": "Instagram", "x": "X"}.get(platform, platform.title()),
                 key=platform, category="Social profile", method="Platform discovery",
-                status={"NOT_FOUND": "NOT_FOUND", "SEARCH_FAILED": "FAILED", "BUDGET_SKIPPED": "DISABLED", "FOUND": "LINK_ONLY"}[outcome],
-                reason=discovery_reasons[outcome])
+                status=discovery_status_map.get(outcome, "NOT_FOUND"),
+                reason=discovery_reasons.get(outcome, ""))
             activity.append(row)
         row.discovery_status = outcome
     intelligence, unavailable = build_intelligence_sections(
