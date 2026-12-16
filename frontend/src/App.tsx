@@ -103,7 +103,8 @@ export const App: React.FC = () => {
           <Route element={<ProtectedRoute />}>
             <Route element={<Layout />}>
               <Route path="/" element={<DashboardPage />} />
-              <Route path="/leads" element={<LeadsPage />} />
+              <Route path="/leads" element={<LeadsPage key="finished" />} />
+              <Route path="/in-progress" element={<LeadsPage key="open" view="open" />} />
               <Route path="/companies/:companyId" element={<CompanyIntelligencePage />} />
               <Route path="/progress" element={<LeadsPage />} />
               <Route path="/progress/:jobId" element={<LeadsPage />} />

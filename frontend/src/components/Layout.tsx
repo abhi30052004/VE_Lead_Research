@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeft,
   ChevronRight,
+  Clock,
   FileText,
   LayoutDashboard,
   LogOut,
@@ -20,6 +21,7 @@ import { LoginScreen } from "./LoginScreen";
 const navItems = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
   { to: "/leads", label: "Leads & Research", icon: Users },
+  { to: "/in-progress", label: "In Progress & Failed", icon: Clock },
   { to: "/evidence", label: "Evidence Explorer", icon: Search },
   { to: "/reports", label: "Reports", icon: FileText },
 ];
@@ -43,7 +45,7 @@ const LayoutContent: React.FC = () => {
   const prefetchRoute = (to: string) => {
     if (to === "/") {
       void qc.prefetchQuery({ queryKey: ["dashboard-stats"], queryFn: ({ signal }) => api.getDashboardStats({ signal }) });
-    } else if (to === "/leads") {
+    } else if (to === "/leads" || to === "/in-progress") {
       void import("../pages/LeadsPage");
       prefetchLeads(qc);
     } else if (to === "/evidence") {

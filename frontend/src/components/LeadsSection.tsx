@@ -15,7 +15,8 @@ const PAGE_BUTTON_CLASS =
 
 interface LeadsSectionProps {
   title: string;
-  description: string;
+  /** Leave out when the page heading already says what the list is. */
+  description?: string;
   emptyText: string;
   leads: LeadItem[];
   isLoading: boolean;
@@ -44,10 +45,12 @@ export const LeadsSection: React.FC<LeadsSectionProps> = ({
   onRemove,
 }) => (
   <section aria-label={title} className="space-y-3">
-    <div>
-      <h2 className="text-base font-semibold text-slate-900">{title}</h2>
-      <p className="text-xs text-slate-500">{description}</p>
-    </div>
+    {description && (
+      <div>
+        <h2 className="text-base font-semibold text-slate-900">{title}</h2>
+        <p className="text-xs text-slate-500">{description}</p>
+      </div>
+    )}
     <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
       {isLoading ? (
         <div role="status" aria-label={`Loading ${title}`} className="space-y-3 p-5">

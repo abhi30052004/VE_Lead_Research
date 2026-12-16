@@ -9,15 +9,13 @@ import {
   Upload,
 } from "lucide-react";
 import { api, CsvImportResult, LeadCreateInput, LeadItem } from "../lib/api";
-import { LEADS_PAGE_SIZE, leadsQuery } from "../lib/leadsQuery";
-import { BrandLoader } from "../components/BrandLoader";
+import { LEADS_PAGE_SIZE, leadsQuery, NO_LEAD_FILTERS, type LeadGroup } from "../lib/leadsQuery";
 import { LeadsSection } from "../components/LeadsSection";
 import { ResearchProgressPanel } from "../components/ResearchProgressPanel";
 import { Dialog } from "../components/Dialog";
 
 const ACTIVE_JOB_STATUSES = new Set(["QUEUED", "DISPATCHED", "RUNNING", "RETRYING"]);
 const FINISHED_JOB_STATUSES = new Set(["COMPLETED", "PARTIAL"]);
-const PROGRESS_WAIT_MS = 5000;
 
 const isActive = (lead: LeadItem) => ACTIVE_JOB_STATUSES.has(lead.latest_job_status || "");
 
@@ -105,7 +103,8 @@ const INDUSTRY_OPTIONS: string[] = [
   "Other",
 ];
 
-export const LeadsPage: React.FC = () => {
+/** "finished" is the Leads & Research page; "open" lists research that is still running or did not succeed. */
+export const LeadsPage: React.FC<{ view?: LeadGroup }> = ({ view = "finished" }) => {
   const navigate = useNavigate();
   const { jobId: routeJobId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -135,19 +134,27 @@ export const LeadsPage: React.FC = () => {
   });
 
   const filters = { q, tier: tierFilter, status: statusFilter };
+  // Leads & Research needs the open leads too, unfiltered, to notice when one finishes.
   const open = useQuery({
-    ...leadsQuery("open", filters, openPage),
+    ...leadsQuery("open", view === "open" ? filters : NO_LEAD_FILTERS, openPage),
     placeholderData: keepPreviousData,
     refetchInterval: (query) => ((query.state.data || []).some(isActive) ? 5000 : false),
   });
-  const finished = useQuery({ ...leadsQuery("finished", filters, finishedPage), placeholderData: keepPreviousData });
+  const finished = useQuery({
+    ...leadsQuery("finished", filters, finishedPage),
+    placeholderData: keepPreviousData,
+    enabled: view === "finished",
+  });
   const openLeads = open.data || [];
   const finishedLeads = finished.data || [];
   const hasFilters = Boolean(q || tierFilter || statusFilter);
-  const nothingToShow =
-    open.isSuccess && finished.isSuccess && openLeads.length + finishedLeads.length === 0 && openPage + finishedPage === 0;
+  const visibleLeads = view === "open" ? openLeads : finishedLeads;
+  const noLeadsYet = view === "finished" && open.isSuccess && finished.isSuccess && openLeads.length + finishedLeads.length === 0;
+  const nothingToShow = hasFilters
+    ? (view === "open" ? open : finished).isSuccess && visibleLeads.length === 0 && openPage + finishedPage === 0
+    : noLeadsYet && finishedPage === 0;
 
-  // A lead that stops being active has probably finished, so look for it in the other section.
+  // A lead that stops being active has probably finished, so look for it in Completed Leads.
   const activeJobIds = openLeads.filter(isActive).map((lead) => lead.latest_job_id).join();
   const previousActiveJobIds = useRef(activeJobIds);
   useEffect(() => {
@@ -171,21 +178,8 @@ export const LeadsPage: React.FC = () => {
   }, [searchText]);
 
   const createMutation = useMutation({
-    mutationFn: async (payload: LeadCreateInput) => {
-      const lead = await api.createLead(payload);
-      const jobId = lead.latest_job_id;
-      if (jobId) {
-        // Keep the loader up until progress can be shown, but never let a slow read hold back a saved lead.
-        await Promise.race([
-          qc.prefetchQuery({
-            queryKey: ["research-job", jobId],
-            queryFn: ({ signal }) => api.getResearchJob(jobId, { signal }),
-          }),
-          new Promise((resolve) => window.setTimeout(resolve, PROGRESS_WAIT_MS)),
-        ]);
-      }
-      return lead;
-    },
+    mutationFn: (payload: LeadCreateInput) => api.createLead(payload),
+    onMutate: () => setCreatedLead(null),
     onSuccess: (lead) => {
       setCreatedLead(lead);
       if (lead.latest_job_id) {
@@ -268,10 +262,11 @@ export const LeadsPage: React.FC = () => {
   };
 
   // A lead that was just added stays open here, so its report does not jump away when it moves to Completed Leads.
+  // The same goes for a lead that leaves this page while its report is open.
   const pinnedJobId =
     expandedJobId &&
     (expandedJobId === createdLead?.latest_job_id ||
-      ![...openLeads, ...finishedLeads].some((lead) => lead.latest_job_id === expandedJobId))
+      !visibleLeads.some((lead) => lead.latest_job_id === expandedJobId))
       ? expandedJobId
       : null;
   const rowProps = {
@@ -288,10 +283,14 @@ export const LeadsPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Leads & Research</h1>
-          <p className="text-sm text-slate-500">Add leads, import CSVs, and expand any company row to track live verification progress.</p>
+          <h1 className="text-2xl font-bold text-slate-900">{view === "open" ? "In Progress & Failed" : "Leads & Research"}</h1>
+          <p className="text-sm text-slate-500">
+            {view === "open"
+              ? "Research that is queued, running, failed or cancelled. Expand any company row to track live progress."
+              : "Add leads, import CSVs, and expand any completed lead to read its report."}
+          </p>
         </div>
-        <div className="flex items-center gap-2.5">
+        {view === "finished" && <div className="flex items-center gap-2.5">
           <label className="relative inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-within:ring-2 focus-within:ring-indigo-500">
             <Upload className="h-4 w-4" />
             <span>{importMutation.isPending ? "Importing..." : "Import CSV"}</span>
@@ -308,7 +307,7 @@ export const LeadsPage: React.FC = () => {
             <Plus className="h-4 w-4" />
             Add Lead
           </button>
-        </div>
+        </div>}
       </div>
 
       {createdLead && (
@@ -359,7 +358,8 @@ export const LeadsPage: React.FC = () => {
         <div className="space-y-2 rounded-xl border border-indigo-200 bg-indigo-50 p-4 text-sm text-indigo-900">
           <div>
             CSV Import complete: <b>{csvResult.created_count}</b> created, <b>{csvResult.deduplicated_count}</b> deduplicated,{" "}
-            <b>{csvResult.failed_count}</b> failed (out of {csvResult.total_rows} rows).
+            <b>{csvResult.failed_count}</b> failed (out of {csvResult.total_rows} rows).{" "}
+            <Link to="/in-progress" className="font-semibold text-indigo-700 underline">Track their progress</Link>
           </div>
           {csvResult.errors.length > 0 && (
             <ul className="list-disc space-y-1 pl-5 text-xs text-rose-800">
@@ -397,8 +397,6 @@ export const LeadsPage: React.FC = () => {
           Failed to delete lead: {(deleteMutation.error as Error).message}
         </div>
       )}
-
-      {createMutation.isPending && <BrandLoader label="Starting research…" />}
 
       {showAddForm && !createMutation.isPending && (
         <form id="lead-intake-form" onSubmit={handleSubmit} className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
@@ -560,10 +558,15 @@ export const LeadsPage: React.FC = () => {
         </select>
       </div>
 
-      {pinnedJobId && (
+      {(createMutation.isPending || pinnedJobId) && (
         <div className="rounded-xl border border-indigo-200 bg-slate-50/70 p-5 shadow-xs">
           <ResearchProgressPanel
-            jobId={pinnedJobId}
+            jobId={createMutation.isPending ? null : pinnedJobId}
+            starting={
+              createMutation.variables && (createMutation.isPending || pinnedJobId === createdLead?.latest_job_id)
+                ? createMutation.variables
+                : undefined
+            }
             onNotFound={() => {
               setExpandedJobId(null);
               if (routeJobId) {
@@ -585,31 +588,29 @@ export const LeadsPage: React.FC = () => {
           <p className="mt-2 text-sm text-slate-500">{hasFilters ? "Try a different search or clear your filters." : "Add a company or import a CSV to start researching."}</p>
           {hasFilters && <button type="button" onClick={() => { setSearchText(""); setTierFilter(""); setStatusFilter(""); resetPages(); }} className="mt-4 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-indigo-700">Clear filters</button>}
         </div>
+      ) : view === "open" ? (
+        <LeadsSection
+          title="In Progress & Failed"
+          emptyText="Nothing in progress. All research has finished."
+          leads={openLeads}
+          isLoading={open.isLoading}
+          error={open.error}
+          page={openPage}
+          onPageChange={setOpenPage}
+          {...rowProps}
+        />
       ) : (
-        <>
-          <LeadsSection
-            title="In Progress & Failed"
-            description="Research that is queued, running, failed or cancelled."
-            emptyText={hasFilters ? "No matching leads here." : "Nothing in progress. All research has finished."}
-            leads={openLeads}
-            isLoading={open.isLoading}
-            error={open.error}
-            page={openPage}
-            onPageChange={setOpenPage}
-            {...rowProps}
-          />
-          <LeadsSection
-            title="Completed Leads"
-            description="Research finished and the report is ready. Partial means some checks failed or found too little evidence."
-            emptyText={hasFilters ? "No matching leads here." : "No completed leads yet. They appear here when research finishes."}
-            leads={finishedLeads}
-            isLoading={finished.isLoading}
-            error={finished.error}
-            page={finishedPage}
-            onPageChange={setFinishedPage}
-            {...rowProps}
-          />
-        </>
+        <LeadsSection
+          title="Completed Leads"
+          description="Research finished and the report is ready. Partial means some checks failed or found too little evidence."
+          emptyText="No completed leads yet. Research that is still running is under In Progress & Failed."
+          leads={finishedLeads}
+          isLoading={finished.isLoading}
+          error={finished.error}
+          page={finishedPage}
+          onPageChange={setFinishedPage}
+          {...rowProps}
+        />
       )}
 
       {deleteTarget && (

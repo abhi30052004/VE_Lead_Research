@@ -1,16 +1,18 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
-import { api, ApiError, type LeadItem } from "../lib/api";
+import { api, ApiError, type LeadItem, type ResearchJobDetail } from "../lib/api";
+import { ResearchProgressPanel } from "../components/ResearchProgressPanel";
+import * as files from "../lib/saveFile";
 import { LeadsPage } from "../pages/LeadsPage";
 
-function renderPage() {
+function renderPage(view?: "open" | "finished") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={qc}>
       <MemoryRouter>
-        <LeadsPage />
+        <LeadsPage view={view} />
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -25,24 +27,38 @@ function openFormAndSubmit() {
 }
 
 describe("Lead submission", () => {
-  it("replaces the form with one loader and restores the input if saving fails", async () => {
+  it("shows the progress report straight away and restores the input if saving fails", async () => {
     vi.spyOn(api, "listLeads").mockResolvedValue([]);
+    const read = vi.spyOn(api, "getResearchJob");
     let fail: (reason: Error) => void = () => {};
     const create = vi.spyOn(api, "createLead").mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
 
     openFormAndSubmit();
 
-    expect(await screen.findByTestId("brand-loader")).toBeInTheDocument();
+    expect(await screen.findByText("Research Progress: Acme Ltd")).toBeInTheDocument();
+    expect(screen.getByText(/Status: STARTING/)).toBeInTheDocument();
+    expect(screen.queryByTestId("brand-loader")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Company Name *")).not.toBeInTheDocument();
-    expect(screen.queryByText(/Creating lead|Starting Research\.\.\./)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add Lead" })).toBeDisabled();
+    expect(read).not.toHaveBeenCalled();
 
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
     fail(new ApiError(500, "HTTP_500", "Could not save lead"));
 
     expect(await screen.findByText("Could not save lead")).toBeInTheDocument();
     expect(screen.getByLabelText("Company Name *")).toHaveValue("Acme Ltd");
-    expect(screen.queryByTestId("brand-loader")).not.toBeInTheDocument();
+    expect(screen.queryByText("Research Progress: Acme Ltd")).not.toBeInTheDocument();
+  });
+
+  it("keeps the report open while the first progress update is on its way", async () => {
+    vi.spyOn(api, "listLeads").mockResolvedValue([]);
+    vi.spyOn(api, "createLead").mockResolvedValue(lead("Acme Ltd", "QUEUED"));
+    const read = vi.spyOn(api, "getResearchJob").mockImplementation(() => new Promise(() => {}));
+    openFormAndSubmit();
+    await waitFor(() => expect(read).toHaveBeenCalledWith("job-Acme Ltd", expect.anything()));
+    expect(screen.getByText("Research Progress: Acme Ltd")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Loading research job progress")).not.toBeInTheDocument();
   });
 });
 
@@ -54,8 +70,8 @@ function lead(name: string, jobStatus: string): LeadItem {
   };
 }
 
-describe("Lead sections", () => {
-  it("lists finished leads apart from the rest and labels partial results", async () => {
+describe("Lead lists", () => {
+  it("keeps finished leads on Leads & Research and the rest on their own page", async () => {
     vi.spyOn(api, "listLeads").mockImplementation(async (params) =>
       params?.research === "finished"
         ? [lead("Done Ltd", "COMPLETED"), lead("Half Ltd", "PARTIAL")]
@@ -63,26 +79,66 @@ describe("Lead sections", () => {
     );
     renderPage();
     const done = within(await screen.findByRole("table", { name: "Completed Leads" }));
-    const rest = within(await screen.findByRole("table", { name: "In Progress & Failed" }));
     expect(done.getByText("Completed")).toBeInTheDocument();
     expect(done.getByText("Partial")).toBeInTheDocument();
-    expect(done.queryByText("Busy Ltd")).not.toBeInTheDocument();
+    expect(screen.queryByText("Busy Ltd")).not.toBeInTheDocument();
+    cleanup();
+
+    renderPage("open");
+    const rest = within(await screen.findByRole("table", { name: "In Progress & Failed" }));
+    expect(rest.getByText("Busy Ltd")).toBeInTheDocument();
     expect(rest.getByText("Broken Ltd")).toBeInTheDocument();
-    expect(rest.queryByText("Done Ltd")).not.toBeInTheDocument();
+    expect(screen.queryByText("Done Ltd")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add Lead" })).not.toBeInTheDocument();
   });
 
-  it("moves a lead to Completed Leads once its research finishes", async () => {
+  it("shows a lead under Completed Leads once its research finishes", async () => {
     let status = "RUNNING";
     vi.spyOn(api, "listLeads").mockImplementation(async (params) =>
       (params?.research === "finished") === (status === "COMPLETED") ? [lead("Busy Ltd", status)] : []
     );
     const qc = renderPage();
-    expect(await screen.findByRole("table", { name: "In Progress & Failed" })).toBeInTheDocument();
+    expect(await screen.findByText(/No completed leads yet/)).toBeInTheDocument();
     status = "COMPLETED";
-    // Only the active list polls; the page must look for the finished lead itself.
+    // Only the open list polls; the page must look for the finished lead itself.
     await qc.refetchQueries({ queryKey: ["leads", "open"] });
     const done = within(await screen.findByRole("table", { name: "Completed Leads" }));
     expect(done.getByText("Busy Ltd")).toBeInTheDocument();
-    expect(screen.queryByRole("table", { name: "In Progress & Failed" })).not.toBeInTheDocument();
+  });
+});
+
+describe("PDF download", () => {
+  const job = (status: ResearchJobDetail["status"]): ResearchJobDetail => ({
+    id: "job-1", company_id: "c-1", company_name: "Acme & Sons Ltd.", company_domain: null, company_country: "GB", lead_id: "l-1",
+    status, depth: "standard", progress_pct: 100, current_stage: status, retry_count: 0, execution_id: "", request_id: "",
+    error_message: null, partial_results: {}, agent_runs: [], scorecard: null, triage: null, started_at: null,
+    completed_at: "2026-12-16T00:00:00Z", created_at: "2026-12-16T00:00:00Z",
+  });
+  function renderPanel() {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <ResearchProgressPanel jobId="job-1" />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+  }
+
+  it("saves the finished report under the company name", async () => {
+    vi.spyOn(api, "getResearchJob").mockResolvedValue(job("COMPLETED"));
+    const pdf = new Blob(["pdf"]);
+    const download = vi.spyOn(api, "downloadReportBlob").mockResolvedValue(pdf);
+    const save = vi.spyOn(files, "saveFile").mockImplementation(() => {});
+    renderPanel();
+    fireEvent.click(await screen.findByRole("button", { name: "Download PDF" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(pdf, "Acme_Sons_Ltd_report.pdf"));
+    expect(download).toHaveBeenCalledWith("job-1", "pdf");
+  });
+
+  it("is not offered when research failed", async () => {
+    vi.spyOn(api, "getResearchJob").mockResolvedValue(job("FAILED"));
+    renderPanel();
+    expect(await screen.findByRole("button", { name: "Retry Job" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Download PDF" })).not.toBeInTheDocument();
   });
 });
