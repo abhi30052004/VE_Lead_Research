@@ -90,7 +90,7 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
         cost_policy="free_tier_keyed",
         free_verified=True,
         docs_url="https://docs.tavily.com/",
-        default_per_job_limit=8,
+        default_per_job_limit=15,
         description="Tavily Search API (strictly disabled when TAVILY_MONTHLY_LIMIT=0).",
     ),
     "duckduckgo": ProviderSpec(
