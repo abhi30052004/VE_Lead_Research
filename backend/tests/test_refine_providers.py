@@ -58,3 +58,24 @@ def test_tavily_account_guard(monkeypatch, paygo, remaining, expected):
         "key": {"usage": 0, "limit": None}})
     monkeypatch.setattr(httpx, "Client", lambda **k: client)
     assert search.verify_tavily_free_account("test-key") is expected
+
+
+@pytest.mark.parametrize("confirmed,limit,usage,remaining,plan,expected", [
+    (False, None, 0, 10, "Researcher", False),
+    (True, None, 0, 10, "Researcher", True),
+    (True, 100, 0, 10, "Researcher", False),
+    (True, None, 1, 10, "Researcher", False),
+    (True, None, 0, 0, "Researcher", False),
+    (True, None, 0, 10, "Paid", False),
+])
+def test_explicit_paygo_confirmation_only_allows_null_free_account(monkeypatch, confirmed, limit, usage, remaining, plan, expected):
+    from types import SimpleNamespace
+    monkeypatch.setattr(search, "get_settings", lambda: SimpleNamespace(tavily_paygo_disabled_confirmed=confirmed))
+    client = Mock()
+    client.__enter__ = Mock(return_value=client)
+    client.__exit__ = Mock(return_value=False)
+    client.get.return_value = httpx.Response(200, request=httpx.Request("GET", "https://api.tavily.com/usage"), json={
+        "account": {"current_plan": plan, "plan_limit": remaining, "plan_usage": 0, "paygo_limit": limit, "paygo_usage": usage},
+        "key": {"usage": 0, "limit": None}})
+    monkeypatch.setattr(httpx, "Client", lambda **k: client)
+    assert search.verify_tavily_free_account("test-key") is expected

@@ -290,9 +290,13 @@ def verify_tavily_free_account(api_key: str, timeout: int = 10) -> bool:
         remaining = int(account["plan_limit"]) - int(account["plan_usage"])
         key_limit = key.get("limit")
         key_available = key_limit is None or int(key_limit) > int(key.get("usage", 0))
+        overage_disabled = account.get("paygo_limit") == 0 or (
+            "paygo_limit" in account and account["paygo_limit"] is None
+            and get_settings().tavily_paygo_disabled_confirmed
+        )
         reason = (
             "Tavily free-only policy: account plan is not a verified free plan" if not free else
-            "Tavily free-only policy: disabled paid overage could not be verified" if account.get("paygo_limit") != 0 or account.get("paygo_usage") != 0 else
+            "Tavily free-only policy: disabled paid overage could not be verified" if not overage_disabled or account.get("paygo_usage") != 0 else
             "Tavily account quota exhausted" if remaining <= 0 else
             "Tavily API key quota exhausted" if not key_available else None
         )
