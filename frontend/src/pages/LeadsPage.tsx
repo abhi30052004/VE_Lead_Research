@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Loader2,
   Plus,
   Search,
   Trash2,
@@ -458,20 +459,32 @@ export const LeadsPage: React.FC = () => {
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
           </div>
+          {createMutation.isPending && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800"
+            >
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
+              <span>Creating lead and starting research...</span>
+            </div>
+          )}
           <div className="flex justify-end gap-2">
             <button
               type="button"
+              disabled={createMutation.isPending}
               onClick={() => setShowAddForm(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700"
+              className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700 disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={createMutation.isPending}
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
-              {createMutation.isPending ? "Submitting..." : "Create & Start Research"}
+              {createMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+              <span>{createMutation.isPending ? "Starting Research..." : "Create & Start Research"}</span>
             </button>
           </div>
         </form>
