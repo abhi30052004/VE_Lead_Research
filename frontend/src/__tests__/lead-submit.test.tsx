@@ -1,3 +1,4 @@
+import type React from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -5,14 +6,15 @@ import { describe, expect, it, vi } from "vitest";
 import { api, ApiError, type LeadItem, type ResearchJobDetail } from "../lib/api";
 import { ResearchProgressPanel } from "../components/ResearchProgressPanel";
 import * as files from "../lib/saveFile";
+import { LeadHistoryPage } from "../pages/LeadHistoryPage";
 import { LeadsPage } from "../pages/LeadsPage";
 
-function renderPage(view?: "open" | "finished") {
+function renderPage(page: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={qc}>
       <MemoryRouter>
-        <LeadsPage view={view} />
+        {page}
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -20,7 +22,7 @@ function renderPage(view?: "open" | "finished") {
 }
 
 function openFormAndSubmit() {
-  renderPage();
+  renderPage(<LeadsPage />);
   fireEvent.click(screen.getByRole("button", { name: "Add Lead" }));
   fireEvent.change(screen.getByLabelText("Company Name *"), { target: { value: "Acme Ltd" } });
   fireEvent.click(screen.getByRole("button", { name: "Create & Start Research" }));
@@ -71,37 +73,58 @@ function lead(name: string, jobStatus: string): LeadItem {
 }
 
 describe("Lead lists", () => {
-  it("keeps finished leads on Leads & Research and the rest on their own page", async () => {
-    vi.spyOn(api, "listLeads").mockImplementation(async (params) =>
-      params?.research === "finished"
-        ? [lead("Done Ltd", "COMPLETED"), lead("Half Ltd", "PARTIAL")]
-        : [lead("Busy Ltd", "RUNNING"), lead("Broken Ltd", "FAILED")]
-    );
-    renderPage();
+  const byGroup = (groups: Record<string, LeadItem[]>) =>
+    vi.spyOn(api, "listLeads").mockImplementation(async (params) => groups[params?.research || ""] || []);
+
+  it("lists leads in progress on Leads & Research and the rest in the history", async () => {
+    byGroup({
+      active: [lead("Busy Ltd", "RUNNING")],
+      finished: [lead("Done Ltd", "COMPLETED"), lead("Half Ltd", "PARTIAL")],
+      failed: [lead("Broken Ltd", "FAILED")],
+    });
+    renderPage(<LeadsPage />);
+    const active = within(await screen.findByRole("table", { name: "In Progress" }));
+    expect(active.getByText("Busy Ltd")).toBeInTheDocument();
+    expect(screen.getAllByRole("table")).toHaveLength(1);
+    cleanup();
+
+    renderPage(<LeadHistoryPage />);
     const done = within(await screen.findByRole("table", { name: "Completed Leads" }));
     expect(done.getByText("Completed")).toBeInTheDocument();
     expect(done.getByText("Partial")).toBeInTheDocument();
+    const failed = within(await screen.findByRole("table", { name: "Failed Leads" }));
+    expect(failed.getByText("Broken Ltd")).toBeInTheDocument();
     expect(screen.queryByText("Busy Ltd")).not.toBeInTheDocument();
-    cleanup();
+  });
 
-    renderPage("open");
-    const rest = within(await screen.findByRole("table", { name: "In Progress & Failed" }));
-    expect(rest.getByText("Busy Ltd")).toBeInTheDocument();
-    expect(rest.getByText("Broken Ltd")).toBeInTheDocument();
-    expect(screen.queryByText("Done Ltd")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Add Lead" })).not.toBeInTheDocument();
+  it("opens and removes a lead in progress from Leads & Research", async () => {
+    const groups = { active: [lead("Busy Ltd", "RUNNING")] };
+    byGroup(groups);
+    const read = vi.spyOn(api, "getResearchJob").mockImplementation(() => new Promise(() => {}));
+    const remove = vi.spyOn(api, "deleteLead").mockImplementation(async (id) => {
+      groups.active = [];
+      return { deleted: true, lead_id: id, company_id: id, company_deleted: true, deleted_job_count: 1 };
+    });
+    renderPage(<LeadsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Progress" }));
+    await waitFor(() => expect(read).toHaveBeenCalledWith("job-Busy Ltd", expect.anything()));
+    fireEvent.click(screen.getByRole("button", { name: "Remove Busy Ltd" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm Remove" }));
+    expect(await screen.findByText("Research a new company")).toBeInTheDocument();
+    expect(remove).toHaveBeenCalledWith("Busy Ltd");
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 
   it("shows a lead under Completed Leads once its research finishes", async () => {
     let status = "RUNNING";
     vi.spyOn(api, "listLeads").mockImplementation(async (params) =>
-      (params?.research === "finished") === (status === "COMPLETED") ? [lead("Busy Ltd", status)] : []
+      params?.research === (status === "COMPLETED" ? "finished" : "active") ? [lead("Busy Ltd", status)] : []
     );
-    const qc = renderPage();
-    expect(await screen.findByText(/No completed leads yet/)).toBeInTheDocument();
+    const qc = renderPage(<LeadHistoryPage />);
+    expect(await screen.findByText(/No finished research yet/)).toBeInTheDocument();
     status = "COMPLETED";
-    // Only the open list polls; the page must look for the finished lead itself.
-    await qc.refetchQueries({ queryKey: ["leads", "open"] });
+    // Only the active list polls; the page must look for the finished lead itself.
+    await qc.refetchQueries({ queryKey: ["leads", "active"] });
     const done = within(await screen.findByRole("table", { name: "Completed Leads" }));
     expect(done.getByText("Busy Ltd")).toBeInTheDocument();
   });

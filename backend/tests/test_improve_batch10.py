@@ -235,10 +235,10 @@ def test_read_session_autocommits_but_the_quota_lock_gets_a_real_transaction(tmp
     engine.dispose()
 
 
-def test_leads_can_be_split_by_finished_research(Sessions, api, queue_mode):  # noqa: F811
+def test_leads_can_be_split_by_research_outcome(Sessions, api, queue_mode):  # noqa: F811
     headers = _token(Sessions, "admin", ["read", "write"])
     jobs = {}
-    for status in ("COMPLETED", "PARTIAL", "RUNNING", "FAILED"):
+    for status in ("COMPLETED", "PARTIAL", "RUNNING", "FAILED", "CANCELLED"):
         jobs[status] = _submit(api, headers, company_name=f"{status} Ltd", website=None).json()["data"]["latest_job_id"]
     with Sessions() as db:
         for status, job_id in jobs.items():
@@ -253,6 +253,7 @@ def test_leads_can_be_split_by_finished_research(Sessions, api, queue_mode):  # 
         return {lead["company_name"] for lead in api.get(f"/api/v1/leads{query}", headers=headers).json()["data"]}
 
     assert names("?research=finished") == {"COMPLETED Ltd", "PARTIAL Ltd"}
-    assert names("?research=open") == {"RUNNING Ltd", "FAILED Ltd", "No Job Ltd"}
-    assert names("") == names("?research=finished") | names("?research=open")
+    assert names("?research=failed") == {"FAILED Ltd", "CANCELLED Ltd"}
+    assert names("?research=active") == {"RUNNING Ltd", "No Job Ltd"}
+    assert names("") == names("?research=finished") | names("?research=failed") | names("?research=active")
     assert api.get("/api/v1/leads?research=other", headers=headers).status_code == 422

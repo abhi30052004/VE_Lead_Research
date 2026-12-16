@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeft,
   ChevronRight,
-  Clock,
+  History,
   FileText,
   LayoutDashboard,
   LogOut,
@@ -13,7 +13,7 @@ import {
   UserCog,
   Users,
 } from "lucide-react";
-import { prefetchLeads } from "../lib/leadsQuery";
+import { leadsQuery, prefetchLeads } from "../lib/leadsQuery";
 import { api } from "../lib/api";
 import { AuthProvider, useAuth, useOptionalAuth } from "../contexts/AuthContext";
 import { LoginScreen } from "./LoginScreen";
@@ -21,7 +21,7 @@ import { LoginScreen } from "./LoginScreen";
 const navItems = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
   { to: "/leads", label: "Leads & Research", icon: Users },
-  { to: "/in-progress", label: "In Progress & Failed", icon: Clock },
+  { to: "/history", label: "Completed & Failed History", icon: History },
   { to: "/evidence", label: "Evidence Explorer", icon: Search },
   { to: "/reports", label: "Reports", icon: FileText },
 ];
@@ -45,8 +45,11 @@ const LayoutContent: React.FC = () => {
   const prefetchRoute = (to: string) => {
     if (to === "/") {
       void qc.prefetchQuery({ queryKey: ["dashboard-stats"], queryFn: ({ signal }) => api.getDashboardStats({ signal }) });
-    } else if (to === "/leads" || to === "/in-progress") {
+    } else if (to === "/leads") {
       void import("../pages/LeadsPage");
+      void qc.prefetchQuery(leadsQuery("active"));
+    } else if (to === "/history") {
+      void import("../pages/LeadHistoryPage");
       prefetchLeads(qc);
     } else if (to === "/evidence") {
       void import("../pages/EvidenceExplorerPage");

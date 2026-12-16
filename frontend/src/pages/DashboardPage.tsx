@@ -171,7 +171,7 @@ export const DashboardPage: React.FC = () => {
       <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
           <h2 className="text-base font-semibold text-slate-900">Recent Research Activity</h2>
-          <Link to="/leads" className="shrink-0 text-xs font-semibold text-indigo-700 hover:underline">View all leads →</Link>
+          <Link to="/history" className="shrink-0 text-xs font-semibold text-indigo-700 hover:underline">View history →</Link>
         </div>
         {data.recent_research.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">

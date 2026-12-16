@@ -8,6 +8,9 @@ import { ProtectedRoute } from "./components/ProtectedRoute";
 import { DashboardPage } from "./pages/DashboardPage";
 
 const LeadsPage = lazy(() => import("./pages/LeadsPage").then(({ LeadsPage }) => ({ default: LeadsPage })));
+const LeadHistoryPage = lazy(() =>
+  import("./pages/LeadHistoryPage").then(({ LeadHistoryPage }) => ({ default: LeadHistoryPage }))
+);
 const CompanyIntelligencePage = lazy(() =>
   import("./pages/CompanyIntelligencePage").then(({ CompanyIntelligencePage }) => ({ default: CompanyIntelligencePage }))
 );
@@ -103,8 +106,9 @@ export const App: React.FC = () => {
           <Route element={<ProtectedRoute />}>
             <Route element={<Layout />}>
               <Route path="/" element={<DashboardPage />} />
-              <Route path="/leads" element={<LeadsPage key="finished" />} />
-              <Route path="/in-progress" element={<LeadsPage key="open" view="open" />} />
+              <Route path="/leads" element={<LeadsPage />} />
+              <Route path="/history" element={<LeadHistoryPage />} />
+              <Route path="/in-progress" element={<Navigate to="/history" replace />} />
               <Route path="/companies/:companyId" element={<CompanyIntelligencePage />} />
               <Route path="/progress" element={<LeadsPage />} />
               <Route path="/progress/:jobId" element={<LeadsPage />} />

@@ -33,6 +33,7 @@ test('lead intake labels, submission and filter recovery', async ({ page }, test
   await page.getByRole('button', { name: 'Create & Start Research' }).click();
   expect((await request).postDataJSON()).toMatchObject({ company_name: 'Example Research', country: 'US', depth: 'deep' });
   await expect(page.getByRole('status').filter({ hasText: 'Example Research' })).toBeVisible();
+  await page.goto('/history');
   await page.getByLabel('Search leads').fill('missing');
   await page.getByRole('button', { name: 'Clear filters' }).click();
   await expect(page.getByLabel('Search leads')).toHaveValue('');

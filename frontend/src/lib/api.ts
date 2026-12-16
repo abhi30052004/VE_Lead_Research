@@ -778,7 +778,7 @@ export const api = {
   getDashboardStats: ({ signal }: { signal?: AbortSignal } = {}) =>
     request<DashboardStats>("/research/dashboard/stats", { signal }),
   listLeads: (
-    params?: { q?: string; status?: string; triage_tier?: string; research?: "open" | "finished"; limit?: number; offset?: number },
+    params?: { q?: string; status?: string; triage_tier?: string; research?: "active" | "finished" | "failed"; limit?: number; offset?: number },
     options?: { signal?: AbortSignal }
   ) => {
     const qs = new URLSearchParams();

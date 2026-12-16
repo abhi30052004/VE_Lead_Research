@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { Layout } from "../components/Layout";
 import { LoginScreen } from "../components/LoginScreen";
 import { DashboardPage } from "../pages/DashboardPage";
+import { LeadHistoryPage } from "../pages/LeadHistoryPage";
 import { LeadsPage } from "../pages/LeadsPage";
 import { ReportsPage } from "../pages/ReportsPage";
 import { api, ApiError, getAuthToken, getCsrfToken, setAuthToken, setCsrfToken } from "../lib/api";
@@ -77,8 +78,7 @@ describe("VE Lead Research Frontend", () => {
       errors: [],
     });
 
-    renderWithProviders(<LeadsPage />);
-    expect(await screen.findByText("Acme Cloud")).toBeInTheDocument();
+    const { unmount } = renderWithProviders(<LeadsPage />);
 
     // Open Add Lead form and submit without optional business_email using Country & Industry dropdowns
     fireEvent.click(screen.getByRole("button", { name: /Add Lead/i }));
@@ -105,6 +105,9 @@ describe("VE Lead Research Frontend", () => {
     expect(importSpy).toHaveBeenCalledTimes(1);
 
     // Delete lead with confirmation dialog
+    unmount();
+    renderWithProviders(<LeadHistoryPage />);
+    expect(await screen.findByText("Acme Cloud")).toBeInTheDocument();
     const deleteSpy = vi.spyOn(api, "deleteLead").mockResolvedValue({
       deleted: true,
       lead_id: "lead-1",
