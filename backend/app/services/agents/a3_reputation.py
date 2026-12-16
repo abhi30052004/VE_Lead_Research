@@ -252,8 +252,7 @@ def run_a3_reputation_investigator(
     missing_platforms = [p for p in ordered_platforms if p not in found_platforms and p in _PLATFORM_SITE_FILTERS]
     platform_outcomes: dict[str, str] = {platform: "FOUND" for platform in found_platforms}
     for platform in missing_platforms:
-        name_part = f"({search_name} OR {domain})" if domain else search_name
-        social_query = f"{name_part}{country_hint} ({_PLATFORM_SITE_FILTERS[platform]})"
+        social_query = f"{search_name}{country_hint} ({_PLATFORM_SITE_FILTERS[platform]})"
         if budget is not None and not budget.acquire_search(social_query, agent="A3_REPUTATION"):
             search_budget_exhausted = True
             platform_outcomes[platform] = "BUDGET_SKIPPED"

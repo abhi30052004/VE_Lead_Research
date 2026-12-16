@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 import httpx
@@ -179,20 +181,38 @@ def search_web_public(
     raise SearchUnavailable("Public search was unavailable through the configured providers")
 
 
+_SITE_OP_RE = re.compile(r"\bsite:([^\s()]+)", re.I)
+
+
+def _prepare_tavily_query(query: str) -> tuple[str, list[str]]:
+    """Extract `site:` filters into Tavily `include_domains` and return a clean query string."""
+    include_domains: list[str] = []
+    for match in _SITE_OP_RE.finditer(query):
+        dom = match.group(1).strip().lower().removeprefix("www.").split("/", 1)[0]
+        if dom and dom not in include_domains:
+            include_domains.append(dom)
+    cleaned = _SITE_OP_RE.sub(" ", query)
+    cleaned = re.sub(r"[()]", " ", cleaned)
+    cleaned = re.sub(r"\bOR\b", " ", cleaned)
+    cleaned = " ".join(cleaned.split())
+    return (cleaned or query, include_domains)
+
+
 def _search_tavily(query: str, api_key: str, max_results: int, timeout: int) -> list[SearchHit]:
+    clean_query, include_domains = _prepare_tavily_query(query)
+    payload: dict[str, Any] = {
+        "api_key": api_key.strip(),
+        "query": clean_query,
+        "max_results": max_results,
+        "search_depth": "basic",
+        "auto_parameters": False,
+        "include_answer": False,
+        "include_usage": True,
+    }
+    if include_domains:
+        payload["include_domains"] = include_domains
     with httpx.Client(timeout=timeout, trust_env=False) as client:
-        resp = client.post(
-            "https://api.tavily.com/search",
-            json={
-                "api_key": api_key.strip(),
-                "query": query,
-                "max_results": max_results,
-                "search_depth": "basic",
-                "auto_parameters": False,
-                "include_answer": False,
-                "include_usage": True,
-            },
-        )
+        resp = client.post("https://api.tavily.com/search", json=payload)
         resp.raise_for_status()
         data = resp.json()
     hits: list[SearchHit] = []
