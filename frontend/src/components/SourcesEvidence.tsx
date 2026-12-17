@@ -213,7 +213,9 @@ function SourceDetails({ source, supports, records, active }: { source: ReportSo
 export function SourcesEvidence({ report, ref }: { report: CompanyReportData; ref?: Ref<SourcesEvidenceHandle> }) {
   const container = useRef<HTMLElement>(null);
   const [active, setActive] = useState("");
-  const [filter, setFilter] = useState<(typeof filters)[number][0]>("all");
+  const [filter, setFilter] = useState<(typeof filters)[number][0]>(
+    (report.source_activity ?? []).length > 0 ? "success" : "all",
+  );
   const [category, setCategory] = useState("");
   const [search, setSearch] = useState("");
   const [opened, setOpened] = useState(false);

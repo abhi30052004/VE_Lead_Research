@@ -78,6 +78,7 @@ describe("SourcesEvidence", () => {
   it("explains when the selected source collected nothing", () => {
     vi.spyOn(api, "getJobEvidence").mockResolvedValue([]);
     show(report);
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
     fireEvent.click(screen.getByRole("button", { name: "Details for GDELT news index" }));
     expect(within(screen.getByRole("dialog")).getByText("No details were collected from this source in this run.")).toBeInTheDocument();
   });
@@ -85,6 +86,8 @@ describe("SourcesEvidence", () => {
   it("shows totals that match the rows, the failure reason and the exact evidence link", () => {
     vi.spyOn(api, "getJobEvidence").mockResolvedValue([]);
     show(report);
+    expect(screen.getByRole("button", { name: "Success" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
     expect(screen.getByRole("heading", { name: "Research Sources & Evidence" })).toBeInTheDocument();
     expect(screen.getByText("Acme Ltd research report")).toBeInTheDocument();
     for (const [label, value] of [["Sources attempted", "2"], ["Successful", "1"], ["Restricted", "0"], ["Failed", "1"], ["Nothing found", "0"]])
@@ -114,12 +117,14 @@ describe("SourcesEvidence", () => {
   it("keeps pages that were only linked to out of the totals", () => {
     const linked = { source: "Glassdoor", category: "Reputation", status: "LINK_ONLY", attempts: 0, succeeded: 0, from_cache: 0, reason: null, key: "glassdoor", references: ["S2"] };
     show({ ...report, source_activity: [...report.source_activity!, linked] } as CompanyReportData);
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
     expect(screen.getByText("Sources attempted").nextSibling).toHaveTextContent("2");
     expect(names().getByText("Link found, not opened")).toBeInTheDocument();
   });
 
   it("does not link to a page that is not the company's own record", () => {
     show({ ...report, sources: [report.sources[0], { ...report.sources[1], direct_link: false, record_id: "U123" }] });
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
     expect(screen.getByText("No direct record link · Record U123")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Register entry/, hidden: true })).not.toBeInTheDocument();
   });
