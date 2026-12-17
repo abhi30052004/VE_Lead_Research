@@ -371,7 +371,40 @@ def compute_deterministic_scores(
     # --- 3. Risk (0-100) — Independent of Opportunity; missing/unavailable data NEVER inflates risk ---
     risk_score = 0.0  # Missing information is coverage, not adverse evidence.
     if not website_report.reachable:
-        missing_info.append("Website availability could not be established; no adverse risk penalty.")
+        is_technical_or_restricted = (
+            website_report.http_status in (401, 403, 404, 429)
+            or website_report.access_status in ("RESTRICTED", "BLOCKED", "RATE_LIMITED", "TIMEOUT")
+            or website_report.failure_classification in ("ACCESS_RESTRICTED", "TECHNICAL_FAILURE", "TECHNICAL_ERROR", "TRANSIENT_FAILURE")
+        )
+        if website_report.dns_resolved is False and not is_technical_or_restricted and website_report.domain:
+            risk_score += 25.0
+            factors.append(
+                ScoreFactorDraft(
+                    score_name="risk",
+                    factor="Domain failed public DNS resolution",
+                    weight=0.25,
+                    contribution=25.0,
+                    reasoning="Target website domain did not resolve via public DNS.",
+                    evidence_ids=website_report.evidence_ids[:1],
+                    confidence=0.85,
+                )
+            )
+        else:
+            missing_info.append("Website availability could not be established; no adverse risk penalty.")
+
+    if "website_identity_mismatch" in website_report.authenticity_flags:
+        risk_score += 20.0
+        factors.append(
+            ScoreFactorDraft(
+                score_name="risk",
+                factor="Website identity mismatch",
+                weight=0.20,
+                contribution=20.0,
+                reasoning="Crawled website content/domain conflicts with the stated company identity.",
+                evidence_ids=website_report.evidence_ids[:1],
+                confidence=0.85,
+            )
+        )
 
     if website_report.is_parked:
         risk_score += 35.0
@@ -460,7 +493,7 @@ def compute_deterministic_scores(
 
     seen_conflict_fields: set[str] = set()
     for c in conflicts:
-        if c.field == "business_activity" or c.field in seen_conflict_fields:
+        if c.field in seen_conflict_fields:
             continue
         seen_conflict_fields.add(c.field)
         add = 15.0 if c.severity == "HIGH" else (8.0 if c.severity == "MEDIUM" else 4.0)
@@ -532,6 +565,36 @@ def compute_deterministic_scores(
                 reasoning="Website exhibits generic template boilerplate or identical copy across distinct URLs.",
                 evidence_ids=website_report.evidence_ids[:1],
                 confidence=0.8,
+            )
+        )
+
+    adverse_risk_added = 0.0
+    seen_adverse_titles: set[str] = set()
+    for flag in risk_report.flags:
+        if (
+            flag.category != "adverse_media"
+            or flag.status != "PRESENT"
+            or flag.signal_type != "NEGATIVE_EVIDENCE"
+            or not flag.evidence_ids
+        ):
+            continue
+        norm_title = flag.title.strip().casefold()
+        if norm_title in seen_adverse_titles or adverse_risk_added >= 30.0:
+            continue
+        seen_adverse_titles.add(norm_title)
+        pts = 20.0 if flag.severity == "HIGH" else (12.0 if flag.severity == "MEDIUM" else 6.0)
+        contrib = min(pts, 30.0 - adverse_risk_added)
+        adverse_risk_added += contrib
+        risk_score += contrib
+        factors.append(
+            ScoreFactorDraft(
+                score_name="risk",
+                factor=f"Adverse media finding: {flag.title[:80]}",
+                weight=round(contrib / 100.0, 2),
+                contribution=contrib,
+                reasoning=flag.description,
+                evidence_ids=flag.evidence_ids[:2],
+                confidence=flag.confidence,
             )
         )
 

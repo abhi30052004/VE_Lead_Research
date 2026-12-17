@@ -11,6 +11,7 @@ from app.schemas.research import (
     OpportunityReport,
     RegulatoryNewsReport,
     ReputationReport,
+    RiskFlagOut,
     RiskReport,
     WebsiteReport,
 )
@@ -225,3 +226,56 @@ def test_high_opportunity_high_risk_company_escalates_and_conflicting_evidence_r
     triage = evaluate_triage(sc, l, [], regulatory_news_report=rn)
     assert triage.tier == "HIGH"
     assert triage.action == "ESCALATE"
+
+
+def test_adverse_media_dns_failure_identity_mismatch_and_business_conflict_score_risk() -> None:
+    ev_id = str(uuid.uuid4())
+    w = WebsiteReport(
+        domain="dead-mismatch.example",
+        reachable=False,
+        dns_resolved=False,
+        authenticity_flags=["website_identity_mismatch"],
+        evidence_ids=[ev_id],
+    )
+    risk_rep = RiskReport(
+        flags=[
+            RiskFlagOut(
+                category="adverse_media",
+                severity="HIGH",
+                status="PRESENT",
+                title="Enforcement notice",
+                description="Confirmed regulatory enforcement notice.",
+                evidence_ids=[ev_id],
+                confidence=0.85,
+                signal_type="NEGATIVE_EVIDENCE",
+                evidence_strength="STRONG",
+            )
+        ]
+    )
+    conflicts = [
+        ConflictDraft(
+            field="business_activity",
+            severity="MEDIUM",
+            description="Stated SaaS vs actual wholesale.",
+            values=[],
+            evidence_ids=[ev_id],
+            confidence=0.8,
+        )
+    ]
+    sc = compute_deterministic_scores(
+        lead_email="ops@dead-mismatch.example",
+        website_report=w,
+        legal_report=LegalReport(country="US", coverage_status="COVERED", match_found=False),
+        reputation_report=ReputationReport(),
+        business_report=BusinessActivityReport(),
+        risk_report=risk_rep,
+        opportunity_report=OpportunityReport(),
+        conflicts=conflicts,
+        total_evidence_count=1,
+    )
+    # 25 (DNS) + 20 (identity mismatch) + 8 (business_activity conflict) + 20 (adverse media HIGH) = 73.0
+    assert sc.risk == 73.0
+    assert any("dns" in f.factor.lower() for f in sc.factors)
+    assert any("identity mismatch" in f.factor.lower() for f in sc.factors)
+    assert any("adverse media" in f.factor.lower() for f in sc.factors)
+
