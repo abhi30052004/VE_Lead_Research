@@ -120,58 +120,6 @@ export const LeadsPage: React.FC = () => {
     depth: "standard",
   });
 
-  const { data: capabilities } = useQuery({
-    queryKey: ["research-capabilities"],
-    queryFn: ({ signal }) => api.getResearchCapabilities({ signal }),
-    enabled: showAddForm,
-    staleTime: 60_000,
-  });
-
-  useEffect(() => {
-    if (!capabilities) return;
-    console.info(
-      "[Research Capabilities]",
-      `Website crawl: ${capabilities.website_discovery.providers.join(", ")} |`,
-      `Web search: ${capabilities.web_search.available ? capabilities.web_search.providers.join(", ") : "Disabled"} |`,
-      `News: ${capabilities.news.available ? capabilities.news.providers.join(", ") : "Disabled"} |`,
-      `Synthesis: ${capabilities.synthesis.available ? "Enabled (Groq)" : "Deterministic only"}`
-    );
-    if (capabilities.expected_limitations.length > 0) {
-      console.warn(
-        "[Research Capabilities Limitation]",
-        capabilities.expected_limitations[0]
-      );
-    }
-  }, [capabilities]);
-
-  const { data: leads = [], isLoading, isError, error } = useQuery({
-    queryKey: ["leads", q, tierFilter, statusFilter, page],
-    queryFn: ({ signal }) =>
-      api.listLeads(
-        {
-          q: q || undefined,
-          triage_tier: tierFilter || undefined,
-          status: statusFilter || undefined,
-          limit: PAGE_SIZE,
-          offset: page * PAGE_SIZE,
-        },
-        { signal }
-      ),
-    placeholderData: keepPreviousData,
-    refetchInterval: (query) => {
-      const rows = query.state.data || [];
-      return rows.some((l) => l.latest_job_status && ACTIVE_JOB_STATUSES.has(l.latest_job_status)) ? 5000 : false;
-    },
-  });
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setQ(searchText);
-      setPage(0);
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [searchText]);
-
   const createMutation = useMutation({
     mutationFn: (payload: LeadCreateInput) => api.createLead(payload),
     onMutate: () => setCreatedLead(null),
