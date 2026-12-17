@@ -297,7 +297,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
               <Layers className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <h3 className="break-words text-base font-bold text-slate-900">
+              <h3 className="break-words text-base font-semibold text-slate-900">
                 Research Progress: {job.company_name}
               </h3>
               <p className="text-xs text-slate-500">
@@ -406,7 +406,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
               />
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-              <span className="text-sm font-bold tabular-nums leading-none text-slate-900">{pct}%</span>
+              <span className="text-sm font-semibold tabular-nums leading-none text-slate-900">{pct}%</span>
               <span className="mt-0.5 text-[9px] font-medium text-slate-500">Complete</span>
             </div>
           </div>
@@ -471,7 +471,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
 
         {/* Research Workflow Card Grid */}
         <div className="border-t border-slate-100 pt-3">
-          <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-700">Research Workflow</h4>
+          <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-700">Research Workflow</h4>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5">
             {stageStates.map((stage) => {
               const StageIcon = stage.icon;
@@ -507,7 +507,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
                 >
                   <div className="flex items-center gap-2">
                     <StageIcon className="h-4 w-4 shrink-0 text-slate-600" aria-hidden="true" />
-                    <span className="truncate text-xs font-semibold text-slate-900" title={stage.label}>
+                    <span className="truncate text-xs font-medium text-slate-900" title={stage.label}>
                       {stage.label}
                     </span>
                   </div>

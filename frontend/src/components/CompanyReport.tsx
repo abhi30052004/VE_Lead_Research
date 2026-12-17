@@ -117,7 +117,7 @@ function Findings({
             className="flex flex-col gap-1.5 py-2 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between sm:gap-3"
           >
             <div className="min-w-0 flex-1 space-y-0.5">
-              <div className="text-xs font-semibold text-slate-900">{item.label}</div>
+              <div className="text-xs font-medium text-slate-900">{item.label}</div>
               {item.detail && <p className="break-words text-xs leading-relaxed text-slate-600">{item.detail}</p>}
             </div>
             <div className="flex shrink-0 flex-col items-start gap-1 sm:items-end">
@@ -161,7 +161,7 @@ function BentoCard({
         <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
           <Icon className="h-3.5 w-3.5" aria-hidden="true" />
         </div>
-        <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+        <h3 className="text-sm font-medium text-slate-900">{title}</h3>
       </div>
       {children}
     </section>
@@ -461,7 +461,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
                 </div>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="break-words text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+                    <h2 className="break-words text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">
                       {report.company.name}
                     </h2>
                     {report.job.status === "PARTIAL" && (
@@ -602,7 +602,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
                       <Icon className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
                       <span className="truncate">{label}</span>
                     </dt>
-                    <dd className="mt-1.5 text-xl font-bold tabular-nums text-slate-900">
+                    <dd className="mt-1.5 text-xl font-semibold tabular-nums text-slate-900">
                       {value == null ? (
                         <span className="text-sm font-medium text-slate-500">Unassessed</span>
                       ) : (
