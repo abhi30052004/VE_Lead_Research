@@ -256,7 +256,7 @@ def run_a3_reputation_investigator(
     )
     social_hits: list[SearchHit] = []
     found_platforms = {p.platform for p in profiles_out}
-    core_social = ("x", "instagram", "youtube", "linkedin", "facebook")
+    core_social = ("linkedin", "x", "instagram", "youtube", "facebook")
     ordered_platforms = [*core_social, *(p for p in _DISCOVERY_PLATFORMS if p not in core_social)]
     missing_platforms = [p for p in ordered_platforms if p not in found_platforms and p in _PLATFORM_SITE_FILTERS]
     platform_outcomes: dict[str, str] = {platform: "FOUND" for platform in found_platforms}
@@ -540,6 +540,24 @@ def run_a3_reputation_investigator(
     )
     evidence_ids.extend(collected_ids)
     social_hits.extend(collected_hits)
+
+    # Drop any extracted social/LinkedIn links that returned 404/unavailable when opened.
+    dead_profiles = [p for p in profiles_out if p.fetch_status == "NOT_FOUND"]
+    if dead_profiles:
+        dead_urls = {p.url for p in dead_profiles}
+        dead_ev_ids = {p.evidence_id for p in dead_profiles if p.evidence_id}
+        profiles_out = [p for p in profiles_out if p.url not in dead_urls]
+        evidence_ids = [eid for eid in evidence_ids if eid not in dead_ev_ids]
+        for pending in list(db.new):
+            if isinstance(pending, SocialProfile) and pending.job_id == job_id and pending.url in dead_urls:
+                db.expunge(pending)
+            elif isinstance(pending, Evidence) and pending.job_id == job_id and (str(pending.id) in dead_ev_ids or pending.url in dead_urls):
+                db.expunge(pending)
+        live_platforms = {p.platform for p in profiles_out if p.ownership_status != "INCONSISTENT"}
+        for dp in dead_profiles:
+            if dp.platform not in live_platforms:
+                platform_outcomes[dp.platform] = "NOT_FOUND"
+
     for profile in profiles_out:
         if profile.employee_signal:
             signal = f"{profile.employee_signal} ({profile.platform})"

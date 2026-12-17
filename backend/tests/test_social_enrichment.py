@@ -183,3 +183,84 @@ def test_report_retains_fallback_details_and_actual_failed_request_count():
     assert row.profiles[0].collected[0].text == item.excerpt
     assert row.profiles[0].collected[0].evidence_id == str(eid)
     assert row.profiles[0].sections[0].status == "PARTIAL"
+
+
+def test_soft_404_and_unavailable_pages_are_marked_not_found():
+    from app.services.providers.crawl import extract_page_signals
+
+    soft = extract_page_signals(
+        "https://acme.example/missing",
+        "https://acme.example/missing",
+        200,
+        "<html><head><title>Page Not Found | Acme</title></head><body><h1>This page isn't available</h1></body></html>",
+    )
+    assert soft.page_status == "NOT_FOUND"
+    assert page_failure(soft)[0] == "NOT_FOUND"
+
+
+def test_social_enrichment_falls_back_to_base_url_before_marking_not_found():
+    base = "https://www.linkedin.com/company/acme"
+
+    def fetch(db, url, **kw):
+        if url.endswith("/about/"):
+            return page(url, status_code=404, page_status="NOT_FOUND", text="")
+        return page(base, status_code=200, text="Acme business services at acme.example. " * 8)
+
+    profile, saved, _ = run(fetch, lambda *a, **kw: [])
+    assert profile.fetch_status != "NOT_FOUND"
+    assert any(i.section == "about" for i in profile.collected)
+    assert saved
+
+
+def test_a3_drops_dead_404_extracted_social_links(monkeypatch):
+    from uuid import uuid4
+    from app.schemas.research import WebsiteReport
+    from app.services.agents.a3_reputation import run_a3_reputation_investigator
+
+    class DummySession:
+        def __init__(self):
+            self.new = []
+
+        def scalars(self, *a, **kw):
+            return SimpleNamespace(all=lambda: [])
+
+        def scalar(self, *a, **kw):
+            return None
+
+        def add(self, obj):
+            if getattr(obj, "id", None) is None:
+                obj.id = uuid4()
+            self.new.append(obj)
+
+        def expunge(self, obj):
+            if obj in self.new:
+                self.new.remove(obj)
+
+        def flush(self):
+            pass
+
+    db = DummySession()
+    monkeypatch.setattr(
+        "app.services.agents.a3_reputation.fetch_page",
+        lambda db, url, **kw: page(url, status_code=404, page_status="NOT_FOUND", text=""),
+    )
+    monkeypatch.setattr("app.services.agents.a3_reputation.search_web_public", lambda *a, **kw: [])
+    monkeypatch.setattr("app.services.agents.a3_reputation.provider_manager.finalize_reservation", lambda *a, **kw: None)
+
+    wr = WebsiteReport(
+        domain="acme.example",
+        reachable=True,
+        social_links={"linkedin": "https://www.linkedin.com/company/dead-acme"},
+    )
+    rep, _ = run_a3_reputation_investigator(
+        db,
+        company_id=uuid4(),
+        job_id=uuid4(),
+        company_name="Acme",
+        country="US",
+        website_report=wr,
+    )
+    assert rep.profiles == []
+    assert rep.platform_outcomes.get("linkedin") == "NOT_FOUND"
+    assert db.new == []
+

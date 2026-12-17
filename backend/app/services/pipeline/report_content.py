@@ -178,9 +178,11 @@ def _deduplicate(findings: list[ReportFinding]) -> list[ReportFinding]:
 def _source_list(
     company: Company, evidence: list[Evidence], verified_profile_ids: set[str], registry_ids: set[str],
     github_signal_ids: set[str] | None = None,
+    website_domain: str | None = None,
+    website_evidence_ids: set[str] | None = None,
 ) -> tuple[list[ReportSource], dict[str, ReportSource], int]:
     company_name = normalize_company_name(company.name)
-    domain = (company.domain or "").removeprefix("www.").lower()
+    domain = (company.domain or website_domain or "").removeprefix("www.").lower()
     groups: dict[str, ReportSource] = {}
     index: dict[str, ReportSource] = {}
     excluded = 0
@@ -209,12 +211,14 @@ def _source_list(
         domain_check = item.source_type == "rdap_dns_tls" and domain in (item.title.casefold() + item.url.casefold()) and bool(domain)
         archive_check = item.source_type in ("archive_wayback_commoncrawl", "archived_homepage") and bool(domain) and domain in (item.title.casefold() + item.url.casefold())
         job_board = item.source_type.startswith("job_board_") and bool(domain) and domain in item.title.casefold()
-        published_page = item.source_type == "official_website" and (official_host or (not domain and named))
+        published_page = item.source_type == "official_website" and (
+            official_host or eid in (website_evidence_ids or set()) or (not domain and named)
+        )
         generic = not published_page and is_third_party_homepage(item.url, domain)
         if generic and not registry_match:
             excluded += 1
             continue
-        if re.match(r"^(?:404(?:\b|_)|page not found\b)", item.title.strip(), re.I) or not (
+        if re.search(r"\b(?:404|page not found|page unavailable|content isn'?t available|this page isn'?t available)\b", item.title.strip(), re.I) or not (
             official_host or domain_check or archive_check or job_board or official_link or registry_match or github_match or named
         ):
             excluded += 1
@@ -330,7 +334,16 @@ def build_company_report(
     github_signal_ids = {
         str(eid) for eid in (github_raw.get("evidence_ids") or []) if eid
     } if github_raw else set()
-    sources, source_index, excluded = _source_list(company, evidence_items, linked_ids, registry_ids, github_signal_ids)
+    website_ev_set = {str(eid) for eid in (website.evidence_ids or []) if eid}
+    sources, source_index, excluded = _source_list(
+        company,
+        evidence_items,
+        linked_ids,
+        registry_ids,
+        github_signal_ids,
+        website_domain=website.domain,
+        website_evidence_ids=website_ev_set,
+    )
 
     def finding(label: str, detail: str, status: Verification = "UNKNOWN", ids: list[str] | None = None,
                 confidence: float | None = None, severity: str | None = None) -> ReportFinding:
@@ -352,7 +365,7 @@ def build_company_report(
     website_ids = [eid for eid in website.evidence_ids if eid in source_index and evidence_by_id[eid].source_type == "official_website"
                    and source_index[eid].status != "UNKNOWN"]
     domain_ids = [eid for eid in website.evidence_ids if eid in source_index and evidence_by_id[eid].source_type == "rdap_dns_tls"]
-    if website.reachable and website_ids:
+    if (website.reachable or website_ids) and website_ids:
         count = len({source_index[eid].reference for eid in website_ids})
         grouped["website"].append(finding("Public website", f"Retrieved readable public content from {count} distinct page(s).", "VERIFIED", website_ids[:3]))
     else:

@@ -260,3 +260,55 @@ def test_withheld_report_score_is_not_a_mismatch() -> None:
     )
     assert rep.scores.opportunity is None
     assert not any("Score mismatch" in i for i in outcome.issues)
+
+
+def test_build_company_report_keeps_scraped_official_website_when_name_or_domain_differs() -> None:
+    """Scraped official_website evidence must populate 'Public website' as VERIFIED even if lead name has a typo or company.domain is unset."""
+    from app.db.models import Company, ResearchJob
+    from app.services.pipeline.report_content import build_company_report
+
+    now = datetime.now(timezone.utc)
+    company = Company(id=uuid4(), name="Delloite", domain=None, country="GB")
+    ev_id = uuid4()
+    ev = Evidence(
+        id=ev_id,
+        company_id=company.id,
+        agent="A1_WEBSITE",
+        title="Deloitte | Audit, Consulting, Financial Advisory",
+        url="https://www.deloitte.com/uk/en.html",
+        source_type="official_website",
+        excerpt="Deloitte provides audit, consulting, tax and advisory services.",
+        confidence=0.9,
+        retrieved_at=now,
+        verification_status="VERIFIED",
+        provider="playwright",
+    )
+    job = ResearchJob(
+        id=uuid4(),
+        company_id=company.id,
+        status="PARTIAL",
+        created_at=now,
+        completed_at=now,
+        partial_results={
+            "a1_website": {
+                "domain": "deloitte.com",
+                "reachable": True,
+                "evidence_ids": [str(ev_id)],
+            }
+        },
+    )
+    report = build_company_report(
+        company=company,
+        job=job,
+        scorecard=None,
+        triage=None,
+        evidence_items=[ev],
+        conflicts=[],
+        risk_flags=[],
+    )
+    website_sec = next(sec for sec in report.sections if sec.key == "website")
+    pub = next(f for f in website_sec.findings if f.label == "Public website")
+    assert pub.status == "VERIFIED"
+    assert "Retrieved readable public content" in pub.detail
+    assert pub.references
+

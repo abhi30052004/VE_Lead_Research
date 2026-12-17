@@ -51,7 +51,7 @@ def page_failure(page):
     code = page.status_code
     if code == 429:
         return "RATE_LIMITED", "Rate limit reached."
-    if code in (404, 410):
+    if code in (404, 410) or getattr(page, "page_status", None) == "NOT_FOUND":
         return "NOT_FOUND", "The requested page does not exist."
     path = urlparse(page.final_url or page.url).path
     if code == 401 or re.search(r"/(?:login|signin|authwall|uas/login|accounts/login)(?:/|$)", path, re.I) or (
@@ -124,7 +124,10 @@ def enrich_profiles(profiles, *, db, company_id, job_id, company_name, domain, b
         profile.collected.append(SocialCollectedItem(section=section, text=text, url=url, method=method,
                                 retrieved_at=datetime.now(timezone.utc).isoformat(), published_at=published, evidence_id=str(ev.id)))
 
-    eligible = [p for p in profiles if p.ownership_status != "INCONSISTENT"][:6]
+    eligible = sorted(
+        (p for p in profiles if p.ownership_status != "INCONSISTENT"),
+        key=lambda p: 0 if p.platform == "linkedin" else 1,
+    )[:6]
     # Discovery snippets are already paid for and evidenced. Reuse their original provenance.
     for profile in eligible:
         for ev in seed_evidence:
@@ -184,6 +187,11 @@ def enrich_profiles(profiles, *, db, company_id, job_id, company_name, domain, b
             suffix = SECTION_PATHS.get(profile.platform, ("", "", ""))[section_index]
             url = profile.url.rstrip("/") + suffix
             page, failure = read(url, profile.platform)
+            if section == "about" and url.rstrip("/") != profile.url.rstrip("/") and failure and failure[0] == "NOT_FOUND":
+                base_page, base_failure = read(profile.url, profile.platform)
+                if not base_failure or base_failure[0] != "NOT_FOUND":
+                    url = profile.url
+                    page, failure = base_page, base_failure
             outcome.direct_status = failure[0] if failure else "EXTRACTED"
             outcome.reason = failure[1] if failure else None
             if not failure and not same_profile(page.final_url or page.url, profile):

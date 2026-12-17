@@ -60,6 +60,19 @@ _JS_REQUIRED_RE = re.compile(
     r"browser\s+does\s+not\s+support\s+javascript)\b",
     re.IGNORECASE,
 )
+_SOFT_404_TITLE_RE = re.compile(
+    r"\b(?:404\b|page\s+not\s+found|not\s+found|page\s+unavailable|unavailable\s+page|"
+    r"content\s+isn'?t\s+available|account\s+doesn'?t\s+exist|profile\s+not\s+found)\b",
+    re.IGNORECASE,
+)
+_SOFT_404_BODY_RE = re.compile(
+    r"\b(?:page\s+not\s+found|404\s+(?:error|not\s+found)|"
+    r"this\s+page\s+(?:isn'?t|is\s+not)\s+available|page\s+is\s+unavailable|"
+    r"this\s+content\s+(?:isn'?t|is\s+not)\s+available|"
+    r"sorry,?\s+this\s+page\s+doesn'?t\s+exist|account\s+doesn'?t\s+exist|"
+    r"profile\s+(?:is\s+)?unavailable)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -324,7 +337,7 @@ def fetch_page(
     # 2. Free-first HTTP crawler: SafeHttpCrawler (httpx + trafilatura + BeautifulSoup + robots.txt)
     http_page, http_lat, http_err = _fetch_http_network(safe_url, settings.provider_timeout_seconds, http_client=http_client)
     if http_page is not None:
-        http_ok = 200 <= http_page.status_code < 400 and http_page.page_status != "BLOCKED"
+        http_ok = 200 <= http_page.status_code < 300 and http_page.page_status == "ACCESSIBLE"
         provider_manager.finalize_reservation(
             db,
             None,
@@ -680,6 +693,14 @@ def extract_page_signals(url: str, final_url: str, status_code: int, html: str, 
     is_captcha_or_blocked = status_code in (401, 403, 429) or bool(
         _CAPTCHA_BLOCK_RE.search(f"{title} {clean_text[:2000]} {html[:4000]}")
     )
+    is_soft_404 = (
+        not is_captcha_or_blocked
+        and 200 <= status_code < 400
+        and (
+            bool(_SOFT_404_TITLE_RE.search(title))
+            or (len(clean_text.strip()) < 1500 and bool(_SOFT_404_BODY_RE.search(clean_text)))
+        )
+    )
 
     emails = sorted(set(_EMAIL_RE.findall(html or "")))[:10]
     if json_ld_org.get("email") and "@" in json_ld_org["email"] and json_ld_org["email"] not in emails:
@@ -730,10 +751,12 @@ def extract_page_signals(url: str, final_url: str, status_code: int, html: str, 
         if any(m in path_and_title for m in markers)
     ]
 
+    error_detail = ""
     if is_captcha_or_blocked:
         page_status = "BLOCKED"
-    elif status_code in (404, 410):
+    elif status_code in (404, 410) or is_soft_404:
         page_status = "NOT_FOUND"
+        error_detail = f"HTTP {status_code} page not found or unavailable"
     elif is_js_only:
         page_status = "JS_REQUIRED"
     elif 200 <= status_code < 300:
@@ -763,7 +786,8 @@ def extract_page_signals(url: str, final_url: str, status_code: int, html: str, 
         json_ld_org=json_ld_org,
         page_status=page_status,
         is_js_only=is_js_only,
-        collected_details=[] if is_captcha_or_blocked else extract_website_details(soup, final_url),
+        error_detail=error_detail,
+        collected_details=[] if (is_captcha_or_blocked or page_status == "NOT_FOUND") else extract_website_details(soup, final_url),
     )
 
 

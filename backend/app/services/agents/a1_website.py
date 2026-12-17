@@ -399,7 +399,7 @@ def run_a1_website_investigator(
 
     available_pages = [
         page for page in pages
-        if 200 <= page.status_code < 300 and page.text.strip() and getattr(page, "page_status", "ACCESSIBLE") not in ("BLOCKED", "JS_REQUIRED")
+        if 200 <= page.status_code < 300 and page.text.strip() and getattr(page, "page_status", "ACCESSIBLE") == "ACCESSIBLE"
     ]
     reachable = bool(available_pages)
     first_page = pages[0] if pages else None
