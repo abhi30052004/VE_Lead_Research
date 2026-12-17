@@ -294,10 +294,6 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
               <h3 className="break-words text-base font-semibold text-slate-900">
                 Research Progress: {job.company_name}
               </h3>
-              <p className="text-xs text-slate-500">
-                AI-powered company intelligence · Depth: {job.depth} · Retries: {job.retry_count}
-                {job.updated_at ? ` · Updated: ${new Date(job.updated_at).toLocaleString()}` : ""}
-              </p>
             </div>
           </div>
 
