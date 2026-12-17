@@ -9,6 +9,9 @@ import { CountUp } from "../components/reactbits/CountUp";
 import { FadeContent } from "../components/reactbits/FadeContent";
 import { SpotlightCard } from "../components/reactbits/SpotlightCard";
 
+const isEvidenceWarning = (message?: string | null) =>
+  Boolean(message && /insufficient\s+(company\s+)?evidence/i.test(message));
+
 const toneClasses: Record<"indigo" | "emerald" | "amber" | "rose", string> = {
   indigo: "text-indigo-600",
   emerald: "text-emerald-600",
@@ -47,6 +50,14 @@ export const DashboardPage: React.FC = () => {
     void import("./LeadsPage");
     prefetchLeads(qc);
   }, [loaded, qc]);
+
+  useEffect(() => {
+    for (const item of data?.recent_research || []) {
+      if (isEvidenceWarning(item.error_message)) {
+        console.warn(`[Dashboard] ${item.company_name}: ${item.error_message}`);
+      }
+    }
+  }, [data?.recent_research]);
 
   if (isLoading) return null;
   if (isError) {
@@ -207,7 +218,7 @@ export const DashboardPage: React.FC = () => {
                       <span className={`rounded px-2 py-0.5 text-xs font-medium ${statusBadgeStyle(item.status)}`}>
                         {item.status} ({item.progress_pct}%)
                       </span>
-                      {item.error_message && (
+                      {item.error_message && !isEvidenceWarning(item.error_message) && (
                         <div className="mt-1 max-w-xs truncate text-[11px] text-slate-500" title={item.error_message}>
                           {item.error_message}
                         </div>

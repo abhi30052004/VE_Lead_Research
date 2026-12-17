@@ -33,6 +33,7 @@ const show = (data: CompanyReportData) =>
 
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
   vi.restoreAllMocks();
 });
 
@@ -152,5 +153,52 @@ describe("SourcesEvidence", () => {
     expect(screen.getByText("Source attempts were not recorded for this run.")).toBeInTheDocument();
     expect(screen.getByText("Evidence sources (2)")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Success" })).not.toBeInTheDocument();
+  });
+
+  it("resizes, collapses, expands, and remembers the Research Sources & Evidence sidebar preferences", () => {
+    const full = {
+      ...report,
+      executive_summary: [],
+      score_factors: [],
+      important_sources: [],
+      limitations: [],
+      disclaimer: "",
+      triage: null,
+      scores: null,
+    } as unknown as CompanyReportData;
+
+    const renderReport = () =>
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <CompanyReport report={full} />
+        </QueryClientProvider>,
+      );
+
+    const { unmount } = renderReport();
+
+    // Open by default
+    const sidebar = screen.getByLabelText("Research Sources & Evidence sidebar");
+    expect(sidebar).toHaveStyle("--evidence-width: 420px");
+    expect(screen.getByRole("heading", { name: "Research Sources & Evidence" })).toBeVisible();
+
+    // Drag divider right (positive deltaX) to widen main report & narrow sidebar
+    const divider = screen.getByRole("separator", { name: "Resize Research Sources & Evidence sidebar" });
+    fireEvent.mouseDown(divider, { button: 0, clientX: 500 });
+    fireEvent.mouseMove(window, { clientX: 560 });
+    fireEvent.mouseUp(window);
+    expect(sidebar).toHaveStyle("--evidence-width: 360px");
+
+    // Collapse into vertical rail
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Research Sources & Evidence" }));
+    expect(screen.getByRole("button", { name: "Expand Research Sources & Evidence" })).toBeInTheDocument();
+
+    // Remount and confirm both width and collapsed state are remembered
+    unmount();
+    renderReport();
+    expect(screen.getByRole("button", { name: "Expand Research Sources & Evidence" })).toBeInTheDocument();
+
+    // Expand back and confirm previous width is restored
+    fireEvent.click(screen.getByRole("button", { name: "Expand Research Sources & Evidence" }));
+    expect(screen.getByLabelText("Research Sources & Evidence sidebar")).toHaveStyle("--evidence-width: 360px");
   });
 });
