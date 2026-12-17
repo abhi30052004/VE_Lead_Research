@@ -97,12 +97,34 @@ const INDUSTRY_OPTIONS: string[] = [
   "Other",
 ];
 
+const LAST_LEAD_JOB_KEY = "ve_last_research_job_id";
+
+function readLastLeadJobId(): string | null {
+  try {
+    return window.localStorage.getItem(LAST_LEAD_JOB_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastLeadJobId(jobId: string | null) {
+  try {
+    if (jobId) {
+      window.localStorage.setItem(LAST_LEAD_JOB_KEY, jobId);
+    } else {
+      window.localStorage.removeItem(LAST_LEAD_JOB_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
 /** Add leads and follow the ones in progress. Leads whose research has ended are on LeadHistoryPage. */
 export const LeadsPage: React.FC = () => {
   const navigate = useNavigate();
   const { jobId: routeJobId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialJobId = routeJobId || searchParams.get("job_id") || null;
+  const initialJobId = routeJobId || searchParams.get("job_id") || readLastLeadJobId();
 
   const qc = useQueryClient();
   const [shownJobId, setShownJobId] = useState<string | null>(initialJobId);
@@ -127,6 +149,7 @@ export const LeadsPage: React.FC = () => {
     onSuccess: (lead) => {
       setCreatedLead(lead);
       if (lead.latest_job_id) {
+        writeLastLeadJobId(lead.latest_job_id);
         setShownJobId(lead.latest_job_id);
       }
       qc.setQueryData(leadsQuery(leadGroup(lead)).queryKey, (prev) => {
@@ -144,6 +167,7 @@ export const LeadsPage: React.FC = () => {
   useEffect(() => {
     const paramJob = routeJobId || searchParams.get("job_id");
     if (paramJob) {
+      writeLastLeadJobId(paramJob);
       setShownJobId(paramJob);
     }
   }, [routeJobId, searchParams]);
@@ -406,6 +430,7 @@ export const LeadsPage: React.FC = () => {
                 : undefined
             }
             onNotFound={() => {
+              writeLastLeadJobId(null);
               setShownJobId(null);
               if (routeJobId) {
                 navigate("/leads", { replace: true });

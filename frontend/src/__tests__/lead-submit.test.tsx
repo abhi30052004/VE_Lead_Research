@@ -2,12 +2,16 @@ import type React from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError, type LeadItem, type ResearchJobDetail } from "../lib/api";
 import { ResearchProgressPanel } from "../components/ResearchProgressPanel";
 import * as files from "../lib/saveFile";
 import { LeadHistoryPage } from "../pages/LeadHistoryPage";
 import { LeadsPage } from "../pages/LeadsPage";
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
 
 function renderPage(page: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

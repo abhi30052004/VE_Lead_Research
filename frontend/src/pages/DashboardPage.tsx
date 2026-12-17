@@ -23,6 +23,7 @@ import {
 import { prefetchLeads } from "../lib/leadsQuery";
 import { api } from "../lib/api";
 import { TriageBadge } from "../components/TriageBadge";
+import { CompanyLogo } from "../components/CompanyLogo";
 import { CountUp } from "../components/reactbits/CountUp";
 import { FadeContent } from "../components/reactbits/FadeContent";
 import { SpotlightCard } from "../components/reactbits/SpotlightCard";
@@ -368,7 +369,7 @@ export const DashboardPage: React.FC = () => {
                     <td className="max-w-xs px-5 py-3">
                       <div className="flex items-center gap-2.5">
                         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-indigo-100 bg-indigo-50 text-indigo-600">
-                          <Building2 className="h-4 w-4" aria-hidden="true" />
+                          <CompanyLogo domain={item.domain} />
                         </div>
                         <div className="min-w-0">
                           <div className="break-words font-medium text-slate-900">{item.company_name}</div>
