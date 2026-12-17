@@ -1,5 +1,5 @@
 import React, { Suspense, useState } from "react";
-import { NavLink, Outlet, useNavigate, useLocation } from "react-router-dom";
+import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeft,
@@ -34,7 +34,6 @@ const navItems = [
 const LayoutContent: React.FC = () => {
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const { pathname } = useLocation();
   const { user: me, status, sessionNotice, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -192,24 +191,11 @@ const LayoutContent: React.FC = () => {
       <main id="main-content" tabIndex={-1} className="app-main relative min-h-64 min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
         {theme === "dark" && (
           <div aria-hidden="true" className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
-            <div className="absolute -top-32 left-1/4 h-96 w-96 rounded-full bg-[#00E5B8]/10 blur-3xl" />
-            <div className="absolute right-1/6 bottom-0 h-96 w-96 rounded-full bg-indigo-500/10 blur-3xl" />
-            <StippleGradient className="opacity-30" />
+            <div className="absolute -top-32 left-1/4 h-96 w-96 rounded-full bg-[#00E5B8]/[0.06] blur-3xl" />
+            <div className="absolute right-1/6 bottom-0 h-96 w-96 rounded-full bg-white/[0.03] blur-3xl" />
+            <StippleGradient className="opacity-20" />
           </div>
         )}
-        <div className="workspace-breadcrumb mb-7 flex items-center gap-2 text-xs text-slate-500">
-          <ShieldCheck className="h-3.5 w-3.5" />
-          <span>Workspace</span>
-          <span aria-hidden="true">/</span>
-          <span className="font-medium text-slate-700">
-            {navItems.find((item) => item.to === pathname)?.label ||
-              (pathname === "/profile"
-                ? "Account Profile"
-                : pathname === "/admin/users"
-                  ? "User Management"
-                  : "Research detail")}
-          </span>
-        </div>
         <Suspense fallback={null}>
           <Outlet />
         </Suspense>

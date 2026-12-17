@@ -21,6 +21,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { type CompanyReportData, type ReportFinding, type ReportSource } from "../lib/api";
+import { CompanyLogo } from "./CompanyLogo";
 import { SourcesEvidence, statusStyles, type SourcesEvidenceHandle } from "./SourcesEvidence";
 import { PublicCompanySignals } from "./PublicCompanySignals";
 import { TriageBadge } from "./TriageBadge";
@@ -194,38 +195,6 @@ function readStoredCollapsed(): boolean {
   } catch {
     return false;
   }
-}
-
-function CompanyLogo({ domain, sources }: { domain?: string | null; sources: ReportSource[] }) {
-  const [failed, setFailed] = useState(false);
-  let logoOrigin = "";
-  const websiteSource = sources.find((s) => s.source_type === "official_website" && /^https:\/\//i.test(s.url));
-  if (websiteSource) {
-    try {
-      logoOrigin = new URL(websiteSource.url).origin;
-    } catch {
-      logoOrigin = "";
-    }
-  } else if (domain) {
-    const cleanDom = domain.trim().replace(/^https?:\/\//i, "").split("/")[0];
-    if (cleanDom) logoOrigin = `https://${cleanDom}`;
-  }
-
-  if (!logoOrigin || failed) {
-    return <Building2 className="h-5 w-5" aria-hidden="true" />;
-  }
-  return (
-    <img
-      src={`${logoOrigin}/favicon.ico`}
-      alt=""
-      width={28}
-      height={28}
-      loading="lazy"
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-      className="h-7 w-7 rounded object-contain"
-    />
-  );
 }
 
 export function CompanyReport({ report }: { report: CompanyReportData }) {
@@ -457,7 +426,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
             <div className="flex flex-wrap items-start justify-between gap-3 p-4 sm:p-5">
               <div className="flex min-w-0 items-start gap-3">
                 <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-indigo-100 bg-indigo-50 text-indigo-700">
-                  <CompanyLogo domain={report.company.domain} sources={report.sources} />
+                  <CompanyLogo domain={report.company.domain} sources={report.sources} size="lg" />
                 </div>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">

@@ -5,6 +5,7 @@ import type { LeadItem } from "../lib/api";
 import { LEADS_PAGE_SIZE } from "../lib/leadsQuery";
 import { ResearchProgressPanel } from "./ResearchProgressPanel";
 import { TriageBadge } from "./TriageBadge";
+import { CompanyLogo } from "./CompanyLogo";
 
 const FINISHED_LABELS: Record<string, { text: string; className: string } | undefined> = {
   COMPLETED: { text: "Completed", className: "bg-emerald-50 text-emerald-800" },
@@ -80,8 +81,15 @@ export const LeadsSection: React.FC<LeadsSectionProps> = ({
                   <React.Fragment key={lead.id}>
                     <tr className="hover:bg-slate-50">
                       <td className="max-w-xs px-5 py-3">
-                        <div className="break-words font-medium text-slate-900">{lead.company_name}</div>
-                        <div className="break-all text-xs text-slate-500">{lead.website || "Auto-discovery"}</div>
+                        <div className="flex items-center gap-2.5">
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-indigo-100 bg-indigo-50 text-indigo-600">
+                            <CompanyLogo domain={lead.website} />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="break-words font-medium text-slate-900">{lead.company_name}</div>
+                            <div className="break-all text-xs text-slate-500">{lead.website || "Auto-discovery"}</div>
+                          </div>
+                        </div>
                       </td>
                       <td className="px-5 py-3 text-xs uppercase text-slate-600">{lead.source}</td>
                       <td className="px-5 py-3 text-slate-700">{lead.country}</td>

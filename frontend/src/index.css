@@ -619,18 +619,18 @@ html.dark {
 
 html.dark body,
 html.dark .app-shell {
-  background: radial-gradient(circle at 14% 10%, rgba(0, 229, 184, 0.08), transparent 38%),
-    radial-gradient(circle at 86% 85%, rgba(99, 102, 241, 0.1), transparent 42%),
-    #060d18;
-  color: #e2e8f0;
+  background: radial-gradient(circle at 14% 10%, rgba(0, 229, 184, 0.05), transparent 38%),
+    radial-gradient(circle at 86% 85%, rgba(255, 255, 255, 0.03), transparent 42%),
+    #090a0f;
+  color: #e4e4e7;
 }
 
 html.dark * {
-  scrollbar-color: #00c4a7 #0b1628;
+  scrollbar-color: #00c4a7 #12141c;
 }
 
 html.dark ::-webkit-scrollbar-track {
-  background: #0b1628;
+  background: #12141c;
 }
 
 html.dark ::-webkit-scrollbar-thumb {
@@ -638,27 +638,27 @@ html.dark ::-webkit-scrollbar-thumb {
 }
 
 html.dark .app-sidebar {
-  background: rgba(10, 20, 36, 0.92);
-  border-color: rgba(0, 196, 167, 0.18);
+  background: rgba(14, 16, 22, 0.94);
+  border-color: rgba(255, 255, 255, 0.08);
   backdrop-filter: blur(12px);
 }
 
 html.dark .app-sidebar .sidebar-header,
 html.dark .app-sidebar .sidebar-footer {
-  border-color: rgba(148, 163, 184, 0.14);
-  background: rgba(8, 16, 30, 0.65);
+  border-color: rgba(255, 255, 255, 0.08);
+  background: rgba(10, 12, 17, 0.72);
 }
 
 html.dark .app-sidebar nav a[aria-current="page"] {
-  background: linear-gradient(90deg, rgba(0, 229, 184, 0.14), rgba(99, 102, 241, 0.12));
+  background: linear-gradient(90deg, rgba(0, 229, 184, 0.14), rgba(255, 255, 255, 0.04));
   color: #5eead4;
   box-shadow: inset 0 0 0 1px rgba(0, 229, 184, 0.28);
 }
 
 html.dark .sidebar-toggle {
-  background: rgba(15, 29, 50, 0.85);
-  border-color: rgba(0, 196, 167, 0.25);
-  color: #cbd5e1;
+  background: rgba(22, 24, 32, 0.9);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #d4d4d8;
 }
 
 html.dark .sidebar-toggle:hover {
@@ -668,32 +668,35 @@ html.dark .sidebar-toggle:hover {
 }
 
 html.dark .dashboard-hero {
-  background: linear-gradient(125deg, rgba(12, 24, 44, 0.94) 55%, rgba(0, 229, 184, 0.12));
-  border-color: rgba(0, 196, 167, 0.24);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+  background: linear-gradient(125deg, rgba(18, 20, 28, 0.96) 58%, rgba(0, 229, 184, 0.1));
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
 }
 
 html.dark .skip-link {
-  background: #0c1728;
+  background: #12141c;
   color: #5eead4;
 }
 
 html.dark .bg-white,
 html.dark .bg-white\/90 {
-  background-color: rgba(12, 23, 40, 0.88) !important;
+  background-color: rgba(18, 20, 27, 0.92) !important;
   backdrop-filter: blur(10px);
 }
 
 html.dark .bg-slate-50,
-html.dark .bg-slate-50\/70,
+html.dark .bg-slate-50\/40,
+html.dark .bg-slate-50\/50,
 html.dark .bg-slate-50\/60,
+html.dark .bg-slate-50\/70,
 html.dark .bg-slate-50\/80 {
-  background-color: rgba(15, 29, 50, 0.78) !important;
+  background-color: rgba(24, 27, 36, 0.85) !important;
 }
 
 html.dark .bg-slate-100,
-html.dark .bg-slate-200 {
-  background-color: rgba(24, 41, 69, 0.85) !important;
+html.dark .bg-slate-200,
+html.dark .bg-slate-200\/80 {
+  background-color: rgba(34, 38, 50, 0.9) !important;
 }
 
 html.dark .border-slate-100,
@@ -702,12 +705,12 @@ html.dark .border-slate-200\/90,
 html.dark .border-slate-200\/80,
 html.dark .border-slate-200\/70,
 html.dark .border-slate-300 {
-  border-color: rgba(148, 163, 184, 0.18) !important;
+  border-color: rgba(255, 255, 255, 0.1) !important;
 }
 
 html.dark .divide-slate-100 > :not(:last-child),
 html.dark .divide-slate-200 > :not(:last-child) {
-  border-color: rgba(148, 163, 184, 0.12) !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
 }
 
 html.dark .text-slate-900 {
@@ -733,13 +736,27 @@ html.dark .text-slate-400 {
 
 html.dark .text-indigo-700,
 html.dark .text-indigo-600,
+html.dark .text-indigo-800,
 html.dark .text-indigo-900 {
   color: #5eead4 !important;
 }
 
 html.dark .bg-indigo-50,
-html.dark .bg-indigo-50\/70 {
+html.dark .bg-indigo-50\/70,
+html.dark .bg-indigo-100\/80 {
   background-color: rgba(0, 229, 184, 0.12) !important;
+}
+
+html.dark .bg-indigo-100\/50,
+html.dark .bg-indigo-100\/40,
+html.dark .bg-indigo-100\/60 {
+  background-color: rgba(0, 229, 184, 0.09) !important;
+}
+
+html.dark .bg-violet-100\/50,
+html.dark .bg-violet-100\/40,
+html.dark .bg-sky-100\/50 {
+  background-color: rgba(16, 185, 129, 0.06) !important;
 }
 
 html.dark .border-indigo-100,
@@ -766,7 +783,8 @@ html.dark .bg-slate-900:hover {
   background-color: #00e5b8 !important;
 }
 
-html.dark .bg-emerald-50 {
+html.dark .bg-emerald-50,
+html.dark .bg-emerald-100\/80 {
   background-color: rgba(16, 185, 129, 0.14) !important;
 }
 
@@ -794,7 +812,8 @@ html.dark .border-amber-200 {
 }
 
 html.dark .bg-rose-50,
-html.dark .bg-rose-50\/80 {
+html.dark .bg-rose-50\/80,
+html.dark .bg-rose-100\/80 {
   background-color: rgba(244, 63, 94, 0.14) !important;
 }
 
@@ -825,13 +844,13 @@ html.dark .text-violet-800 {
 }
 
 html.dark :where(input:not([type="checkbox"]):not([type="radio"]), textarea) {
-  background-color: rgba(10, 21, 38, 0.9) !important;
-  color: #f1f5f9 !important;
-  border-color: rgba(0, 196, 167, 0.25) !important;
+  background-color: rgba(14, 16, 22, 0.92) !important;
+  color: #f4f4f5 !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
 }
 
 html.dark :where(input:not([type="checkbox"]):not([type="radio"]), textarea)::placeholder {
-  color: #64748b !important;
+  color: #71717a !important;
 }
 
 html.dark :where(input:not([type="checkbox"]):not([type="radio"]), textarea):focus {
@@ -840,8 +859,11 @@ html.dark :where(input:not([type="checkbox"]):not([type="radio"]), textarea):foc
 }
 
 html.dark .hover\:bg-slate-50:hover,
-html.dark .hover\:bg-slate-100:hover {
-  background-color: rgba(24, 42, 70, 0.85) !important;
+html.dark .hover\:bg-slate-50\/70:hover,
+html.dark .hover\:bg-slate-50\/80:hover,
+html.dark .hover\:bg-slate-100:hover,
+html.dark tbody tr:hover {
+  background-color: rgba(28, 31, 42, 0.9) !important;
 }
 
 html.dark .hover\:text-slate-900:hover {
@@ -850,4 +872,15 @@ html.dark .hover\:text-slate-900:hover {
 
 html.dark .hover\:bg-indigo-50:hover {
   background-color: rgba(0, 229, 184, 0.14) !important;
+}
+
+html.dark .hover\:bg-rose-50:hover,
+html.dark .hover\:bg-rose-100:hover {
+  background-color: rgba(244, 63, 94, 0.22) !important;
+}
+
+html.dark .from-slate-300 {
+  --tw-gradient-from: rgba(20, 22, 30, 0.96) !important;
+  --tw-gradient-via: rgba(28, 31, 42, 0.92) !important;
+  --tw-gradient-to: rgba(0, 196, 167, 0.18) !important;
 }
