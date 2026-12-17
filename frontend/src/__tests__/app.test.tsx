@@ -425,13 +425,18 @@ describe("VE Lead Research Frontend", () => {
 
     renderWithProviders(<ReportsPage />);
     expect(await screen.findByText("Export Co")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Download/i }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "PDF" }));
-    fireEvent.click(screen.getByRole("button", { name: /Download/i }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "DOC" }));
-    fireEvent.click(screen.getByRole("button", { name: /Download/i }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "MD" }));
-    await waitFor(() => expect(blobSpy).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole("button", { name: /Export Report/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Download PDF/i }));
+    await waitFor(() => expect(blobSpy).toHaveBeenCalledWith("job-rep-1", "pdf"));
+
+    fireEvent.click(screen.getByRole("button", { name: /Export Report/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Download Word/i }));
+    await waitFor(() => expect(blobSpy).toHaveBeenCalledWith("job-rep-1", "docx"));
+
+    fireEvent.click(screen.getByRole("button", { name: /Export Report/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Download Markdown/i }));
+    await waitFor(() => expect(blobSpy).toHaveBeenCalledWith("job-rep-1", "markdown"));
+    expect(blobSpy).toHaveBeenCalledTimes(3);
   });
 
   it("shows safe queued message on Research Progress when broker is unavailable", async () => {

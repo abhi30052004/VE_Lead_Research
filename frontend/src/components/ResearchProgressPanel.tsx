@@ -12,7 +12,6 @@ import {
   Clock,
   Crosshair,
   Database,
-  Download,
   Globe,
   Info,
   Layers,
@@ -29,8 +28,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { api, ApiError, LeadCreateInput, ResearchJobDetail, TERMINAL_JOB_STATUSES } from "../lib/api";
-import { saveFile } from "../lib/saveFile";
 import { CompanyReport } from "./CompanyReport";
+import { ExportReportMenu } from "./ExportReportMenu";
 
 const PIPELINE_STAGES: { key: string; label: string; icon: LucideIcon }[] = [
   { key: "QUEUED", label: "Job Queued", icon: Layers },
@@ -211,11 +210,6 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
     },
   });
 
-  const downloadMutation = useMutation({
-    mutationFn: (_companyName: string) => api.downloadReportBlob(jobId!, "pdf"),
-    onSuccess: (pdf, companyName) => saveFile(pdf, `${`${companyName} report`.replace(/[^\p{L}\p{N}]+/gu, "_")}.pdf`),
-  });
-
   const jobError = job?.error_message;
   useEffect(() => {
     if (isEvidenceWarning(jobError)) {
@@ -251,7 +245,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
   const hiddenWarning = isEvidenceWarning(rawError) ? rawError : null;
   const displayError = hiddenWarning ? null : rawError;
   const hasFinalReport = job.status === "COMPLETED" || job.status === "PARTIAL";
-  const actionError = retryMutation.error || cancelMutation.error || downloadMutation.error;
+  const actionError = retryMutation.error || cancelMutation.error;
   const queueDegraded = Boolean(health.data && !health.data.research_ready);
 
   const rawStageStates = PIPELINE_STAGES.map((stage) => ({
@@ -324,14 +318,13 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
                 </button>
               )}
               {hasFinalReport && (
-                <button
-                  type="button"
-                  onClick={() => downloadMutation.mutate(job.company_name)}
-                  disabled={downloadMutation.isPending}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-                >
-                  <Download className="h-3.5 w-3.5" /> {downloadMutation.isPending ? "Preparing PDF…" : "Download PDF"}
-                </button>
+                <ExportReportMenu
+                  jobId={job.id}
+                  companyName={job.company_name}
+                  researchDate={job.completed_at || job.created_at}
+                  isPartial={job.status === "PARTIAL"}
+                  variant="primary"
+                />
               )}
               {isTerminal && (
                 <button

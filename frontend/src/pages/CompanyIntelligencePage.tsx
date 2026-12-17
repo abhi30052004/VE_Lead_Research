@@ -4,6 +4,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { RefreshCw, ThumbsDown, ThumbsUp } from "lucide-react";
 import { api } from "../lib/api";
 import { CompanyReport } from "../components/CompanyReport";
+import { ExportReportMenu } from "../components/ExportReportMenu";
 import { TriageBadge } from "../components/TriageBadge";
 
 const ACTIVE_JOB_STATUSES = new Set(["QUEUED", "DISPATCHED", "RUNNING", "RETRYING"]);
@@ -61,7 +62,15 @@ export const CompanyIntelligencePage: React.FC = () => {
         <h1 className="text-xl font-semibold text-slate-900">Company Intelligence Report</h1>
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {job && <Link className="rounded-lg border border-slate-300 px-3 py-2" to={`/leads?job_id=${job.id}`}>Research progress</Link>}
-          {finalized && job && <Link className="rounded-lg border border-slate-300 px-3 py-2" to={`/reports?job_id=${job.id}`}>Download report</Link>}
+          {finalized && job && (
+            <ExportReportMenu
+              jobId={job.id}
+              companyName={company.name}
+              researchDate={report?.research_metadata?.research_date || job.completed_at || report?.generated_at}
+              isPartial={job.status === "PARTIAL"}
+              variant="secondary"
+            />
+          )}
           <button type="button" disabled={start.isPending} onClick={() => start.mutate()}
             className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 font-semibold text-white disabled:opacity-50">
             <RefreshCw className="h-3.5 w-3.5" /> Research again
