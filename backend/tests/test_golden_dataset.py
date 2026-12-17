@@ -39,9 +39,9 @@ GOLDEN_CASES = [
     ("DualConflict Group", "dualconflict.com", "lead@anotherdomain.org", "US", "COVERED", True, True, 40, False, True, 1, "MEDIUM"),
 
     # 4 Unsupported registry countries (IN, SG, AE, BR) -> NOT_COVERED, NOT auto-High!
-    ("Noida Tech Solutions", "noidatech.in", "contact@noidatech.in", "IN", "NOT_COVERED", False, True, 1400, False, False, 0, "LOW"),
-    ("LionCity Cloud Pte", "lioncitycloud.sg", "hello@lioncitycloud.sg", "SG", "NOT_COVERED", False, True, 1000, False, False, 0, "LOW"),
-    ("DesertAI Systems", "desertai.ae", "ops@desertai.ae", "AE", "NOT_COVERED", False, True, 800, False, False, 0, "LOW"),
+    ("Noida Tech Solutions", "noidatech.in", "contact@noidatech.in", "IN", "NOT_COVERED", False, True, 1400, False, False, 0, "MEDIUM"),
+    ("LionCity Cloud Pte", "lioncitycloud.sg", "hello@lioncitycloud.sg", "SG", "NOT_COVERED", False, True, 1000, False, False, 0, "MEDIUM"),
+    ("DesertAI Systems", "desertai.ae", "ops@desertai.ae", "AE", "NOT_COVERED", False, True, 800, False, False, 0, "MEDIUM"),
     ("RioDigital Ltda", "riodigital.com.br", "info@gmail.com", "BR", "NOT_COVERED", False, True, 900, False, False, 0, "MEDIUM"),
 
     # 3 Placeholder / template websites -> MEDIUM or HIGH

@@ -19,7 +19,7 @@ from sqlalchemy.dialects.sqlite import DATETIME as SQLITE_DATETIME
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 
-from app.core.security import generate_token, rate_limiter, scope_satisfies
+from app.core.security import generate_token, hash_token, rate_limiter, scope_satisfies
 from app.db.base import Base
 from app.db.models import (
     AccessToken,
@@ -411,6 +411,11 @@ def _token(Sessions, role, scopes, **kw) -> dict[str, str]:
     return {"Authorization": f"Bearer {raw}"}
 
 
+def owner_id(Sessions, headers):
+    with Sessions() as db:
+        return db.scalar(select(AccessToken.user_id).where(AccessToken.token_hash == hash_token(headers["Authorization"][7:])))
+
+
 def _retried_job(Sessions, **kw):
     job_id = _job(Sessions, retry_count=1, **kw)
     with Sessions() as db:
@@ -424,8 +429,8 @@ def _retried_job(Sessions, **kw):
 
 
 def test_endpoints_return_only_the_current_run(Sessions, api):
-    job_id = _retried_job(Sessions, status="RUNNING", started_at=NOW)
     headers = _token(Sessions, "analyst", ["read", "write"])
+    job_id = _retried_job(Sessions, status="RUNNING", started_at=NOW, created_by_user_id=owner_id(Sessions, headers))
     assert [e["title"] for e in api.get(f"/api/v1/research/{job_id}/evidence", headers=headers).json()["data"]] == ["new"]
     assert [c["field"] for c in api.get(f"/api/v1/research/{job_id}/conflicts", headers=headers).json()["data"]] == ["new"]
     assert api.get(f"/api/v1/research/{job_id}/triage", headers=headers).status_code == 404

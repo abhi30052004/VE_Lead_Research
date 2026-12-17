@@ -74,59 +74,55 @@ function lead(name: string, jobStatus: string): LeadItem {
 
 describe("Lead lists", () => {
   const byGroup = (groups: Record<string, LeadItem[]>) =>
-    vi.spyOn(api, "listLeads").mockImplementation(async (params) => groups[params?.research || ""] || []);
+    vi.spyOn(api, "listLeads").mockImplementation(async (params) =>
+      params?.research ? groups[params.research] || [] : [...(groups.active || []), ...(groups.finished || []), ...(groups.failed || [])]
+    );
 
-  it("lists leads in progress on Leads & Research and the rest in the history", async () => {
+  it("keeps Leads & Research focused on intake and shows all tasks in History with group filters", async () => {
     byGroup({
       active: [lead("Busy Ltd", "RUNNING")],
       finished: [lead("Done Ltd", "COMPLETED"), lead("Half Ltd", "PARTIAL")],
       failed: [lead("Broken Ltd", "FAILED")],
     });
     renderPage(<LeadsPage />);
-    const active = within(await screen.findByRole("table", { name: "In Progress" }));
-    expect(active.getByText("Busy Ltd")).toBeInTheDocument();
-    expect(screen.getAllByRole("table")).toHaveLength(1);
+    expect(await screen.findByText("Research a new company")).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "In Progress" })).not.toBeInTheDocument();
     cleanup();
 
     renderPage(<LeadHistoryPage />);
-    const done = within(await screen.findByRole("table", { name: "Completed Leads" }));
-    expect(done.getByText("Completed")).toBeInTheDocument();
-    expect(done.getByText("Partial")).toBeInTheDocument();
-    const failed = within(await screen.findByRole("table", { name: "Failed Leads" }));
-    expect(failed.getByText("Broken Ltd")).toBeInTheDocument();
-    expect(screen.queryByText("Busy Ltd")).not.toBeInTheDocument();
+    const all = within(await screen.findByRole("table", { name: "All Tasks" }));
+    expect(all.getByText("Busy Ltd")).toBeInTheDocument();
+    expect(all.getByText("Done Ltd")).toBeInTheDocument();
+    expect(all.getByText("Half Ltd")).toBeInTheDocument();
+    expect(all.getByText("Broken Ltd")).toBeInTheDocument();
+    expect(screen.getAllByRole("table")).toHaveLength(1);
+
+    const stateSelect = screen.getByLabelText("Filter by task state");
+    fireEvent.change(stateSelect, { target: { value: "finished" } });
+    await waitFor(() => expect(screen.queryByText("Broken Ltd")).not.toBeInTheDocument());
+    expect(screen.getByText("Done Ltd")).toBeInTheDocument();
+
+    fireEvent.change(stateSelect, { target: { value: "failed" } });
+    expect(await screen.findByText("Broken Ltd")).toBeInTheDocument();
+    expect(screen.queryByText("Done Ltd")).not.toBeInTheDocument();
+
+    fireEvent.change(stateSelect, { target: { value: "active" } });
+    expect(await screen.findByText("Busy Ltd")).toBeInTheDocument();
+    expect(screen.queryByText("Broken Ltd")).not.toBeInTheDocument();
   });
 
-  it("opens and removes a lead in progress from Leads & Research", async () => {
-    const groups = { active: [lead("Busy Ltd", "RUNNING")] };
-    byGroup(groups);
-    const read = vi.spyOn(api, "getResearchJob").mockImplementation(() => new Promise(() => {}));
-    const remove = vi.spyOn(api, "deleteLead").mockImplementation(async (id) => {
-      groups.active = [];
-      return { deleted: true, lead_id: id, company_id: id, company_deleted: true, deleted_job_count: 1 };
-    });
-    renderPage(<LeadsPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Progress" }));
-    await waitFor(() => expect(read).toHaveBeenCalledWith("job-Busy Ltd", expect.anything()));
-    fireEvent.click(screen.getByRole("button", { name: "Remove Busy Ltd" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Confirm Remove" }));
-    expect(await screen.findByText("Research a new company")).toBeInTheDocument();
-    expect(remove).toHaveBeenCalledWith("Busy Ltd");
-    expect(screen.queryByRole("table")).not.toBeInTheDocument();
-  });
-
-  it("shows a lead under Completed Leads once its research finishes", async () => {
+  it("updates All Tasks when an in-progress lead finishes", async () => {
     let status = "RUNNING";
-    vi.spyOn(api, "listLeads").mockImplementation(async (params) =>
-      params?.research === (status === "COMPLETED" ? "finished" : "active") ? [lead("Busy Ltd", status)] : []
-    );
+    vi.spyOn(api, "listLeads").mockImplementation(async (params) => {
+      if (!params?.research) return [lead("Busy Ltd", status)];
+      return params.research === (status === "COMPLETED" ? "finished" : "active") ? [lead("Busy Ltd", status)] : [];
+    });
     const qc = renderPage(<LeadHistoryPage />);
-    expect(await screen.findByText(/No finished research yet/)).toBeInTheDocument();
+    const table = within(await screen.findByRole("table", { name: "All Tasks" }));
+    expect(table.getByText("RUNNING")).toBeInTheDocument();
     status = "COMPLETED";
-    // Only the active list polls; the page must look for the finished lead itself.
     await qc.refetchQueries({ queryKey: ["leads", "active"] });
-    const done = within(await screen.findByRole("table", { name: "Completed Leads" }));
-    expect(done.getByText("Busy Ltd")).toBeInTheDocument();
+    expect(await within(screen.getByRole("table", { name: "All Tasks" })).findByText("Completed")).toBeInTheDocument();
   });
 });
 

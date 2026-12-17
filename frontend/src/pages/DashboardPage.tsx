@@ -5,6 +5,12 @@ import { AlertCircle, AlertTriangle, CheckCircle2, Clock, RefreshCw, Sparkles, T
 import { prefetchLeads } from "../lib/leadsQuery";
 import { api } from "../lib/api";
 import { TriageBadge } from "../components/TriageBadge";
+import { CountUp } from "../components/reactbits/CountUp";
+import { FadeContent } from "../components/reactbits/FadeContent";
+import { SpotlightCard } from "../components/reactbits/SpotlightCard";
+
+const isEvidenceWarning = (message?: string | null) =>
+  Boolean(message && /insufficient\s+(company\s+)?evidence/i.test(message));
 
 const toneClasses: Record<"indigo" | "emerald" | "amber" | "rose", string> = {
   indigo: "text-indigo-600",
@@ -44,6 +50,14 @@ export const DashboardPage: React.FC = () => {
     void import("./LeadsPage");
     prefetchLeads(qc);
   }, [loaded, qc]);
+
+  useEffect(() => {
+    for (const item of data?.recent_research || []) {
+      if (isEvidenceWarning(item.error_message)) {
+        console.warn(`[Dashboard] ${item.company_name}: ${item.error_message}`);
+      }
+    }
+  }, [data?.recent_research]);
 
   if (isLoading) return null;
   if (isError) {
@@ -134,6 +148,7 @@ export const DashboardPage: React.FC = () => {
         <KpiCard icon={AlertCircle} label="Research Failures" value={data.research_failures} tone="rose" />
       </div>
 
+      <FadeContent>
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
           <h2 className="mb-4 text-base font-semibold text-slate-900">Triage Risk Distribution</h2>
@@ -153,7 +168,7 @@ export const DashboardPage: React.FC = () => {
             <div className="rounded-lg bg-slate-50 p-4">
               <div className="text-xs font-medium text-slate-500">Avg Opportunity Score</div>
               <div className="mt-1 flex items-baseline gap-1 text-2xl font-bold text-slate-900">
-                {data.opportunity_overview.average_opportunity_score}
+                <CountUp to={data.opportunity_overview.average_opportunity_score} decimals={1} />
                 <span className="text-xs font-normal text-slate-500">/ 100</span>
               </div>
             </div>
@@ -161,12 +176,13 @@ export const DashboardPage: React.FC = () => {
               <div className="text-xs font-medium text-indigo-700">High-Opportunity Leads (60+)</div>
               <div className="mt-1 flex items-center gap-1.5 text-2xl font-bold text-indigo-900">
                 <TrendingUp className="h-5 w-5 text-indigo-600" />
-                {data.opportunity_overview.high_opportunity_count}
+                <CountUp to={data.opportunity_overview.high_opportunity_count} />
               </div>
             </div>
           </div>
         </div>
       </div>
+      </FadeContent>
 
       <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
@@ -202,7 +218,7 @@ export const DashboardPage: React.FC = () => {
                       <span className={`rounded px-2 py-0.5 text-xs font-medium ${statusBadgeStyle(item.status)}`}>
                         {item.status} ({item.progress_pct}%)
                       </span>
-                      {item.error_message && (
+                      {item.error_message && !isEvidenceWarning(item.error_message) && (
                         <div className="mt-1 max-w-xs truncate text-[11px] text-slate-500" title={item.error_message}>
                           {item.error_message}
                         </div>
@@ -240,14 +256,16 @@ const KpiCard: React.FC<{
   subtitle?: string;
   tone: "indigo" | "emerald" | "amber" | "rose";
 }> = ({ icon: Icon, label, value, subtitle, tone }) => (
-  <div className={`metric-card border border-slate-200 bg-white p-5 ${toneClasses[tone]}`}>
+  <SpotlightCard className={`metric-card border border-slate-200 bg-white p-5 ${toneClasses[tone]}`}>
     <div className="flex items-center justify-between">
       <span className="text-xs font-medium text-slate-500">{label}</span>
       <Icon className={`h-4 w-4 ${toneClasses[tone]}`} />
     </div>
-    <div className="mt-4 text-3xl font-semibold tracking-tight text-slate-900 tabular-nums">{value.toLocaleString()}</div>
+    <div className="mt-4 text-3xl font-semibold tracking-tight text-slate-900 tabular-nums">
+      <CountUp to={value} />
+    </div>
     {subtitle && <div className="mt-1 text-[11px] text-slate-500">{subtitle}</div>}
-  </div>
+  </SpotlightCard>
 );
 
 const DistBar: React.FC<{ label: string; count: number; total: number; color: string }> = ({

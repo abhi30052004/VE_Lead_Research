@@ -58,6 +58,9 @@ _TEST_DB_URL = os.environ.get("TEST_DATABASE_URL", "").strip()
 _TEST_DIRECT_DB_URL = os.environ.get("TEST_DIRECT_DATABASE_URL", "").strip()
 
 os.environ["APP_ENV"] = "test"
+os.environ["MAX_SEARCH_CALLS_PER_JOB"] = "20"
+os.environ["MAX_PAGES_PER_JOB"] = "16"
+os.environ["MAX_LLM_CALLS_PER_JOB"] = "12"
 os.environ["CELERY_TASK_ALWAYS_EAGER"] = "true"
 os.environ["LLM_PROVIDER"] = "disabled"
 os.environ["GROQ_FREE_ALLOWANCE_CONFIRMED"] = "true"  # Offline provider tests explicitly mock network calls.

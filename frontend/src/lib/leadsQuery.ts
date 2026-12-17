@@ -6,6 +6,7 @@ export const LEADS_PAGE_SIZE = 50;
 
 /** "finished" leads have a report (complete or partial), "failed" includes cancelled, "active" is every other lead. */
 export type LeadGroup = "active" | "finished" | "failed";
+export type LeadQueryGroup = LeadGroup | "all";
 
 const GROUP_BY_JOB_STATUS: Record<string, LeadGroup | undefined> = {
   COMPLETED: "finished",
@@ -24,7 +25,7 @@ export interface LeadFilters {
 
 export const NO_LEAD_FILTERS: LeadFilters = { q: "", tier: "", status: "" };
 
-export function leadsQuery(group: LeadGroup, filters: LeadFilters = NO_LEAD_FILTERS, page = 0) {
+export function leadsQuery(group: LeadQueryGroup, filters: LeadFilters = NO_LEAD_FILTERS, page = 0) {
   return queryOptions({
     queryKey: ["leads", group, filters.q, filters.tier, filters.status, page],
     queryFn: ({ signal }) =>
@@ -33,7 +34,7 @@ export function leadsQuery(group: LeadGroup, filters: LeadFilters = NO_LEAD_FILT
           q: filters.q || undefined,
           triage_tier: filters.tier || undefined,
           status: filters.status || undefined,
-          research: group,
+          research: group === "all" ? undefined : group,
           limit: LEADS_PAGE_SIZE,
           offset: page * LEADS_PAGE_SIZE,
         },
@@ -65,6 +66,7 @@ export function useActiveLeads(page = 0) {
     const stopped = previousJobIds.current.split(",").some((id) => id && !runningJobIds.includes(id));
     previousJobIds.current = runningJobIds;
     if (stopped) {
+      void qc.invalidateQueries({ queryKey: ["leads", "all"] });
       void qc.invalidateQueries({ queryKey: ["leads", "finished"] });
       void qc.invalidateQueries({ queryKey: ["leads", "failed"] });
     }

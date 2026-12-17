@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type CompanyReportData, type ReportFinding, type ReportSource, type SourceActivity, type EvidenceItem } from "../lib/api";
 import { InlineLoader } from "./InlineLoader";
 import { Dialog } from "./Dialog";
+import { CountUp } from "./reactbits/CountUp";
 
 export const statusStyles: Record<ReportFinding["status"], [string, string]> = {
   VERIFIED: ["Verified", "bg-emerald-50 text-emerald-800"],
@@ -236,7 +237,9 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
             ] as const).map(([label, value, colour]) => (
               <div key={label} className="flex flex-col justify-between">
                 <dt className="text-sm text-slate-600">{label}</dt>
-                <dd className={`mt-1 text-xl font-semibold tabular-nums ${value ? colour : "text-slate-500"}`}>{value}</dd>
+                <dd className={`mt-1 text-xl font-semibold tabular-nums ${value ? colour : "text-slate-500"}`}>
+                  <CountUp to={value} duration={0.4} />
+                </dd>
               </div>
             ))}
           </dl>
@@ -290,7 +293,7 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
                   <span className="block break-words text-sm font-semibold text-slate-900">{row.source}</span>
                   <span className="block text-xs text-slate-600">{row.method || row.category}</span>
                 </span>
-                <span className={`shrink-0 text-xs font-medium ${activityStyles[row.status][1]}`}>{row.method === "Platform discovery" && row.discovery_status ? ({ FOUND: "Found", NOT_FOUND: "No matching profile", SEARCH_FAILED: "Search failed", BUDGET_SKIPPED: "Budget skipped", RESTRICTED: "Access restricted" }[row.discovery_status] || row.discovery_status) : activityStyles[row.status][0]}</span>
+                <span className={`shrink-0 text-xs font-medium ${activityStyles[row.status][1]}`}>{row.method === "Platform discovery" && row.discovery_status ? ({ FOUND: "Found", NOT_FOUND: "No matching profile", SEARCH_FAILED: "Search failed", BUDGET_SKIPPED: "Budget skipped", RESTRICTED: "Access restricted" }[row.discovery_status] || row.discovery_status) : row.category === "Company registry" && row.status === "NOT_FOUND" ? "No verified company match" : activityStyles[row.status][0]}</span>
                 <button type="button" aria-label={`Details for ${row.source}`} className="rounded-lg border border-slate-300 px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
                   onClick={(event) => { event.preventDefault(); event.stopPropagation(); showDetails(row); }}>Details</button>
                 <ChevronDown aria-hidden className="size-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180" />

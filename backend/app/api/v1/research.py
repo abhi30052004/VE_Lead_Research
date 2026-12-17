@@ -32,7 +32,7 @@ from app.db.session import SessionLocal, get_db
 from app.schemas.common import ok_response
 from app.schemas.research import FeedbackRequest, ResearchStartRequest, ReviewOverrideRequest
 from app.services.orchestrator.events import job_event_bus
-from app.services.orchestrator.intake import create_manual_research_job
+from app.services.orchestrator.intake import IdempotencyConflictError, create_manual_research_job
 from app.services.orchestrator.outbox import create_redis_client, dispatch_after_response, recover_outbox_events
 from app.services.pipeline.report_content import load_company_report
 from app.services.pipeline.run_scope import current_run_cutoff
@@ -155,6 +155,43 @@ def dashboard_stats(
     )
 
 
+@router.get("/capabilities")
+def get_research_capabilities(
+    request: Request,
+    _user: User = Depends(require_role("viewer")),
+):
+    from app.services.providers.manager import provider_manager
+
+    web_search = [p for p in ("tavily", "serper", "duckduckgo") if provider_manager.is_provider_configured(p)]
+    crawlers = ["public_http", *[p for p in ("playwright", "firecrawl", "crawl4ai") if provider_manager.is_provider_configured(p)]]
+    news = [p for p in ("gdelt", "google_news") if provider_manager.is_provider_configured(p)]
+    registries = [
+        p for p in ("gleif", "sec_edgar", "companies_house", "abr_au", "ca_orgbook", "mca_india")
+        if provider_manager.is_provider_configured(p)
+    ]
+    synthesis = provider_manager.is_provider_configured("groq")
+    limitations: list[str] = []
+    if not web_search:
+        limitations.append("Web search is disabled (no Tavily/Serper key or DuckDuckGo fallback); social discovery will be limited.")
+    if not synthesis:
+        limitations.append("LLM synthesis (Groq) is not configured or unverified; reports will use deterministic summaries.")
+    if "companies_house" not in registries:
+        limitations.append("UK Companies House API key is not configured.")
+    if "mca_india" not in registries:
+        limitations.append("India MCA open data key is not configured.")
+    return ok_response(
+        {
+            "website_discovery": {"available": True, "providers": crawlers},
+            "web_search": {"available": bool(web_search), "providers": web_search},
+            "news": {"available": bool(news), "providers": news},
+            "registries": {"available": bool(registries), "providers": registries},
+            "synthesis": {"available": synthesis, "providers": ["groq"] if synthesis else []},
+            "expected_limitations": limitations,
+        },
+        request_id=get_request_id(request),
+    )
+
+
 @router.post("", status_code=status.HTTP_202_ACCEPTED)
 def start_manual_research(
     body: ResearchStartRequest,
@@ -183,15 +220,18 @@ def start_manual_research(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target company or lead not found")
 
     req_id = get_request_id(request)
-    job, _, deduplicated = create_manual_research_job(
-        db,
-        company=company,
-        lead_id=lead_id,
-        depth=body.depth,
-        idempotency_key=body.idempotency_key,
-        request_id=req_id,
-        user_id=user.id,
-    )
+    try:
+        job, _, deduplicated = create_manual_research_job(
+            db,
+            company=company,
+            lead_id=lead_id,
+            depth=body.depth,
+            idempotency_key=body.idempotency_key,
+            request_id=req_id,
+            user_id=user.id,
+        )
+    except IdempotencyConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     if deduplicated:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

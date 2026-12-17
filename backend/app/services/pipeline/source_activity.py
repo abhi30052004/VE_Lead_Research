@@ -100,7 +100,12 @@ def summarise_attempts(logs: list[ProviderUsageLog], evidence: list[Evidence]) -
             statuses = {name for name, _ in failures}
             status = "PARTIAL" if succeeded else (statuses.pop() if len(statuses) == 1 else "FAILED")
         elif category in _LOOKUPS and not _produced_evidence(provider, evidence):
-            status, reason = "NOT_FOUND", "Searched, but nothing could be attributed to this company."
+            status = "NOT_FOUND"
+            reason = (
+                "API responded, but no verified company match was attributed to this report."
+                if category in {"Company registry", "Financial filings", "Public knowledge base"}
+                else "Search completed, but no verified company match was used in this report."
+            )
         else:
             status = "SUCCESS"
         rows.append(SourceActivity(
@@ -183,6 +188,8 @@ def link_sources(activity: list[SourceActivity], sources: list[ReportSource]) ->
                 if source.source_type.startswith("social_search_") and row.category == "Social profile" and row.status in ("RESTRICTED", "FAILED", "QUOTA_EXCEEDED"):
                     row.status = "PARTIAL"
                     row.method = "Direct access attempted; indexed search excerpts collected"
+        if row.attempts and row.status == "SUCCESS" and not row.references and not row.reason:
+            row.reason = "API responded; no records were cited in the final report."
     used = [row for row in rows if row.attempts]
     return [*used, *platforms.values(), *(row for row in rows if not row.attempts)]
 

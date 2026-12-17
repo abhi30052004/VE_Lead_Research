@@ -583,10 +583,11 @@ def build_company_report(
     }
     outcomes = reputation.platform_outcomes or reputation.discovery_outcomes
     for platform, outcome in outcomes.items():
-        row = next((r for r in activity if r.key == platform and r.category == "Social profile"), None)
+        row = next((r for r in activity if r.key == platform), None)
         if row is None:
+            cat = "Reputation" if platform in ("glassdoor", "trustpilot", "g2") else "Social profile"
             row = SourceActivity(source={"linkedin": "LinkedIn", "facebook": "Facebook", "instagram": "Instagram", "x": "X", "glassdoor": "Glassdoor", "trustpilot": "Trustpilot", "g2": "G2", "crunchbase": "Crunchbase"}.get(platform, platform.title()),
-                key=platform, category="Social profile", method="Platform discovery",
+                key=platform, category=cat, method="Platform discovery",
                 status=discovery_status_map.get(outcome, "NOT_FOUND"),
                 reason=discovery_reasons.get(outcome, ""))
             activity.append(row)

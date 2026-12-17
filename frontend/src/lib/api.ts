@@ -65,12 +65,68 @@ const AUTH_LIFECYCLE_PATHS = new Set([
   "/auth/logout",
 ]);
 
+const REFRESH_LOCK_NAME = "ve_auth_refresh";
+const REFRESH_SYNC_KEY = "ve_auth_last_refresh";
+const authChannel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("ve_auth_sync") : null;
+let lastCrossTabRefreshAt = 0;
+
+if (authChannel) {
+  authChannel.onmessage = (event: MessageEvent<{ type?: string; csrf_token?: string; refreshedAt?: number }>) => {
+    if (event.data?.type === "REFRESHED") {
+      if (event.data.csrf_token) setCsrfToken(event.data.csrf_token);
+      if (event.data.refreshedAt) lastCrossTabRefreshAt = Math.max(lastCrossTabRefreshAt, event.data.refreshedAt);
+    } else if (event.data?.type === "EXPIRED") {
+      clearAuthState();
+    }
+  };
+}
+
+async function withCrossTabRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== "undefined" && navigator.locks?.request) {
+    return navigator.locks.request(REFRESH_LOCK_NAME, fn);
+  }
+  return fn();
+}
+
+function readCrossTabRefreshTimestamp(): number {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(REFRESH_SYNC_KEY) : null;
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) ? Math.max(lastCrossTabRefreshAt, parsed) : lastCrossTabRefreshAt;
+  } catch {
+    return lastCrossTabRefreshAt;
+  }
+}
+
 export async function refreshAuthSession(): Promise<LoginResponse | null> {
   if (refreshPromise) {
     return refreshPromise;
   }
-  refreshPromise = (async () => {
+  const startedAt = Date.now();
+  refreshPromise = withCrossTabRefreshLock(async () => {
     try {
+      // Another tab may have rotated the shared refresh cookie while we waited on the lock.
+      if (readCrossTabRefreshTimestamp() > startedAt - 2000) {
+        const meRes = await fetch(`${API_BASE}/auth/me`, {
+          method: "GET",
+          headers: { "X-Requested-With": "XMLHttpRequest" },
+          credentials: "include",
+        });
+        if (meRes.ok) {
+          const meJson = (await meRes.json()) as ApiEnvelope<UserInfo>;
+          if (meJson?.success && meJson.data) {
+            if (meJson.data.csrf_token) setCsrfToken(meJson.data.csrf_token);
+            const synced: LoginResponse = {
+              expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+              csrf_token: meJson.data.csrf_token || csrfToken,
+              user: meJson.data,
+            };
+            authCallbacks.onSessionRefreshed?.(synced);
+            return synced;
+          }
+        }
+      }
+
       const headers = new Headers({
         "Content-Type": "application/json",
         "X-Requested-With": "XMLHttpRequest",
@@ -93,11 +149,20 @@ export async function refreshAuthSession(): Promise<LoginResponse | null> {
       }
       if (!res.ok || !parsed?.success || !parsed.data) {
         setCsrfToken("");
+        authChannel?.postMessage({ type: "EXPIRED" });
         return null;
       }
       if (parsed.data.csrf_token) {
         setCsrfToken(parsed.data.csrf_token);
       }
+      const now = Date.now();
+      lastCrossTabRefreshAt = now;
+      try {
+        localStorage?.setItem(REFRESH_SYNC_KEY, String(now));
+      } catch {
+        // Ignore storage errors in restricted contexts.
+      }
+      authChannel?.postMessage({ type: "REFRESHED", csrf_token: parsed.data.csrf_token, refreshedAt: now });
       authCallbacks.onSessionRefreshed?.(parsed.data);
       return parsed.data;
     } catch {
@@ -105,7 +170,7 @@ export async function refreshAuthSession(): Promise<LoginResponse | null> {
     } finally {
       refreshPromise = null;
     }
-  })();
+  });
   return refreshPromise;
 }
 
@@ -769,6 +834,15 @@ export const api = {
     request<AdminSettingsData>("/admin/settings", { signal }),
   listProviders: ({ signal }: { signal?: AbortSignal } = {}) =>
     request<{ providers: Record<string, any>[]; llm: Record<string, any>; policy: Record<string, any> }>("/providers", { signal }),
+  getResearchCapabilities: ({ signal }: { signal?: AbortSignal } = {}) =>
+    request<{
+      website_discovery: { available: boolean; providers: string[] };
+      web_search: { available: boolean; providers: string[] };
+      news: { available: boolean; providers: string[] };
+      registries: { available: boolean; providers: string[] };
+      synthesis: { available: boolean; providers: string[] };
+      expected_limitations: string[];
+    }>("/research/capabilities", { signal }),
   getMe: async ({ signal }: { signal?: AbortSignal } = {}) => {
     const me = await request<UserInfo>("/auth/me", { signal });
     if (me?.csrf_token) setCsrfToken(me.csrf_token);

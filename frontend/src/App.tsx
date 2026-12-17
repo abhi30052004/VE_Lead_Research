@@ -39,22 +39,21 @@ const AuthFlipRoute: React.FC<{ initialMode: "login" | "register"; onSignedIn: (
   const { status } = useAuth();
   const navigate = useNavigate();
 
-  if (status === "loading" && initialMode === "login") {
-    return <BrandLoader label="Checking your session…" />;
-  }
-
   if (status === "authenticated") {
     return <Navigate to="/" replace />;
   }
 
   return (
-    <AuthFlipCard
-      initialMode={initialMode}
-      onAuthenticated={() => {
-        onSignedIn();
-        navigate("/", { replace: true });
-      }}
-    />
+    <>
+      <AuthFlipCard
+        initialMode={initialMode}
+        onAuthenticated={() => {
+          onSignedIn();
+          navigate("/", { replace: true });
+        }}
+      />
+      {status === "loading" && initialMode === "login" && <BrandLoader label="Checking your session…" />}
+    </>
   );
 };
 

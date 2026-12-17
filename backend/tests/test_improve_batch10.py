@@ -17,7 +17,7 @@ from app.db.models import AccessToken, Company, Lead, OutboxEvent, ResearchJob, 
 from app.services.orchestrator import outbox
 from app.services.pipeline.normalization import normalize_company_name
 from app.services.providers.manager import provider_manager
-from tests.test_improve_batch2 import Sessions, _job, _token, api  # noqa: F401  (fixtures)
+from tests.test_improve_batch2 import Sessions, _job, _token, api, owner_id  # noqa: F401  (fixtures)
 
 
 @pytest.fixture()
@@ -107,7 +107,7 @@ def test_csv_import_and_retry_also_dispatch_afterwards(Sessions, api, queue_mode
     files = {"file": ("leads.csv", b"company_name,country\nOne Ltd,GB\nTwo Ltd,US\n", "text/csv")}
     r = api.post("/api/v1/leads/import", headers=headers, files=files)
     assert (r.status_code, r.json()["data"]["created_count"]) == (202, 2)
-    job_id = _job(Sessions, status="COMPLETED")
+    job_id = _job(Sessions, status="COMPLETED", created_by_user_id=owner_id(Sessions, headers))
     r = api.post(f"/api/v1/research/{job_id}/retry", headers=headers)
     assert (r.status_code, r.json()["data"]["status"]) == (202, "QUEUED")
     assert queue_mode == ["dispatch", "dispatch"]
@@ -159,7 +159,7 @@ def test_access_still_ends_at_once(Sessions, api, change):  # noqa: F811
 ])
 def test_pages_stay_within_their_query_budget(Sessions, api, statements, path, most):  # noqa: F811
     headers = _token(Sessions, "viewer", ["read"], last_used_at=datetime.now(timezone.utc))
-    job_id = _job(Sessions, status="QUEUED")
+    job_id = _job(Sessions, status="QUEUED", created_by_user_id=owner_id(Sessions, headers))
     with Sessions() as db:
         company_id = db.get(ResearchJob, job_id).company_id
     statements.clear()
@@ -171,7 +171,7 @@ def test_pages_stay_within_their_query_budget(Sessions, api, statements, path, m
 def test_dashboard_totals(Sessions, api):  # noqa: F811
     headers = _token(Sessions, "viewer", ["read"])
     for status in ("COMPLETED", "PARTIAL", "QUEUED", "RUNNING", "FAILED"):
-        _job(Sessions, status=status)
+        _job(Sessions, status=status, created_by_user_id=owner_id(Sessions, headers))
     data = api.get("/api/v1/research/dashboard/stats", headers=headers).json()["data"]
     assert (data["research_completed"], data["research_partial"], data["research_running"], data["research_failures"]) == (2, 1, 2, 1)
     assert data["triage_distribution"] == {"LOW": 0, "MEDIUM": 0, "HIGH": 0}
@@ -180,7 +180,7 @@ def test_dashboard_totals(Sessions, api):  # noqa: F811
 
 def test_company_page_rejects_a_job_of_another_company(Sessions, api):  # noqa: F811
     headers = _token(Sessions, "viewer", ["read"])
-    mine, other = _job(Sessions), _job(Sessions)
+    mine, other = (_job(Sessions, created_by_user_id=owner_id(Sessions, headers)) for _ in range(2))
     with Sessions() as db:
         company_id = db.get(ResearchJob, mine).company_id
         other_company = db.get(ResearchJob, other).company_id

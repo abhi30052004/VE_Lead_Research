@@ -17,7 +17,7 @@ from app.db.models import AuditLog, Company, Lead, ResearchJob, TriageDecision, 
 from app.db.session import get_db
 from app.schemas.common import ok_response
 from app.schemas.leads import CsvImportErrorItem, CsvImportResult, LeadCreate, LeadResponse, LeadUpdate
-from app.services.orchestrator.intake import intake_lead, intake_leads
+from app.services.orchestrator.intake import IdempotencyConflictError, intake_lead, intake_leads
 from app.services.orchestrator.outbox import dispatch_after_response
 
 router = APIRouter(prefix="/leads", tags=["leads"])
@@ -87,20 +87,23 @@ def create_lead(
     db: Session = Depends(get_db),
 ):
     req_id = get_request_id(request)
-    outcome = intake_lead(
-        db,
-        company_name=body.company_name,
-        website=body.website,
-        business_email=body.business_email,
-        country=body.country,
-        industry=body.industry,
-        notes=body.notes,
-        source=body.source,
-        idempotency_key=body.idempotency_key,
-        depth=body.depth,
-        created_by_user_id=user.id,
-        request_id=req_id,
-    )
+    try:
+        outcome = intake_lead(
+            db,
+            company_name=body.company_name,
+            website=body.website,
+            business_email=body.business_email,
+            country=body.country,
+            industry=body.industry,
+            notes=body.notes,
+            source=body.source,
+            idempotency_key=body.idempotency_key,
+            depth=body.depth,
+            created_by_user_id=user.id,
+            request_id=req_id,
+        )
+    except IdempotencyConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     if outcome.deduplicated and body.idempotency_key:
         db.commit()
         raise HTTPException(

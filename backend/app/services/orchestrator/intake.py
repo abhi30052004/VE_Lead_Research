@@ -28,6 +28,22 @@ class IntakeOutcome:
     deduplicated: bool
 
 
+class IdempotencyConflictError(ValueError):
+    """Raised when an explicit idempotency key is reused by another actor or with a different payload."""
+
+
+def _find_matching_company(same_name: Sequence[Company], domain: str | None) -> Company | None:
+    """Match an existing same-name company only when domains match or no conflicting domain exists."""
+    if not same_name:
+        return None
+    if domain:
+        exact = next((c for c in same_name if c.domain == domain), None)
+        if exact is not None:
+            return exact
+        return next((c for c in same_name if not c.domain), None)
+    return same_name[0]
+
+
 def compute_lead_idempotency_key(
     *,
     company_name: str,
@@ -37,12 +53,13 @@ def compute_lead_idempotency_key(
     explicit_key: str | None = None,
     created_by_user_id: uuid.UUID | None = None,
 ) -> str:
+    owner_scope = str(created_by_user_id) if created_by_user_id is not None else ""
     if explicit_key and explicit_key.strip():
-        return explicit_key.strip()[:128]
+        raw_explicit = f"lead|{owner_scope}|{explicit_key.strip()}"
+        return hashlib.sha256(raw_explicit.encode("utf-8")).hexdigest()
     norm_name = normalize_company_name(company_name)
     domain = extract_domain(website) or ""
     norm_email = (business_email or "").strip().lower()
-    owner_scope = str(created_by_user_id) if created_by_user_id is not None else ""
     raw = f"{owner_scope}|{norm_name}|{domain}|{norm_email}|{country.strip().upper()}" if owner_scope else f"{norm_name}|{domain}|{norm_email}|{country.strip().upper()}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -85,17 +102,19 @@ def intake_lead(
             {"lead": f"ve-lead:{idem_key}", "company": f"ve-company:{norm_name}:{country}"},
         )
 
-    # 1. Lead-level idempotency check and company lookup in one trip; a company with the same domain wins.
-    one_row = select(literal(1).label("one")).subquery()
-    existing_lead, company = db.execute(
-        select(Lead, Company)
-        .select_from(one_row)
-        .outerjoin(Lead, Lead.idempotency_key == idem_key)
-        .outerjoin(Company, and_(Company.normalized_name == norm_name, Company.country == country))
-        .order_by(case((Company.domain == domain, 0), else_=1), Company.created_at)
-        .limit(1)
-    ).one()
+    # 1. Lead-level idempotency check and domain-safe same-name company lookup
+    existing_lead = db.scalar(select(Lead).where(Lead.idempotency_key == idem_key).limit(1))
     if existing_lead is not None:
+        if created_by_user_id is not None and existing_lead.created_by_user_id != created_by_user_id:
+            raise IdempotencyConflictError("Idempotency key belongs to another user")
+        if idempotency_key and idempotency_key.strip():
+            existing_domain = extract_domain(existing_lead.website)
+            if (
+                normalize_company_name(existing_lead.company_name) != norm_name
+                or existing_lead.country.strip().upper() != country
+                or (domain or "") != (existing_domain or "")
+            ):
+                raise IdempotencyConflictError("Idempotency key cannot be reused with a different lead payload")
         existing_job = db.scalar(
             select(ResearchJob)
             .where(ResearchJob.lead_id == existing_lead.id)
@@ -110,6 +129,15 @@ def intake_lead(
                 outbox_event=None,
                 deduplicated=True,
             )
+
+    same_name_companies = list(
+        db.scalars(
+            select(Company)
+            .where(and_(Company.normalized_name == norm_name, Company.country == country))
+            .order_by(case((Company.domain == domain, 0), else_=1), Company.created_at)
+        )
+    )
+    company = _find_matching_company(same_name_companies, domain)
 
     # 2. Create the company if needed (an existing one is reused to preserve research history)
     new_records: list[Base] = []
@@ -264,7 +292,7 @@ def intake_leads(
         norm_url = normalize_website_url(row.website)
         domain = extract_domain(norm_url)
         same_name = companies[name]
-        company = next((c for c in same_name if domain and c.domain == domain), same_name[0] if same_name else None)
+        company = _find_matching_company(same_name, domain)
         if company is None:
             company = Company(id=uuid.uuid4(), name=row.company_name.strip(), normalized_name=name[0], domain=domain, country=name[1],
                               industry=row.industry.strip() if row.industry else None)
@@ -303,9 +331,18 @@ def create_manual_research_job(
     user_id: uuid.UUID | None = None,
 ) -> tuple[ResearchJob, OutboxEvent | None, bool]:
     """Create a manual or re-research job while preserving prior research history."""
-    if idempotency_key:
-        existing = db.scalar(select(ResearchJob).where(ResearchJob.idempotency_key == idempotency_key))
+    scoped_key = (
+        hashlib.sha256(f"manual|{user_id or ''}|{company.id}|{idempotency_key.strip()}".encode("utf-8")).hexdigest()
+        if idempotency_key and idempotency_key.strip()
+        else None
+    )
+    if scoped_key:
+        existing = db.scalar(select(ResearchJob).where(ResearchJob.idempotency_key == scoped_key))
         if existing is not None:
+            if user_id is not None and existing.created_by_user_id != user_id:
+                raise IdempotencyConflictError("Idempotency key belongs to another user")
+            if existing.company_id != company.id or existing.depth != depth:
+                raise IdempotencyConflictError("Idempotency key cannot be reused with different research parameters")
             return existing, None, True
 
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -319,7 +356,7 @@ def create_manual_research_job(
         current_stage="QUEUED",
         execution_id=uuid.uuid4().hex,
         request_id=request_id,
-        idempotency_key=idempotency_key or f"manual:{company.id}:{uuid.uuid4().hex}",
+        idempotency_key=scoped_key or f"manual:{company.id}:{uuid.uuid4().hex}",
         partial_results={"_lifecycle": {"received_at": now_iso, "queued_at": now_iso}},
     )
     db.add(job)

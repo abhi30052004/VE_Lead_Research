@@ -82,21 +82,6 @@ export const LeadsSection: React.FC<LeadsSectionProps> = ({
                       <td className="max-w-xs px-5 py-3">
                         <div className="break-words font-medium text-slate-900">{lead.company_name}</div>
                         <div className="break-all text-xs text-slate-500">{lead.website || "Auto-discovery"}</div>
-                        {lead.latest_job_id && (
-                          <button
-                            type="button"
-                            aria-expanded={isExpanded}
-                            onClick={() => onToggle(isExpanded ? null : lead.latest_job_id)}
-                            className="mt-1 inline-flex items-center gap-0.5 text-xs font-medium text-indigo-600 hover:underline"
-                          >
-                            <span>Progress</span>
-                            {isExpanded ? (
-                              <ChevronUp className="h-3 w-3" />
-                            ) : (
-                              <ChevronDown className="h-3 w-3" />
-                            )}
-                          </button>
-                        )}
                       </td>
                       <td className="px-5 py-3 text-xs uppercase text-slate-600">{lead.source}</td>
                       <td className="px-5 py-3 text-slate-700">{lead.country}</td>
@@ -110,6 +95,21 @@ export const LeadsSection: React.FC<LeadsSectionProps> = ({
                       </td>
                       <td className="px-5 py-3 text-right">
                         <div className="inline-flex items-center justify-end gap-3 whitespace-nowrap">
+                          {lead.latest_job_id && (
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              onClick={() => onToggle(isExpanded ? null : lead.latest_job_id)}
+                              className="inline-flex items-center gap-0.5 text-xs font-semibold text-indigo-600 hover:underline"
+                            >
+                              <span>Progress</span>
+                              {isExpanded ? (
+                                <ChevronUp className="h-3 w-3" />
+                              ) : (
+                                <ChevronDown className="h-3 w-3" />
+                              )}
+                            </button>
+                          )}
                           <Link to={`/companies/${lead.company_id}${lead.latest_job_id ? `?job_id=${lead.latest_job_id}` : ""}`} className="text-xs font-semibold text-indigo-600 hover:underline">
                             Intelligence
                           </Link>

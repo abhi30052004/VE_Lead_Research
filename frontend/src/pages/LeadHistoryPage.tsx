@@ -2,65 +2,59 @@ import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Search } from "lucide-react";
-import { leadsQuery, useActiveLeads } from "../lib/leadsQuery";
+import { leadsQuery, type LeadQueryGroup, useActiveLeads } from "../lib/leadsQuery";
 import { LeadsSection } from "../components/LeadsSection";
 import { ResearchProgressPanel } from "../components/ResearchProgressPanel";
 import { useRemoveLead } from "../components/useRemoveLead";
 
-/** Leads whose research has ended. Leads in progress are on LeadsPage. */
+const TASK_GROUP_OPTIONS: { value: LeadQueryGroup; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "finished", label: "Completed" },
+  { value: "failed", label: "Failed" },
+  { value: "active", label: "In Progress" },
+];
+
+/** Unified history of all lead research tasks (completed, failed, and in progress). */
 export const LeadHistoryPage: React.FC = () => {
   const [searchText, setSearchText] = useState("");
   const [q, setQ] = useState("");
-  const [tierFilter, setTierFilter] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
-  const [failedPage, setFailedPage] = useState(0);
-  const [finishedPage, setFinishedPage] = useState(0);
+  const [groupFilter, setGroupFilter] = useState<LeadQueryGroup>("all");
+  const [page, setPage] = useState(0);
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
   const removal = useRemoveLead((lead) => {
     if (lead.latest_job_id === expandedJobId) setExpandedJobId(null);
   });
 
-  const filters = { q, tier: tierFilter, status: statusFilter };
-  useActiveLeads(); // brings leads in here as their research ends
-  const finished = useQuery({ ...leadsQuery("finished", filters, finishedPage), placeholderData: keepPreviousData });
-  const failed = useQuery({ ...leadsQuery("failed", filters, failedPage), placeholderData: keepPreviousData });
-  const finishedLeads = finished.data || [];
-  const failedLeads = failed.data || [];
-  const hasFilters = Boolean(q || tierFilter || statusFilter);
-  const nothingToShow =
-    finished.isSuccess && failed.isSuccess && finishedLeads.length + failedLeads.length === 0 && finishedPage + failedPage === 0;
+  const filters = { q, tier: "", status: "" };
+  useActiveLeads(); // keeps running tasks fresh and invalidates history when a job ends
+  const tasks = useQuery({ ...leadsQuery(groupFilter, filters, page), placeholderData: keepPreviousData });
+  const leads = tasks.data || [];
+  const hasFilters = Boolean(q || groupFilter !== "all");
+  const nothingToShow = tasks.isSuccess && leads.length === 0 && page === 0;
 
-  const resetPages = () => {
-    setFinishedPage(0);
-    setFailedPage(0);
-  };
+  const resetPage = () => setPage(0);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setQ(searchText);
-      setFinishedPage(0);
-      setFailedPage(0);
+      setPage(0);
     }, 250);
     return () => window.clearTimeout(timer);
   }, [searchText]);
 
-  // An open report stays on screen when its lead is on neither page of the lists, e.g. after changing a filter.
+  // An open report stays on screen when its lead is not on the current page, e.g. after changing a filter.
   const pinnedJobId =
-    expandedJobId && ![...finishedLeads, ...failedLeads].some((lead) => lead.latest_job_id === expandedJobId)
+    expandedJobId && !leads.some((lead) => lead.latest_job_id === expandedJobId)
       ? expandedJobId
       : null;
-  const rowProps = {
-    expandedJobId,
-    pinnedJobId,
-    onToggle: setExpandedJobId,
-    onRemove: removal.askToRemove,
-  };
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">Completed & Failed History</h1>
-        <p className="text-sm text-slate-500">Leads whose research has ended. Expand a company row to see its report, or to retry a failed one.</p>
+        <h1 className="text-2xl font-bold text-slate-900">History</h1>
+        <p className="text-sm text-slate-500">
+          All lead research tasks — completed, failed, and in progress. Expand any row to view progress, inspect its report, or retry.
+        </p>
       </div>
 
       {removal.notice}
@@ -77,28 +71,19 @@ export const LeadHistoryPage: React.FC = () => {
           />
         </div>
         <select
-          aria-label="Filter by triage tier"
-          value={tierFilter}
-          onChange={(e) => { setTierFilter(e.target.value); resetPages(); }}
+          aria-label="Filter by task state"
+          value={groupFilter}
+          onChange={(e) => {
+            setGroupFilter(e.target.value as LeadQueryGroup);
+            resetPage();
+          }}
           className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
         >
-          <option value="">All Triage Tiers</option>
-          <option value="LOW">Low</option>
-          <option value="MEDIUM">Medium</option>
-          <option value="HIGH">High</option>
-        </select>
-        <select
-          aria-label="Filter by lead status"
-          value={statusFilter}
-          onChange={(e) => { setStatusFilter(e.target.value); resetPages(); }}
-          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-        >
-          <option value="">All Statuses</option>
-          <option value="COMPLETED">Completed</option>
-          <option value="NEEDS_REVIEW">Needs Review</option>
-          <option value="APPROVED">Approved</option>
-          <option value="REJECTED">Rejected</option>
-          <option value="FAILED">Failed</option>
+          {TASK_GROUP_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
         </select>
       </div>
 
@@ -111,39 +96,50 @@ export const LeadHistoryPage: React.FC = () => {
       {nothingToShow ? (
         <div className="rounded-xl border border-slate-200 bg-white p-10 text-center shadow-xs">
           <Search className="mx-auto mb-3 h-7 w-7 text-indigo-500" />
-          <h2 className="text-base font-semibold text-slate-900">{hasFilters ? "No leads matched your filters." : "No finished research yet"}</h2>
-          <p className="mt-2 text-sm text-slate-500">{hasFilters ? "Try a different search or clear your filters." : "Leads appear here when their research completes or fails."}</p>
+          <h2 className="text-base font-semibold text-slate-900">
+            {hasFilters ? "No tasks matched your filters." : "No research tasks yet"}
+          </h2>
+          <p className="mt-2 text-sm text-slate-500">
+            {hasFilters
+              ? "Try a different search or clear your filters."
+              : "Leads appear here as soon as you start research."}
+          </p>
           {hasFilters ? (
-            <button type="button" onClick={() => { setSearchText(""); setTierFilter(""); setStatusFilter(""); resetPages(); }} className="mt-4 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-indigo-700">Clear filters</button>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchText("");
+                setGroupFilter("all");
+                resetPage();
+              }}
+              className="mt-4 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-indigo-700"
+            >
+              Clear filters
+            </button>
           ) : (
-            <Link to="/leads" className="mt-4 inline-block rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-indigo-700">Go to Leads & Research</Link>
+            <Link
+              to="/leads"
+              className="mt-4 inline-block rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-indigo-700"
+            >
+              Go to Leads & Research
+            </Link>
           )}
         </div>
       ) : (
-        <>
-          <LeadsSection
-            title="Completed Leads"
-            description="Research finished and the report is ready. Partial means some checks failed or found too little evidence."
-            emptyText={hasFilters ? "No matching leads here." : "No completed leads yet. They appear here when research finishes."}
-            leads={finishedLeads}
-            isLoading={finished.isLoading}
-            error={finished.error}
-            page={finishedPage}
-            onPageChange={setFinishedPage}
-            {...rowProps}
-          />
-          <LeadsSection
-            title="Failed Leads"
-            description="Research that failed or was cancelled. Expand a row to see why or retry it."
-            emptyText={hasFilters ? "No matching leads here." : "No failed leads."}
-            leads={failedLeads}
-            isLoading={failed.isLoading}
-            error={failed.error}
-            page={failedPage}
-            onPageChange={setFailedPage}
-            {...rowProps}
-          />
-        </>
+        <LeadsSection
+          title="All Tasks"
+          description="Completed, failed, and in-progress research tasks."
+          emptyText={hasFilters ? "No matching tasks here." : "No research tasks yet."}
+          leads={leads}
+          isLoading={tasks.isLoading}
+          error={tasks.error}
+          page={page}
+          onPageChange={setPage}
+          expandedJobId={expandedJobId}
+          pinnedJobId={pinnedJobId}
+          onToggle={setExpandedJobId}
+          onRemove={removal.askToRemove}
+        />
       )}
 
       {removal.dialog}
