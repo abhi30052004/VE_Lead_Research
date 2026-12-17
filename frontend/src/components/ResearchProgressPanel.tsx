@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Award,
@@ -147,12 +147,15 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
     },
   });
 
-  // Findings so far take longer to load, so they are read apart from the progress.
+  const isTerminal = Boolean(job && TERMINAL_JOB_STATUSES.has(job.status));
+
+  // Findings & live report: streams while the job is active without aborting on stage count changes.
   const findings = useQuery({
     queryKey: ["research-job", jobId, "findings", job?.execution_id],
     queryFn: ({ signal }) => api.getResearchJob(jobId!, { signal }),
-    enabled: job?.status === "RUNNING",
-    refetchInterval: 5000,
+    enabled: Boolean(jobId) && !isStarting && Boolean(job) && !isTerminal,
+    placeholderData: keepPreviousData,
+    refetchInterval: 2500,
   });
 
   useEffect(() => {
@@ -237,8 +240,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
   }
   if (!job) return null;
 
-  const isTerminal = TERMINAL_JOB_STATUSES.has(job.status);
-  const report = job.report || (isTerminal ? null : findings.data?.report);
+  const report = job.report || findings.data?.report;
   const staleQueueFailure = job.status === "FAILED" && job.current_stage === "WAITING_FOR_WORKER";
   const displayStage = staleQueueFailure ? "FAILED" : job.current_stage;
   const rawError = staleQueueFailure

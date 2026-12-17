@@ -31,9 +31,24 @@ select {
   cursor: pointer;
 }
 
-:where(button, a, input, select, textarea):focus-visible {
-  outline: 3px solid #00E5B8;
+:where(button, a, input[type="checkbox"], input[type="radio"]):focus-visible {
+  outline: 2px solid #00E5B8;
   outline-offset: 2px;
+}
+
+:where(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+:where(input:not([type="checkbox"]):not([type="radio"]), select, textarea):hover:not(:disabled) {
+  border-color: #94a3b8;
+}
+
+:where(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus,
+:where(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus-visible {
+  outline: none;
+  border-color: #6366f1;
+  box-shadow: 0 0 0 2px rgb(99 102 241 / 20%);
 }
 
 input:not([type="file"]),
