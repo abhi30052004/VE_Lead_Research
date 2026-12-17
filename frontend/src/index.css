@@ -609,3 +609,245 @@ button:disabled {
     scroll-behavior: auto !important;
   }
 }
+
+/* ============================================================================
+   Default Obsidian & Teal Dark Theme (matches Login / AuthFlipCard aesthetic)
+   ============================================================================ */
+html.dark {
+  color-scheme: dark;
+}
+
+html.dark body,
+html.dark .app-shell {
+  background: radial-gradient(circle at 14% 10%, rgba(0, 229, 184, 0.08), transparent 38%),
+    radial-gradient(circle at 86% 85%, rgba(99, 102, 241, 0.1), transparent 42%),
+    #060d18;
+  color: #e2e8f0;
+}
+
+html.dark * {
+  scrollbar-color: #00c4a7 #0b1628;
+}
+
+html.dark ::-webkit-scrollbar-track {
+  background: #0b1628;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #00e5b8 0%, #6366f1 55%, #d946ef 100%);
+}
+
+html.dark .app-sidebar {
+  background: rgba(10, 20, 36, 0.92);
+  border-color: rgba(0, 196, 167, 0.18);
+  backdrop-filter: blur(12px);
+}
+
+html.dark .app-sidebar .sidebar-header,
+html.dark .app-sidebar .sidebar-footer {
+  border-color: rgba(148, 163, 184, 0.14);
+  background: rgba(8, 16, 30, 0.65);
+}
+
+html.dark .app-sidebar nav a[aria-current="page"] {
+  background: linear-gradient(90deg, rgba(0, 229, 184, 0.14), rgba(99, 102, 241, 0.12));
+  color: #5eead4;
+  box-shadow: inset 0 0 0 1px rgba(0, 229, 184, 0.28);
+}
+
+html.dark .sidebar-toggle {
+  background: rgba(15, 29, 50, 0.85);
+  border-color: rgba(0, 196, 167, 0.25);
+  color: #cbd5e1;
+}
+
+html.dark .sidebar-toggle:hover {
+  background: rgba(0, 229, 184, 0.14);
+  border-color: rgba(0, 229, 184, 0.45);
+  color: #00e5b8;
+}
+
+html.dark .dashboard-hero {
+  background: linear-gradient(125deg, rgba(12, 24, 44, 0.94) 55%, rgba(0, 229, 184, 0.12));
+  border-color: rgba(0, 196, 167, 0.24);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+}
+
+html.dark .skip-link {
+  background: #0c1728;
+  color: #5eead4;
+}
+
+html.dark .bg-white,
+html.dark .bg-white\/90 {
+  background-color: rgba(12, 23, 40, 0.88) !important;
+  backdrop-filter: blur(10px);
+}
+
+html.dark .bg-slate-50,
+html.dark .bg-slate-50\/70,
+html.dark .bg-slate-50\/60,
+html.dark .bg-slate-50\/80 {
+  background-color: rgba(15, 29, 50, 0.78) !important;
+}
+
+html.dark .bg-slate-100,
+html.dark .bg-slate-200 {
+  background-color: rgba(24, 41, 69, 0.85) !important;
+}
+
+html.dark .border-slate-100,
+html.dark .border-slate-200,
+html.dark .border-slate-200\/90,
+html.dark .border-slate-200\/80,
+html.dark .border-slate-200\/70,
+html.dark .border-slate-300 {
+  border-color: rgba(148, 163, 184, 0.18) !important;
+}
+
+html.dark .divide-slate-100 > :not(:last-child),
+html.dark .divide-slate-200 > :not(:last-child) {
+  border-color: rgba(148, 163, 184, 0.12) !important;
+}
+
+html.dark .text-slate-900 {
+  color: #f1f5f9 !important;
+}
+
+html.dark .text-slate-800 {
+  color: #e2e8f0 !important;
+}
+
+html.dark .text-slate-700 {
+  color: #cbd5e1 !important;
+}
+
+html.dark .text-slate-600 {
+  color: #94a3b8 !important;
+}
+
+html.dark .text-slate-500,
+html.dark .text-slate-400 {
+  color: #7c8ea6 !important;
+}
+
+html.dark .text-indigo-700,
+html.dark .text-indigo-600,
+html.dark .text-indigo-900 {
+  color: #5eead4 !important;
+}
+
+html.dark .bg-indigo-50,
+html.dark .bg-indigo-50\/70 {
+  background-color: rgba(0, 229, 184, 0.12) !important;
+}
+
+html.dark .border-indigo-100,
+html.dark .border-indigo-200,
+html.dark .border-indigo-300 {
+  border-color: rgba(0, 229, 184, 0.28) !important;
+}
+
+html.dark .bg-indigo-600 {
+  background-color: #00c4a7 !important;
+  color: #04131a !important;
+}
+
+html.dark .bg-indigo-600:hover {
+  background-color: #00e5b8 !important;
+}
+
+html.dark .bg-slate-900 {
+  background-color: #00c4a7 !important;
+  color: #04131a !important;
+}
+
+html.dark .bg-slate-900:hover {
+  background-color: #00e5b8 !important;
+}
+
+html.dark .bg-emerald-50 {
+  background-color: rgba(16, 185, 129, 0.14) !important;
+}
+
+html.dark .text-emerald-700,
+html.dark .text-emerald-800 {
+  color: #6ee7b7 !important;
+}
+
+html.dark .border-emerald-200 {
+  border-color: rgba(16, 185, 129, 0.3) !important;
+}
+
+html.dark .bg-amber-50 {
+  background-color: rgba(245, 158, 11, 0.14) !important;
+}
+
+html.dark .text-amber-700,
+html.dark .text-amber-800,
+html.dark .text-amber-900 {
+  color: #fcd34d !important;
+}
+
+html.dark .border-amber-200 {
+  border-color: rgba(245, 158, 11, 0.3) !important;
+}
+
+html.dark .bg-rose-50,
+html.dark .bg-rose-50\/80 {
+  background-color: rgba(244, 63, 94, 0.14) !important;
+}
+
+html.dark .text-rose-700,
+html.dark .text-rose-800 {
+  color: #fda4af !important;
+}
+
+html.dark .border-rose-200,
+html.dark .border-rose-200\/80 {
+  border-color: rgba(244, 63, 94, 0.3) !important;
+}
+
+html.dark .bg-sky-50 {
+  background-color: rgba(14, 165, 233, 0.14) !important;
+}
+
+html.dark .text-sky-800 {
+  color: #7dd3fc !important;
+}
+
+html.dark .bg-violet-50 {
+  background-color: rgba(139, 92, 246, 0.15) !important;
+}
+
+html.dark .text-violet-800 {
+  color: #c4b5fd !important;
+}
+
+html.dark :where(input:not([type="checkbox"]):not([type="radio"]), textarea) {
+  background-color: rgba(10, 21, 38, 0.9) !important;
+  color: #f1f5f9 !important;
+  border-color: rgba(0, 196, 167, 0.25) !important;
+}
+
+html.dark :where(input:not([type="checkbox"]):not([type="radio"]), textarea)::placeholder {
+  color: #64748b !important;
+}
+
+html.dark :where(input:not([type="checkbox"]):not([type="radio"]), textarea):focus {
+  border-color: #00e5b8 !important;
+  box-shadow: 0 0 0 2px rgba(0, 229, 184, 0.22) !important;
+}
+
+html.dark .hover\:bg-slate-50:hover,
+html.dark .hover\:bg-slate-100:hover {
+  background-color: rgba(24, 42, 70, 0.85) !important;
+}
+
+html.dark .hover\:text-slate-900:hover {
+  color: #ffffff !important;
+}
+
+html.dark .hover\:bg-indigo-50:hover {
+  background-color: rgba(0, 229, 184, 0.14) !important;
+}

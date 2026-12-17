@@ -8,15 +8,19 @@ import {
   FileText,
   LayoutDashboard,
   LogOut,
+  Moon,
   Search,
   ShieldCheck,
+  Sun,
   UserCog,
   Users,
 } from "lucide-react";
 import { leadsQuery, prefetchLeads } from "../lib/leadsQuery";
 import { api } from "../lib/api";
 import { AuthProvider, useAuth, useOptionalAuth } from "../contexts/AuthContext";
+import { useTheme } from "../contexts/ThemeContext";
 import { LoginScreen } from "./LoginScreen";
+import { StippleGradient } from "./reactbits/StippleGradient";
 
 const navItems = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -31,6 +35,7 @@ const LayoutContent: React.FC = () => {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { user: me, status, sessionNotice, logout } = useAuth();
+  const { theme, toggleTheme } = useTheme();
   const [menuOpen, setMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
@@ -158,6 +163,15 @@ const LayoutContent: React.FC = () => {
               <div className="sidebar-actions flex gap-2">
                 <button
                   type="button"
+                  aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+                  title={theme === "dark" ? "Light mode" : "Dark mode"}
+                  onClick={toggleTheme}
+                  className="theme-toggle-btn flex items-center justify-center rounded-lg border border-slate-200/80 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
+                >
+                  {theme === "dark" ? <Sun className="h-3.5 w-3.5 text-amber-400" /> : <Moon className="h-3.5 w-3.5 text-indigo-600" />}
+                </button>
+                <button
+                  type="button"
                   aria-label="Logout"
                   title="Logout"
                   onClick={handleLogout}
@@ -173,6 +187,13 @@ const LayoutContent: React.FC = () => {
       </aside>
 
       <main id="main-content" tabIndex={-1} className="app-main relative min-h-64 min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
+        {theme === "dark" && (
+          <div aria-hidden="true" className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
+            <div className="absolute -top-32 left-1/4 h-96 w-96 rounded-full bg-[#00E5B8]/10 blur-3xl" />
+            <div className="absolute right-1/6 bottom-0 h-96 w-96 rounded-full bg-indigo-500/10 blur-3xl" />
+            <StippleGradient className="opacity-30" />
+          </div>
+        )}
         <div className="workspace-breadcrumb mb-7 flex items-center gap-2 text-xs text-slate-500">
           <ShieldCheck className="h-3.5 w-3.5" />
           <span>Workspace</span>
