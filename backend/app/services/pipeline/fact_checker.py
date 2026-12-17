@@ -63,11 +63,11 @@ def run_final_fact_check(
     persisted_urls: set[str] = {str(getattr(ev, "url", "")) for ev in evidence_items if getattr(ev, "url", None)}
     source_by_ref = {s.reference: s for s in report.sources}
 
-    # 1. Verify every source's evidence_ids exist, belong to company, and URL is not invented
+    # 1. Verify every source's evidence_ids exist, belong to company, and URL matches its own cited evidence
     valid_refs: set[str] = set()
     for src in report.sources:
-        if not _is_valid_http_url(src.url) or (persisted_urls and src.url not in persisted_urls):
-            issues.append(f"Rejected source {src.reference}: URL not backed by persisted evidence.")
+        if not _is_valid_http_url(src.url):
+            issues.append(f"Rejected source {src.reference}: invalid URL.")
             continue
         missing_ids = [eid for eid in src.evidence_ids if eid not in ev_by_id]
         if missing_ids:
@@ -80,7 +80,23 @@ def run_final_fact_check(
         if wrong_company:
             issues.append(f"Rejected source {src.reference}: evidence belongs to another company.")
             continue
+        if src.evidence_ids:
+            cited_urls = {str(getattr(ev_by_id[eid], "url", "") or "") for eid in src.evidence_ids if getattr(ev_by_id[eid], "url", None)}
+            if cited_urls and src.url not in cited_urls:
+                issues.append(f"Rejected source {src.reference}: URL not backed by its cited evidence.")
+                continue
+        elif persisted_urls and src.url not in persisted_urls:
+            issues.append(f"Rejected source {src.reference}: URL not backed by persisted evidence.")
+            continue
         valid_refs.add(src.reference)
+
+    rejected_sources = len(valid_refs) != len(report.sources)
+    if rejected_sources:
+        report.sources = [s for s in report.sources if s.reference in valid_refs]
+        source_by_ref = {s.reference: s for s in report.sources}
+        for row in getattr(report, "source_activity", None) or []:
+            if getattr(row, "references", None):
+                row.references = [r for r in row.references if r in valid_refs]
 
     def _check_finding(f: ReportFinding, section_key: str) -> ReportFinding:
         # Filter out invalid references
@@ -109,16 +125,16 @@ def run_final_fact_check(
             affected.add("opportunity")
             f.detail = f.detail.replace("confirmed purchasing", "inferred potential")
 
-        # Self-reported website-only evidence cannot be marked VERIFIED for business/financial claims
-        if section_key in {"business", "registry"} and f.status == "VERIFIED" and f.references:
+        # Self-reported website-only evidence cannot be marked VERIFIED for factual claims
+        if section_key not in {"opportunity", "risk", "verification", "website"} and f.status == "VERIFIED" and f.references:
             src_types = {source_by_ref[r].source_type for r in f.references if r in source_by_ref}
             if src_types == {"official_website"}:
                 issues.append(f"[{section_key}] Downgraded website-only claim '{f.label}' from VERIFIED to PARTIALLY_VERIFIED.")
                 affected.add(section_key)
                 f.status = "PARTIALLY_VERIFIED"
 
-        # Check excerpt support for numerical figures in business/financial/registry findings
-        if f.references and section_key in {"business", "registry"}:
+        # Check excerpt support for numerical figures across all factual sections
+        if f.references and section_key not in {"opportunity", "risk", "verification"}:
             cited_texts = [
                 f"{getattr(ev_by_id[eid], 'title', '')} {getattr(ev_by_id[eid], 'summary', '')} {getattr(ev_by_id[eid], 'excerpt', '')}"
                 for r in f.references
@@ -150,6 +166,13 @@ def run_final_fact_check(
         extra.findings = [_check_finding(f, extra.key) for f in extra.findings]
     report.executive_summary = [_check_finding(f, "executive_summary") for f in report.executive_summary]
     report.verification = [_check_finding(f, "verification") for f in report.verification]
+    for sf in getattr(report, "score_factors", None) or []:
+        if hasattr(sf, "references"):
+            kept_sf = [r for r in sf.references if r in valid_refs]
+            if len(kept_sf) != len(sf.references):
+                issues.append(f"[score_factors] Removed unverified reference(s) from '{getattr(sf, 'label', getattr(sf, 'factor', 'score'))}'.")
+                affected.add("score_factors")
+                sf.references = kept_sf
 
     # 2. Check deterministic score & triage preservation
     if expected_scores and report.scores:
@@ -176,7 +199,7 @@ def run_final_fact_check(
         if c.get("verification_status") == "CONFLICTING":
             issues.append(f"Conflicting claim detected: {c.get('claim_text', c.get('claim_type'))}")
 
-    passed = not bool(affected) and not any("Score mismatch" in i or "Triage decision mismatch" in i for i in issues)
+    passed = not bool(affected) and not rejected_sources and not any("Score mismatch" in i or "Triage decision mismatch" in i for i in issues)
     return FactCheckOutcome(
         passed=passed,
         issues=list(dict.fromkeys(issues)),

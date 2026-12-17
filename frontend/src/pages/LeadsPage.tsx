@@ -132,6 +132,30 @@ export const LeadsPage: React.FC = () => {
     depth: "standard",
   });
 
+  const { data: capabilities } = useQuery({
+    queryKey: ["research-capabilities"],
+    queryFn: ({ signal }) => api.getResearchCapabilities({ signal }),
+    enabled: showAddForm,
+    staleTime: 60_000,
+  });
+
+  useEffect(() => {
+    if (!capabilities) return;
+    console.info(
+      "[Research Capabilities]",
+      `Website crawl: ${capabilities.website_discovery.providers.join(", ")} |`,
+      `Web search: ${capabilities.web_search.available ? capabilities.web_search.providers.join(", ") : "Disabled"} |`,
+      `News: ${capabilities.news.available ? capabilities.news.providers.join(", ") : "Disabled"} |`,
+      `Synthesis: ${capabilities.synthesis.available ? "Enabled (Groq)" : "Deterministic only"}`
+    );
+    if (capabilities.expected_limitations.length > 0) {
+      console.warn(
+        "[Research Capabilities Limitation]",
+        capabilities.expected_limitations[0]
+      );
+    }
+  }, [capabilities]);
+
   const { data: leads = [], isLoading, isError, error } = useQuery({
     queryKey: ["leads", q, tierFilter, statusFilter, page],
     queryFn: ({ signal }) =>

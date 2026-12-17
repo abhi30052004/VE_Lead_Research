@@ -1,16 +1,24 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { AlertCircle, CheckCircle2, Eye, EyeOff, Loader2, Lock, ShieldCheck, UserPlus } from "lucide-react";
+import { AlertCircle, CheckCircle2, Eye, EyeOff, Loader2, Lock, UserPlus } from "lucide-react";
 import { api, ApiError, type LoginResponse, type RegisterResponse } from "../lib/api";
 import { useOptionalAuth } from "../contexts/AuthContext";
 import { PasswordStrengthMeter } from "./PasswordStrengthMeter";
+import veLogo from "../assets/ve-logo.png";
+import veLoginHero from "../assets/ve-login-hero.jpg";
+import { BlurText } from "./reactbits/BlurText";
+import { FadeContent } from "./reactbits/FadeContent";
+import { RisingInk } from "./reactbits/RisingInk";
+import { SpotlightCard } from "./reactbits/SpotlightCard";
+import { StippleGradient } from "./reactbits/StippleGradient";
+import { TextMorph } from "./reactbits/TextMorph";
 
 export type AuthFlipMode = "login" | "register";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const FLIP_DURATION_MS = 550;
 const AUTH_INPUT_CLASS =
-  "w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-500/20 disabled:bg-slate-50 disabled:text-slate-500";
+  "w-full rounded-lg border border-[#00C4A7]/35 bg-white/15 px-3.5 py-2 text-sm text-white placeholder:text-slate-300/80 backdrop-blur-sm transition focus:border-[#00E5B8] focus:bg-white/25 focus:outline-none focus:ring-2 focus:ring-[#00E5B8]/50 focus-visible:outline-none disabled:opacity-50";
 
 interface AuthFlipCardProps {
   initialMode: AuthFlipMode;
@@ -166,34 +174,51 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
   const renderBack = isRegister || isAnimating;
 
   return (
-    <main className="login-background flex min-h-screen flex-col items-center justify-center px-4 py-8 sm:py-12">
-      <div className="w-full max-w-md">
-        <div className="auth-flip-scene">
-          <div className="auth-flip-card" data-flipped={isRegister ? "true" : "false"}>
-            {/* Front Face: Sign In */}
-            <section
-              aria-hidden={isRegister}
-              className={`auth-flip-face rounded-2xl border border-slate-200 bg-white p-6 shadow-xl shadow-indigo-950/5 sm:p-8 ${
-                isRegister ? "pointer-events-none" : ""
-              }`}
-            >
-              {renderFront && (
-                <div className="space-y-6">
-                  <div className="flex flex-col items-center text-center">
-                    <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs">
-                      <ShieldCheck className="h-6 w-6" />
+    <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-slate-950 px-4 py-8 sm:py-12">
+      {/* Stipple Gradient Background */}
+      <StippleGradient
+        topLeftColor="#38BDF8"
+        bottomRightColor="#1E40AF"
+        backgroundColor="#0A0A0A"
+        levels={5}
+        pixelSize={1.2}
+        warp={0.8}
+        speed={0.5}
+        interactive={true}
+      />
+
+      {/* Unified Floating Borderless Glassmorphic Two-Column Card */}
+      <FadeContent durationMs={350} className="relative z-10 w-full max-w-4xl">
+      <div className="grid w-full grid-cols-1 overflow-hidden rounded-3xl bg-slate-950/25 p-2.5 shadow-2xl shadow-slate-950/50 backdrop-blur-2xl sm:p-3.5 lg:grid-cols-12 lg:gap-3">
+        {/* Right Column (lg): Auth Form (3D Flip Card) */}
+        <div className="flex flex-col justify-center lg:order-2 lg:col-span-6">
+          <div className="auth-flip-scene">
+            <div className="auth-flip-card min-h-[580px]" data-flipped={isRegister ? "true" : "false"}>
+              {/* Front Face: Sign In */}
+              <section
+                aria-hidden={isRegister}
+                className={`auth-flip-face flex min-h-[580px] flex-col justify-center rounded-2xl bg-white/10 p-5 backdrop-blur-xl sm:p-7 ${
+                  isRegister ? "pointer-events-none" : ""
+                }`}
+              >
+                {renderFront && (
+                  <div className="space-y-5">
+                    <div className="flex flex-col items-center text-center">
+                      <img
+                        src={veLogo}
+                        alt="Virtual Employee"
+                        className="mb-3 h-11 w-11 rounded-2xl object-contain shadow-sm lg:hidden"
+                      />
+                      <h1 className="text-2xl font-bold tracking-tight text-white">Sign In</h1>
+                      <p className="mt-1 text-xs text-slate-200/85">
+                        Virtual Employee · AI-Powered Lead Research &amp; Verification
+                      </p>
                     </div>
-                    <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">Virtual Employee</span>
-                    <h1 className="mt-1 text-xl font-bold text-slate-900">AI-Powered Lead Research &amp; Verification</h1>
-                    <p className="mt-1 text-xs text-slate-500">
-                      Sign in with your account to submit leads, monitor research, and review intelligence reports.
-                    </p>
-                  </div>
 
                   {effectiveNotice && (
                     <div
                       role="alert"
-                      className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700"
+                      className="flex items-start gap-2 rounded-lg bg-rose-500/20 px-3.5 py-2.5 text-xs text-rose-100 backdrop-blur-sm"
                     >
                       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                       <span>{effectiveNotice}</span>
@@ -202,7 +227,7 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
 
                   <form onSubmit={(e) => void handleLoginSubmit(e)} noValidate className="space-y-4">
                     <div>
-                      <label htmlFor="login-username" className="mb-1 block text-xs font-semibold text-slate-700">
+                      <label htmlFor="login-username" className="mb-1 block text-xs font-semibold text-slate-100">
                         Email or Username
                       </label>
                       <input
@@ -220,10 +245,10 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
 
                     <div>
                       <div className="mb-1 flex items-center justify-between">
-                        <label htmlFor="login-password" className="block text-xs font-semibold text-slate-700">
+                        <label htmlFor="login-password" className="block text-xs font-semibold text-slate-100">
                           Password
                         </label>
-                        <Link to="/forgot-password" className="text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline">
+                        <Link to="/forgot-password" className="text-xs font-medium text-teal-300 hover:text-teal-200 hover:underline">
                           Forgot password?
                         </Link>
                       </div>
@@ -243,20 +268,20 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
                           type="button"
                           onClick={() => setShowLoginPassword((prev) => !prev)}
                           aria-label={showLoginPassword ? "Hide password" : "Show password"}
-                          className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600"
+                          className="absolute right-2.5 top-2 text-slate-300 hover:text-white"
                         >
                           {showLoginPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                         </button>
                       </div>
                     </div>
 
-                    <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-600">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-200">
                       <input
                         type="checkbox"
                         checked={rememberMe}
                         disabled={loginSubmitting || isRegister}
                         onChange={(e) => setRememberMe(e.target.checked)}
-                        className="h-4 w-4 rounded border-slate-200 text-indigo-600 focus:ring-indigo-500"
+                        className="h-4 w-4 rounded border-white/30 bg-white/15 text-teal-400 focus:ring-teal-400"
                       />
                       <span>Remember me on this device</span>
                     </label>
@@ -265,7 +290,7 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
                       type="submit"
                       disabled={loginSubmitting || isRegister}
                       aria-busy={loginSubmitting}
-                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-white px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-teal-50 disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       {loginSubmitting ? (
                         <>
@@ -281,12 +306,12 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
                     </button>
                   </form>
 
-                  <div className="border-t border-slate-200 pt-4 text-center text-xs text-slate-600">
+                  <div className="border-t border-white/15 pt-4 text-center text-xs text-slate-200">
                     Don&apos;t have an account?{" "}
                     <Link
                       to="/register"
                       onClick={(e) => handleFlipLinkClick(e, "register")}
-                      className="font-semibold text-indigo-600 hover:text-indigo-700 hover:underline"
+                      className="font-semibold text-teal-300 hover:text-teal-200 hover:underline"
                     >
                       Create Account
                     </Link>
@@ -298,28 +323,28 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
             {/* Back Face: Create Account */}
             <section
               aria-hidden={!isRegister}
-              className={`auth-flip-face auth-flip-face--back rounded-2xl border border-slate-200 bg-white p-6 shadow-xl shadow-indigo-950/5 sm:p-8 ${
+              className={`auth-flip-face auth-flip-face--back flex min-h-[580px] flex-col justify-center rounded-2xl bg-white/10 p-5 backdrop-blur-xl sm:p-7 ${
                 !isRegister ? "pointer-events-none" : ""
               }`}
             >
               {renderBack && (
-                <div className="space-y-6">
+                <div className="space-y-4">
                   <div className="flex flex-col items-center text-center">
-                    <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs">
-                      <ShieldCheck className="h-6 w-6" />
-                    </div>
-                    <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">Virtual Employee</span>
-                    <h1 className="mt-1 text-xl font-bold text-slate-900">AI-Powered Lead Research &amp; Verification</h1>
-                    <h2 className="mt-1 text-sm font-semibold text-slate-800">Create Account</h2>
-                    <p className="mt-1 text-xs text-slate-500">
-                      Register for a workspace account to submit leads and track company intelligence research.
+                    <img
+                      src={veLogo}
+                      alt="Virtual Employee"
+                      className="mb-3 h-11 w-11 rounded-2xl object-contain shadow-sm lg:hidden"
+                    />
+                    <h2 className="text-2xl font-bold tracking-tight text-white">Create Account</h2>
+                    <p className="mt-1 text-xs text-slate-200/85">
+                      Register for a Virtual Employee workspace account to submit leads and track research.
                     </p>
                   </div>
 
                   {regError && (
                     <div
                       role="alert"
-                      className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700"
+                      className="flex items-start gap-2 rounded-lg bg-rose-500/20 px-3.5 py-2.5 text-xs text-rose-100 backdrop-blur-sm"
                     >
                       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                       <span>{regError}</span>
@@ -345,7 +370,7 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
                       <Link
                         to="/login"
                         onClick={(e) => handleFlipLinkClick(e, "login")}
-                        className="flex w-full items-center justify-center rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700"
+                        className="flex w-full items-center justify-center rounded-lg bg-white px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-teal-50"
                       >
                         Continue to Sign In
                       </Link>
@@ -353,7 +378,7 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
                   ) : (
                     <form onSubmit={(e) => void handleRegisterSubmit(e)} noValidate className="space-y-4">
                       <div>
-                        <label htmlFor="reg-full-name" className="mb-1 block text-xs font-semibold text-slate-700">
+                        <label htmlFor="reg-full-name" className="mb-1 block text-xs font-semibold text-slate-100">
                           Full Name
                         </label>
                         <input
@@ -370,7 +395,7 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
                       </div>
 
                       <div>
-                        <label htmlFor="reg-email" className="mb-1 block text-xs font-semibold text-slate-700">
+                        <label htmlFor="reg-email" className="mb-1 block text-xs font-semibold text-slate-100">
                           Email Address
                         </label>
                         <input
@@ -387,7 +412,7 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
                       </div>
 
                       <div>
-                        <label htmlFor="reg-password" className="mb-1 block text-xs font-semibold text-slate-700">
+                        <label htmlFor="reg-password" className="mb-1 block text-xs font-semibold text-slate-100">
                           Password
                         </label>
                         <div className="relative">
@@ -406,7 +431,7 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
                             type="button"
                             onClick={() => setShowRegPassword((prev) => !prev)}
                             aria-label={showRegPassword ? "Hide password" : "Show password"}
-                            className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600"
+                            className="absolute right-2.5 top-2 text-slate-300 hover:text-white"
                           >
                             {showRegPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                           </button>
@@ -415,7 +440,7 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
                       </div>
 
                       <div>
-                        <label htmlFor="reg-confirm-password" className="mb-1 block text-xs font-semibold text-slate-700">
+                        <label htmlFor="reg-confirm-password" className="mb-1 block text-xs font-semibold text-slate-100">
                           Confirm Password
                         </label>
                         <div className="relative">
@@ -434,13 +459,13 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
                             type="button"
                             onClick={() => setShowConfirm((prev) => !prev)}
                             aria-label={showConfirm ? "Hide confirm password" : "Show confirm password"}
-                            className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600"
+                            className="absolute right-2.5 top-2 text-slate-300 hover:text-white"
                           >
                             {showConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                           </button>
                         </div>
                         {confirmPassword && regPassword !== confirmPassword && (
-                          <p className="mt-1 text-xs text-rose-600">Passwords do not match.</p>
+                          <p className="mt-1 text-xs text-rose-300">Passwords do not match.</p>
                         )}
                       </div>
 
@@ -448,7 +473,7 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
                         type="submit"
                         disabled={regSubmitting || !isRegister}
                         aria-busy={regSubmitting}
-                        className="flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+                        className="flex w-full items-center justify-center gap-2 rounded-lg bg-white px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-teal-50 disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         {regSubmitting ? (
                           <>
@@ -465,12 +490,12 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
                     </form>
                   )}
 
-                  <div className="border-t border-slate-200 pt-4 text-center text-xs text-slate-600">
+                  <div className="border-t border-white/15 pt-4 text-center text-xs text-slate-200">
                     Already have an account?{" "}
                     <Link
                       to="/login"
                       onClick={(e) => handleFlipLinkClick(e, "login")}
-                      className="font-semibold text-indigo-600 hover:text-indigo-700 hover:underline"
+                      className="font-semibold text-teal-300 hover:text-teal-200 hover:underline"
                     >
                       Sign In
                     </Link>
@@ -480,7 +505,90 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
             </section>
           </div>
         </div>
+        </div>
+
+        {/* Left Column (lg): Transparent Hero Panel over Background StippleGradient */}
+        <aside className="hidden lg:order-1 lg:col-span-6 lg:block">
+          <SpotlightCard
+            spotlightColor="rgba(0, 196, 167, 0.18)"
+            className="min-h-[580px] rounded-2xl bg-transparent"
+          >
+            <img
+              src={veLoginHero}
+              alt=""
+              aria-hidden="true"
+              className="absolute inset-0 h-full w-full object-cover opacity-35 mix-blend-screen"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-gradient-to-t from-slate-950/45 via-transparent to-transparent"
+            />
+
+            {/* Top-Left Virtual Employee Logo Badge + Centered Headline */}
+            <div className="relative z-10 flex min-h-[580px] flex-col p-5">
+              <div className="flex justify-start">
+                <div className="flex items-center gap-2 rounded-2xl bg-slate-950/50 px-3 py-1.5 backdrop-blur-md">
+                  <img
+                    src={veLogo}
+                    alt="Virtual Employee logo"
+                    className="h-7 w-7 rounded-lg object-contain"
+                  />
+                  <span className="text-xs font-semibold tracking-wide text-white">Virtual Employee</span>
+                </div>
+              </div>
+
+              {/* Centered Editorial Headline with Rising Ink 3D Extrusion */}
+              <div className="my-auto px-4 pb-8 text-center text-white">
+                <p className="mb-3 inline-block rounded-full bg-white/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.22em] text-white/90 backdrop-blur-sm">
+                  <BlurText text="Enterprise Lead Intelligence" delayMs={45} />
+                </p>
+                <RisingInk
+                  text={"Verify Every Lead\nwith Confidence"}
+                  color="#FFFFFF"
+                  colors={["#00E5B8", "#1E40AF"]}
+                  extrusion="solid"
+                  plates={7}
+                  lift={0.36}
+                  radius={1.4}
+                  perspective={0.85}
+                  angle={35}
+                  stiffness={1.0}
+                  damping={0.5}
+                  pop={0.75}
+                  shadow={0.49}
+                  area="parent"
+                  intro={true}
+                  className="text-3xl sm:text-4xl"
+                />
+                <div className="mt-5 font-display text-xl font-normal tracking-[-0.04em] sm:text-2xl">
+                  <TextMorph
+                    words={[
+                      "Company Signals",
+                      "Social Presence",
+                      "Verified Evidence",
+                      "Deep Intelligence",
+                    ]}
+                    textColor="#FAFAFA"
+                    morphColor="#00E5B8"
+                    tint={0.28}
+                    interval={3.2}
+                    duration={1.35}
+                    stagger={0.2}
+                    staggerFrom="start"
+                    travel={0.35}
+                    goo={0.055}
+                    swell={0.008}
+                    softness={0.55}
+                    scale={0.025}
+                    mode="liquid"
+                  />
+                </div>
+              </div>
+            </div>
+          </SpotlightCard>
+        </aside>
       </div>
+      </FadeContent>
     </main>
   );
 };

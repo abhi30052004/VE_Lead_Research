@@ -125,6 +125,7 @@ describe("VE Lead Research Frontend", () => {
   });
 
   it("displays partial results and stops polling on terminal status", async () => {
+    vi.spyOn(api, "getCompanyIntelligence").mockResolvedValue({ report: null } as any);
     const getJobSpy = vi.spyOn(api, "getResearchJob").mockResolvedValue({
       id: "job-term-1",
       company_id: "comp-1",

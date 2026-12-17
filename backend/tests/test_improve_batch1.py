@@ -42,6 +42,9 @@ class StubDB:
     def flush(self):
         pass
 
+    def execute(self, *_args, **_kwargs):
+        return SimpleNamespace(rowcount=0)
+
 
 # --- Security ---------------------------------------------------------------
 
@@ -79,7 +82,7 @@ def test_bootstrap_provisions_and_rotates_admin(monkeypatch):
     assert verify_password("StrongAdminPass#2026", user.password_hash)
 
     new_hash = hash_password("RotatedAdminPass#2026")
-    row = SimpleNamespace(id=uuid.uuid4(), username="opsadmin", password_hash=pw_hash, role="admin", is_active=True)
+    row = SimpleNamespace(id=uuid.uuid4(), username="opsadmin", password_hash=pw_hash, role="admin", is_active=True, is_email_verified=True, email_verified_at=None)
     db2 = _bootstrap(monkeypatch, row=row, app_env="production", admin_username="opsadmin", admin_password_hash=new_hash)
     assert row.password_hash == new_hash
     assert any(getattr(o, "action", None) == "ADMIN_CREDENTIALS_ROTATED" for o in db2.added)

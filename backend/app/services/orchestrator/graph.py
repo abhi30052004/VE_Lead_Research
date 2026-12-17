@@ -1632,12 +1632,17 @@ def _build_langgraph(*, attempt_no: int) -> Any:
                 )
             )
 
+            final_verified_ok = fc_outcome.passed and job.status == "COMPLETED"
             if job.lead_id:
                 lead = db.scalar(select(Lead).where(Lead.id == job.lead_id))
                 if lead:
-                    lead.status = "NEEDS_REVIEW" if triage_draft.tier in ("MEDIUM", "HIGH") else "COMPLETED"
+                    lead.status = (
+                        "NEEDS_REVIEW"
+                        if (triage_draft.tier in ("MEDIUM", "HIGH") or not final_verified_ok)
+                        else "COMPLETED"
+                    )
 
-            if settings.crm_auto_push_low_risk and triage_draft.tier == "LOW":
+            if settings.crm_auto_push_low_risk and triage_draft.tier == "LOW" and final_verified_ok:
                 db.add(
                     OutboxEvent(
                         job_id=job.id,

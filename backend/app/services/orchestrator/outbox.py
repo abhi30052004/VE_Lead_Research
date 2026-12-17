@@ -263,6 +263,12 @@ def dispatch_outbox_events(db: Session, *, limit: int = 20, respect_backoff: boo
                 dispatched += 1
 
             elif ev.event_type == "CRM_DELIVERY":
+                crm_job = db.scalar(select(ResearchJob).where(ResearchJob.id == ev.job_id)) if ev.job_id is not None else None
+                if crm_job is not None and crm_job.status != "COMPLETED":
+                    ev.delivery_status = "DEAD_LETTER"
+                    ev.last_error = f"CRM delivery blocked: job status is {crm_job.status} (requires COMPLETED)"
+                    db.flush()
+                    continue
                 if not settings.crm_webhook_url:
                     ev.delivery_status = "DELIVERED"
                     ev.last_error = "CRM_WEBHOOK_URL not configured; logged only"
