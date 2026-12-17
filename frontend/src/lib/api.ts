@@ -932,7 +932,7 @@ export const api = {
     request(`/research/${jobId}/feedback`, { method: "POST", body: JSON.stringify(body) }),
   getJsonReport: (jobId: string, options?: { signal?: AbortSignal }) =>
     request<CompanyReportData>(`/reports/${jobId}/json`, { signal: options?.signal }),
-  downloadReportBlob: async (jobId: string, fmt: "markdown" | "pdf", _authRetried = false): Promise<Blob> => {
+  downloadReportBlob: async (jobId: string, fmt: "markdown" | "pdf" | "docx", _authRetried = false): Promise<Blob> => {
     const token = getAuthToken();
     const res = await fetch(`${API_BASE}/reports/${jobId}/${fmt}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},

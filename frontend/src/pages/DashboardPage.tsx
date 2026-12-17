@@ -7,7 +7,6 @@ import {
   BarChart2,
   Building2,
   CheckCircle2,
-  ChevronRight,
   Clock,
   FlaskConical,
   Globe,
@@ -15,6 +14,7 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  SquareActivity,
   Target,
   TrendingUp,
   Users,
@@ -409,20 +409,20 @@ export const DashboardPage: React.FC = () => {
                       <span className="font-medium text-slate-900">{item.opportunity ?? "-"}</span>
                     </td>
                     <td className="px-5 py-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center justify-end gap-3">
+                      <div className="inline-flex items-center justify-end gap-2">
                         <Link
                           to={`/companies/${item.company_id}?job_id=${item.job_id}`}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-indigo-700 transition hover:border-indigo-200 hover:bg-indigo-50"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200/80 bg-indigo-50/40 px-3 py-1.5 text-xs font-medium text-indigo-600 transition hover:border-indigo-300 hover:bg-indigo-50"
                         >
                           <BarChart2 className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Intelligence</span>
                         </Link>
                         <Link
                           to={`/leads?job_id=${item.job_id}`}
-                          className="inline-flex items-center gap-0.5 text-xs font-medium text-slate-600 hover:text-indigo-700"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200/80 bg-indigo-50/40 px-3 py-1.5 text-xs font-medium text-indigo-600 transition hover:border-indigo-300 hover:bg-indigo-50"
                         >
+                          <SquareActivity className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Progress</span>
-                          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                         </Link>
                       </div>
                     </td>

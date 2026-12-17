@@ -146,21 +146,40 @@ describe("PDF download", () => {
     );
   }
 
-  it("saves the finished report under the company name", async () => {
+  it("saves the finished report under the standardized company filename", async () => {
     vi.spyOn(api, "getResearchJob").mockResolvedValue(job("COMPLETED"));
     const pdf = new Blob(["pdf"]);
     const download = vi.spyOn(api, "downloadReportBlob").mockResolvedValue(pdf);
     const save = vi.spyOn(files, "saveFile").mockImplementation(() => {});
     renderPanel();
-    fireEvent.click(await screen.findByRole("button", { name: "Download PDF" }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith(pdf, "Acme_Sons_Ltd_report.pdf"));
+    fireEvent.click(await screen.findByRole("button", { name: /Export Report/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Download PDF/i }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(pdf, "Acme_Sons_Ltd_Intelligence_Report_2026-12-16.pdf"));
     expect(download).toHaveBeenCalledWith("job-1", "pdf");
+  });
+
+  it("supports Word (.docx) export for partial reports and prevents duplicate clicks", async () => {
+    vi.spyOn(api, "getResearchJob").mockResolvedValue(job("PARTIAL"));
+    let resolveBlob!: (b: Blob) => void;
+    const download = vi.spyOn(api, "downloadReportBlob").mockImplementation(
+      () => new Promise<Blob>((resolve) => { resolveBlob = resolve; })
+    );
+    const save = vi.spyOn(files, "saveFile").mockImplementation(() => {});
+    renderPanel();
+    fireEvent.click(await screen.findByRole("button", { name: /Export Report/i }));
+    expect(screen.getByText("Partial Research Report")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: /Download Word/i }));
+    expect(screen.getByRole("button", { name: /Exporting/i })).toBeDisabled();
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(download).toHaveBeenCalledWith("job-1", "docx");
+    resolveBlob(new Blob(["docx"]));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.any(Blob), "Acme_Sons_Ltd_Intelligence_Report_2026-12-16.docx"));
   });
 
   it("is not offered when research failed", async () => {
     vi.spyOn(api, "getResearchJob").mockResolvedValue(job("FAILED"));
     renderPanel();
     expect(await screen.findByRole("button", { name: "Retry Job" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Download PDF" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Export Report/i })).not.toBeInTheDocument();
   });
 });

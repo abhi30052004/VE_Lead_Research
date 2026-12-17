@@ -1,6 +1,6 @@
 import React from "react";
 import { Link } from "react-router-dom";
-import { ChevronDown, ChevronUp, Trash2 } from "lucide-react";
+import { BarChart2, ChevronDown, ChevronUp, SquareActivity, Trash2 } from "lucide-react";
 import type { LeadItem } from "../lib/api";
 import { LEADS_PAGE_SIZE } from "../lib/leadsQuery";
 import { ResearchProgressPanel } from "./ResearchProgressPanel";
@@ -94,14 +94,22 @@ export const LeadsSection: React.FC<LeadsSectionProps> = ({
                         <TriageBadge tier={lead.triage_tier} action={lead.triage_action} rule={lead.triage_rule} />
                       </td>
                       <td className="px-5 py-3 text-right">
-                        <div className="inline-flex items-center justify-end gap-3 whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-2 whitespace-nowrap">
+                          <Link
+                            to={`/companies/${lead.company_id}${lead.latest_job_id ? `?job_id=${lead.latest_job_id}` : ""}`}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200/80 bg-indigo-50/40 px-3 py-1.5 text-xs font-medium text-indigo-600 transition hover:border-indigo-300 hover:bg-indigo-50"
+                          >
+                            <BarChart2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Intelligence</span>
+                          </Link>
                           {lead.latest_job_id && (
                             <button
                               type="button"
                               aria-expanded={isExpanded}
                               onClick={() => onToggle(isExpanded ? null : lead.latest_job_id)}
-                              className="inline-flex items-center gap-0.5 text-xs font-semibold text-indigo-600 hover:underline"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200/80 bg-indigo-50/40 px-3 py-1.5 text-xs font-medium text-indigo-600 transition hover:border-indigo-300 hover:bg-indigo-50"
                             >
+                              <SquareActivity className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>Progress</span>
                               {isExpanded ? (
                                 <ChevronUp className="h-3 w-3" />
@@ -110,9 +118,6 @@ export const LeadsSection: React.FC<LeadsSectionProps> = ({
                               )}
                             </button>
                           )}
-                          <Link to={`/companies/${lead.company_id}${lead.latest_job_id ? `?job_id=${lead.latest_job_id}` : ""}`} className="text-xs font-semibold text-indigo-600 hover:underline">
-                            Intelligence
-                          </Link>
                           <button
                             type="button"
                             onClick={() => onRemove(lead)}
