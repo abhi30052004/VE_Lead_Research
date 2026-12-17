@@ -535,11 +535,11 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
             {/* Top-Left Virtual Employee Logo Badge + Centered Headline */}
             <div className="relative z-10 flex min-h-[580px] flex-col p-5">
               <div className="flex justify-start">
-                <div className="flex items-center gap-2 rounded-2xl bg-slate-950/50 px-3 py-1.5 backdrop-blur-md">
+                <div className="flex items-center gap-2.5 rounded-2xl border border-white/25 bg-white/10 px-3.5 py-1.5 shadow-lg shadow-slate-950/20 ring-1 ring-white/10 backdrop-blur-xl">
                   <img
                     src={veLogo}
                     alt="Virtual Employee logo"
-                    className="h-7 w-7 rounded-lg object-contain"
+                    className="h-7 w-7 rounded-lg object-contain drop-shadow-xs"
                   />
                   <span className="text-xs font-semibold tracking-wide text-white">Virtual Employee</span>
                 </div>
