@@ -322,7 +322,7 @@ export const LeadsPage: React.FC = () => {
               <MaterialSelect
                 id="lead-country"
                 aria-label="Country"
-                value={form.country}
+                value={form.country || ""}
                 onChange={(val) => setForm({ ...form, country: val })}
                 options={[{ value: "", label: "Not known" }, ...COUNTRY_OPTIONS]}
                 className="w-full"
@@ -357,7 +357,7 @@ export const LeadsPage: React.FC = () => {
               <MaterialSelect
                 id="lead-depth"
                 aria-label="Research Depth"
-                value={form.depth}
+                value={form.depth || "standard"}
                 onChange={(val) => setForm({ ...form, depth: val as LeadCreateInput["depth"] })}
                 options={[
                   { value: "quick", label: "Quick" },
