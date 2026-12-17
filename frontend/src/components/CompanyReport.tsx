@@ -115,7 +115,7 @@ function Findings({
         return (
           <div
             key={`${idx}-${item.label}-${item.status}`}
-            className="flex flex-col gap-2 py-2.5 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between sm:gap-3"
+            className="flex flex-col gap-1.5 py-2 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between sm:gap-3"
           >
             <div className="min-w-0 flex-1 space-y-0.5">
               <div className="text-xs font-semibold text-slate-900">{item.label}</div>
@@ -157,8 +157,8 @@ function BentoCard({
   className?: string;
 }) {
   return (
-    <section className={`rounded-xl border border-slate-200/90 bg-white p-4 shadow-2xs ${className}`}>
-      <div className="mb-3 flex items-center gap-2 border-b border-slate-100 pb-2.5">
+    <section className={`rounded-xl border border-slate-200/90 bg-white p-3.5 shadow-2xs ${className}`}>
+      <div className="mb-2.5 flex items-center gap-2 border-b border-slate-100 pb-2">
         <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
           <Icon className="h-3.5 w-3.5" aria-hidden="true" />
         </div>
@@ -298,6 +298,166 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
 
   const overview = [report.company.domain, report.company.country, report.company.industry].filter(Boolean).join(" · ");
 
+  const bentoCards = useMemo(() => {
+    const items: { key: string; weight: number; node: React.ReactNode }[] = [];
+    const findingsWeight = (list: ReportFinding[]) =>
+      72 + list.reduce((sum, f) => sum + 42 + Math.ceil((f.detail?.length || 0) * 0.55), 0);
+
+    for (const section of visibleSections) {
+      items.push({
+        key: section.key,
+        weight: findingsWeight(section.findings),
+        node: (
+          <BentoCard key={section.key} title={section.title} icon={sectionIconFor(section.key, section.title)}>
+            <Findings findings={section.findings} sources={sources} onReveal={reveal} />
+          </BentoCard>
+        ),
+      });
+    }
+
+    if ((activeTab === "overview" || activeTab === "activity") && report.financial_intelligence) {
+      const fi = report.financial_intelligence;
+      const metricCount = Object.keys(fi.metrics || {}).length;
+      items.push({
+        key: "financial_intelligence",
+        weight: 110 + metricCount * 32,
+        node: (
+          <BentoCard key="financial_intelligence" title="Financial Intelligence" icon={BarChart3}>
+            <div className="space-y-1.5 text-xs text-slate-700">
+              {fi.provider_failure && (
+                <p className="rounded-lg bg-amber-50 p-2 text-amber-800">
+                  Provider unavailable: {fi.provider_failure}. Disclosure availability is unknown.
+                </p>
+              )}
+              {Object.entries(fi.metrics || {}).map(([name, metric]) => (
+                <p key={name}>
+                  <span className="font-medium text-slate-900">{name.replace(/_/g, " ")}:</span> {metric.currency}{" "}
+                  {metric.value.toLocaleString()} · Period ended {metric.end || "unknown"} · Filed{" "}
+                  {metric.filed || "unknown"}
+                  <Citations sources={filedFigures} onReveal={reveal} />
+                </p>
+              ))}
+              <p>
+                Disclosure:{" "}
+                <span className="font-semibold text-slate-900">{fi.disclosure_status || "NOT_AVAILABLE"}</span>
+                {(fi.disclosure_status ?? "NOT_AVAILABLE") !== "NOT_AVAILABLE" && (
+                  <Citations sources={filings} onReveal={reveal} />
+                )}
+              </p>
+              {fi.business_maturity && (
+                <p>
+                  Maturity: {fi.business_maturity}
+                  <Citations sources={[]} onReveal={reveal} />
+                </p>
+              )}
+              {fi.revenue_display && (
+                <p>
+                  Reported revenue: {fi.revenue_display}
+                  {fi.reporting_period ? ` (${fi.reporting_period})` : ""}
+                  <Citations sources={filedFigures} onReveal={reveal} />
+                </p>
+              )}
+              {fi.estimated_company_size_range && (
+                <p className="text-slate-600">
+                  {fi.estimated_company_size_range}
+                  <Citations sources={[]} onReveal={reveal} />
+                </p>
+              )}
+            </div>
+          </BentoCard>
+        ),
+      });
+    }
+
+    if ((activeTab === "overview" || activeTab === "activity" || activeTab === "risk") && report.regulatory_news_intelligence) {
+      const reg = report.regulatory_news_intelligence;
+      items.push({
+        key: "regulatory_news_intelligence",
+        weight: 100 + (reg.absence_caveat ? 36 : 0),
+        node: (
+          <BentoCard key="regulatory_news_intelligence" title="News & Regulatory Screening" icon={Newspaper}>
+            <div className="space-y-1.5 text-xs text-slate-700">
+              <p>
+                {(reg.material_regulatory_actions?.length || 0) > 0
+                  ? `${reg.material_regulatory_actions?.length} regulatory notice(s) flagged`
+                  : `${reg.items?.length ?? 0} news/regulatory item(s) reviewed`}
+                {(notices.length > 0 || newsItems.length > 0) && <Citations sources={newsSources} onReveal={reveal} />}
+              </p>
+              {reg.absence_caveat && <p className="text-slate-600">{reg.absence_caveat}</p>}
+            </div>
+          </BentoCard>
+        ),
+      });
+    }
+
+    if (activeTab === "overview" || activeTab === "risk") {
+      items.push({
+        key: "cross_verification",
+        weight: findingsWeight(report.verification),
+        node: (
+          <BentoCard key="cross_verification" title="Cross-verification" icon={ShieldCheck}>
+            <Findings findings={report.verification} sources={sources} onReveal={reveal} />
+          </BentoCard>
+        ),
+      });
+    }
+
+    if (activeTab === "overview" && report.research_metadata?.provider_failures?.length) {
+      const failures = report.research_metadata.provider_failures;
+      items.push({
+        key: "provider_failures",
+        weight: 70 + failures.length * 26,
+        node: (
+          <BentoCard key="provider_failures" title="Provider failures" icon={AlertTriangle}>
+            <ul className="list-disc space-y-1 pl-5 text-xs text-slate-700">
+              {failures.map((reason) => (
+                <li key={reason}>{reason}</li>
+              ))}
+            </ul>
+          </BentoCard>
+        ),
+      });
+    }
+
+    if (activeTab === "overview" && report.important_sources.length > 0) {
+      items.push({
+        key: "important_sources",
+        weight: 70 + report.important_sources.length * 24,
+        node: (
+          <BentoCard key="important_sources" title="Important sources" icon={FileSearch}>
+            <ul className="space-y-1 text-xs">
+              {report.important_sources.map((ref) => {
+                const source = sources.get(ref);
+                return (
+                  source && (
+                    <li key={ref}>
+                      <ReferenceButton source={source} label={`${ref} — ${source.title}`} onReveal={reveal} />
+                    </li>
+                  )
+                );
+              })}
+            </ul>
+          </BentoCard>
+        ),
+      });
+    }
+
+    const leftCol: React.ReactNode[] = [];
+    const rightCol: React.ReactNode[] = [];
+    let leftWeight = 0;
+    let rightWeight = 0;
+    for (const item of items) {
+      if (leftWeight <= rightWeight) {
+        leftCol.push(item.node);
+        leftWeight += item.weight;
+      } else {
+        rightCol.push(item.node);
+        rightWeight += item.weight;
+      }
+    }
+    return { leftCol, rightCol, hasAny: items.length > 0 };
+  }, [activeTab, visibleSections, report, sources, filedFigures, filings, notices, newsItems, newsSources]);
+
   return (
     <article aria-label="Company Intelligence Report" className="min-w-0">
       <div
@@ -375,7 +535,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
 
           {/* Top Summary Row: Executive Summary + Risk Assessment */}
           {(activeTab === "overview" || activeTab === "risk") && (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
               {activeTab === "overview" && (
                 <BentoCard title="Executive summary" icon={FileSearch}>
                   <Findings findings={report.executive_summary} sources={sources} onReveal={reveal} />
@@ -473,103 +633,17 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
             </dl>
           )}
 
-          {/* 2-Column Bento Grid for Intelligence Sections */}
-          {(visibleSections.length > 0 ||
-            ((activeTab === "overview" || activeTab === "activity") &&
-              (report.financial_intelligence || report.regulatory_news_intelligence)) ||
-            activeTab === "overview" ||
-            activeTab === "risk") && (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {visibleSections.map((section) => (
-                <BentoCard
-                  key={section.key}
-                  title={section.title}
-                  icon={sectionIconFor(section.key, section.title)}
-                >
-                  <Findings findings={section.findings} sources={sources} onReveal={reveal} />
-                </BentoCard>
-              ))}
-
-              {(activeTab === "overview" || activeTab === "activity") && report.financial_intelligence && (
-                <BentoCard title="Financial Intelligence" icon={BarChart3}>
-                  <div className="space-y-1.5 text-xs text-slate-700">
-                    {report.financial_intelligence.provider_failure && (
-                      <p className="rounded-lg bg-amber-50 p-2 text-amber-800">
-                        Provider unavailable: {report.financial_intelligence.provider_failure}. Disclosure availability is unknown.
-                      </p>
-                    )}
-                    {Object.entries(report.financial_intelligence.metrics || {}).map(([name, metric]) => (
-                      <p key={name}>
-                        <span className="font-medium text-slate-900">{name.replace(/_/g, " ")}:</span> {metric.currency}{" "}
-                        {metric.value.toLocaleString()} · Period ended {metric.end || "unknown"} · Filed{" "}
-                        {metric.filed || "unknown"}
-                        <Citations sources={filedFigures} onReveal={reveal} />
-                      </p>
-                    ))}
-                    <p>
-                      Disclosure:{" "}
-                      <span className="font-semibold text-slate-900">
-                        {report.financial_intelligence.disclosure_status || "NOT_AVAILABLE"}
-                      </span>
-                      {(report.financial_intelligence.disclosure_status ?? "NOT_AVAILABLE") !== "NOT_AVAILABLE" && (
-                        <Citations sources={filings} onReveal={reveal} />
-                      )}
-                    </p>
-                    {report.financial_intelligence.business_maturity && (
-                      <p>
-                        Maturity: {report.financial_intelligence.business_maturity}
-                        <Citations sources={[]} onReveal={reveal} />
-                      </p>
-                    )}
-                    {report.financial_intelligence.revenue_display && (
-                      <p>
-                        Reported revenue: {report.financial_intelligence.revenue_display}
-                        {report.financial_intelligence.reporting_period
-                          ? ` (${report.financial_intelligence.reporting_period})`
-                          : ""}
-                        <Citations sources={filedFigures} onReveal={reveal} />
-                      </p>
-                    )}
-                    {report.financial_intelligence.estimated_company_size_range && (
-                      <p className="text-slate-600">
-                        {report.financial_intelligence.estimated_company_size_range}
-                        <Citations sources={[]} onReveal={reveal} />
-                      </p>
-                    )}
-                  </div>
-                </BentoCard>
-              )}
-
-              {(activeTab === "overview" || activeTab === "activity" || activeTab === "risk") &&
-                report.regulatory_news_intelligence && (
-                  <BentoCard title="News & Regulatory Screening" icon={Newspaper}>
-                    <div className="space-y-1.5 text-xs text-slate-700">
-                      <p>
-                        {(report.regulatory_news_intelligence.material_regulatory_actions?.length || 0) > 0
-                          ? `${report.regulatory_news_intelligence.material_regulatory_actions?.length} regulatory notice(s) flagged`
-                          : `${report.regulatory_news_intelligence.items?.length ?? 0} news/regulatory item(s) reviewed`}
-                        {(notices.length > 0 || newsItems.length > 0) && (
-                          <Citations sources={newsSources} onReveal={reveal} />
-                        )}
-                      </p>
-                      {report.regulatory_news_intelligence.absence_caveat && (
-                        <p className="text-slate-600">{report.regulatory_news_intelligence.absence_caveat}</p>
-                      )}
-                    </div>
-                  </BentoCard>
-                )}
-
-              {(activeTab === "overview" || activeTab === "risk") && (
-                <BentoCard title="Cross-verification" icon={ShieldCheck}>
-                  <Findings findings={report.verification} sources={sources} onReveal={reveal} />
-                </BentoCard>
-              )}
+          {/* Balanced 2-Column Bento Layout so every card auto-sizes and columns stay even */}
+          {bentoCards.hasAny && (
+            <div className="grid grid-cols-1 items-start gap-3.5 md:grid-cols-2">
+              <div className="min-w-0 space-y-3.5">{bentoCards.leftCol}</div>
+              <div className="min-w-0 space-y-3.5">{bentoCards.rightCol}</div>
             </div>
           )}
 
           {/* Collapsible & Secondary Metadata Sections */}
           {report.score_factors.length > 0 && (
-            <details className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-2xs">
+            <details className="rounded-xl border border-slate-200/90 bg-white p-3.5 shadow-2xs">
               <summary className="cursor-pointer text-sm font-semibold text-slate-900">Score drivers</summary>
               <div className="mt-3">
                 <Findings findings={report.score_factors} sources={sources} onReveal={reveal} />
@@ -577,18 +651,8 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
             </details>
           )}
 
-          {!!report.research_metadata?.provider_failures?.length && (
-            <BentoCard title="Provider failures" icon={AlertTriangle}>
-              <ul className="list-disc space-y-1 pl-5 text-xs text-slate-700">
-                {report.research_metadata.provider_failures.map((reason) => (
-                  <li key={reason}>{reason}</li>
-                ))}
-              </ul>
-            </BentoCard>
-          )}
-
           {!!report.unavailable_sections?.length && (
-            <details className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-2xs">
+            <details className="rounded-xl border border-slate-200/90 bg-white p-3.5 shadow-2xs">
               <summary className="cursor-pointer text-sm font-semibold text-slate-900">
                 Information not available ({report.unavailable_sections.length})
               </summary>
@@ -603,7 +667,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
           )}
 
           {report.limitations.length > 0 && (
-            <details className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-2xs">
+            <details className="rounded-xl border border-slate-200/90 bg-white p-3.5 shadow-2xs">
               <summary className="cursor-pointer text-sm font-semibold text-slate-900">
                 Research limitations ({report.limitations.length})
               </summary>
@@ -613,23 +677,6 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
                 ))}
               </ul>
             </details>
-          )}
-
-          {report.important_sources.length > 0 && (
-            <BentoCard title="Important sources" icon={FileSearch}>
-              <ul className="space-y-1 text-xs">
-                {report.important_sources.map((ref) => {
-                  const source = sources.get(ref);
-                  return (
-                    source && (
-                      <li key={ref}>
-                        <ReferenceButton source={source} label={`${ref} — ${source.title}`} onReveal={reveal} />
-                      </li>
-                    )
-                  );
-                })}
-              </ul>
-            </BentoCard>
           )}
 
           <PublicCompanySignals report={report} onReveal={reveal} />
