@@ -9,10 +9,8 @@ import {
   Upload,
 } from "lucide-react";
 import { api, CsvImportResult, LeadCreateInput, LeadItem } from "../lib/api";
-import { LEADS_PAGE_SIZE, leadGroup, leadsQuery, useActiveLeads } from "../lib/leadsQuery";
-import { LeadsSection } from "../components/LeadsSection";
+import { LEADS_PAGE_SIZE, leadGroup, leadsQuery } from "../lib/leadsQuery";
 import { ResearchProgressPanel } from "../components/ResearchProgressPanel";
-import { useRemoveLead } from "../components/useRemoveLead";
 
 const COUNTRY_OPTIONS: { value: string; label: string }[] = [
   { value: "WORLDWIDE", label: "Worldwide / Global" },
@@ -109,15 +107,8 @@ export const LeadsPage: React.FC = () => {
   const [shownJobId, setShownJobId] = useState<string | null>(initialJobId);
   const [showAddForm, setShowAddForm] = useState(false);
   const [createdLead, setCreatedLead] = useState<LeadItem | null>(null);
-  const [activePage, setActivePage] = useState(0);
-  const active = useActiveLeads(activePage);
-  const activeLeads = active.data || [];
   const panelRef = useRef<HTMLDivElement>(null);
   const scrollToPanel = useRef(false);
-  const removal = useRemoveLead((lead) => {
-    if (lead.latest_job_id === shownJobId) setShownJobId(null);
-    if (lead.id === createdLead?.id) setCreatedLead(null);
-  });
   const [csvResult, setCsvResult] = useState<CsvImportResult | null>(null);
   const [form, setForm] = useState<LeadCreateInput>({
     company_name: "",
@@ -218,14 +209,11 @@ export const LeadsPage: React.FC = () => {
         </div>
       </div>
 
-      {removal.notice}
-
       {createdLead && (
         <div
           role="status"
-          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm ${
-            createdLead.deduplicated ? "border-amber-200 bg-amber-50 text-amber-900" : "border-emerald-200 bg-emerald-50 text-emerald-900"
-          }`}
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm ${createdLead.deduplicated ? "border-amber-200 bg-amber-50 text-amber-900" : "border-emerald-200 bg-emerald-50 text-emerald-900"
+            }`}
         >
           <div className="flex items-center gap-2">
             {createdLead.deduplicated ? (
@@ -433,27 +421,7 @@ export const LeadsPage: React.FC = () => {
         </div>
       )}
 
-      {(activeLeads.length > 0 || activePage > 0 || active.error) && (
-        <LeadsSection
-          title="In Progress"
-          description="Research that is queued or running. Leads move to Completed & Failed History when it ends."
-          emptyText="No more leads in progress."
-          leads={activeLeads}
-          isLoading={false}
-          error={active.error}
-          page={activePage}
-          onPageChange={setActivePage}
-          expandedJobId={shownJobId}
-          pinnedJobId={shownJobId}
-          onToggle={(jobId) => {
-            scrollToPanel.current = jobId !== null;
-            setShownJobId(jobId);
-          }}
-          onRemove={removal.askToRemove}
-        />
-      )}
-
-      {active.isSuccess && activeLeads.length === 0 && activePage === 0 && !shownJobId && !showAddForm && !createMutation.isPending && (
+      {!shownJobId && !showAddForm && !createMutation.isPending && (
         <div className="rounded-xl border border-slate-200 bg-white p-10 text-center shadow-xs">
           <Search className="mx-auto mb-3 h-7 w-7 text-indigo-500" />
           <h2 className="text-base font-semibold text-slate-900">Research a new company</h2>
@@ -463,8 +431,6 @@ export const LeadsPage: React.FC = () => {
           </Link>
         </div>
       )}
-
-      {removal.dialog}
     </div>
   );
 };

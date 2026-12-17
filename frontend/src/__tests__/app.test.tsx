@@ -32,7 +32,8 @@ describe("VE Lead Research Frontend", () => {
   });
 
   it("renders leads list, creates a lead, and imports CSV", async () => {
-    vi.spyOn(api, "listLeads").mockImplementation(async (params) => params?.research !== "finished" ? [] : [
+    vi.spyOn(api, "listLeads").mockImplementation(async (params) =>
+      params?.research && params.research !== "finished" ? [] : [
       {
         id: "lead-1",
         company_id: "comp-1",
