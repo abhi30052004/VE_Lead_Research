@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { Layout } from "../components/Layout";
 import { LoginScreen } from "../components/LoginScreen";
 import { DashboardPage } from "../pages/DashboardPage";
+import { LeadHistoryPage } from "../pages/LeadHistoryPage";
 import { LeadsPage } from "../pages/LeadsPage";
 import { ReportsPage } from "../pages/ReportsPage";
 import { api, ApiError, getAuthToken, getCsrfToken, setAuthToken, setCsrfToken } from "../lib/api";
@@ -31,7 +32,8 @@ describe("VE Lead Research Frontend", () => {
   });
 
   it("renders leads list, creates a lead, and imports CSV", async () => {
-    vi.spyOn(api, "listLeads").mockResolvedValue([
+    vi.spyOn(api, "listLeads").mockImplementation(async (params) =>
+      params?.research && params.research !== "finished" ? [] : [
       {
         id: "lead-1",
         company_id: "comp-1",
@@ -77,8 +79,7 @@ describe("VE Lead Research Frontend", () => {
       errors: [],
     });
 
-    renderWithProviders(<LeadsPage />);
-    expect(await screen.findByText("Acme Cloud")).toBeInTheDocument();
+    const { unmount } = renderWithProviders(<LeadsPage />);
 
     // Open Add Lead form and submit without optional business_email using Country & Industry dropdowns
     fireEvent.click(screen.getByRole("button", { name: /Add Lead/i }));
@@ -105,6 +106,9 @@ describe("VE Lead Research Frontend", () => {
     expect(importSpy).toHaveBeenCalledTimes(1);
 
     // Delete lead with confirmation dialog
+    unmount();
+    renderWithProviders(<LeadHistoryPage />);
+    expect(await screen.findByText("Acme Cloud")).toBeInTheDocument();
     const deleteSpy = vi.spyOn(api, "deleteLead").mockResolvedValue({
       deleted: true,
       lead_id: "lead-1",
@@ -301,16 +305,12 @@ describe("VE Lead Research Frontend", () => {
     expect(screen.queryByText(/Restoring session/i)).not.toBeInTheDocument();
   });
 
-  it("uses a plain spinner for page loading", async () => {
-    vi.spyOn(api, "getDashboardStats").mockImplementation(() => new Promise(() => {}));
+  it("shows no spinner while dashboard data loads", () => {
+    const stats = vi.spyOn(api, "getDashboardStats").mockImplementation(() => new Promise(() => {}));
     const { container } = renderWithProviders(<DashboardPage />);
-    const loader = await screen.findByTestId("ve-page-loader");
-    expect(loader).toBeInTheDocument();
-    expect(loader).toHaveClass("absolute", "inset-0", "items-center", "justify-center");
-    expect(screen.getByText(/Loading dashboard metrics/i)).toBeInTheDocument();
-    expect(container.querySelectorAll("svg")).toHaveLength(1);
-    expect(loader).not.toHaveTextContent("Virtual Employee");
-    expect(screen.queryByTestId("ve-post-login-loader")).not.toBeInTheDocument();
+    expect(stats).toHaveBeenCalled();
+    expect(container.querySelectorAll("svg")).toHaveLength(0);
+    expect(screen.queryByText(/Loading/i)).not.toBeInTheDocument();
   });
 
   it("shows queue degradation alert on Dashboard and Review Queue confirm/override/filters", async () => {

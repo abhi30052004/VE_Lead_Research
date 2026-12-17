@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import { api, ApiError, type AdminUserItem } from "../lib/api";
 import { useAuth } from "../contexts/AuthContext";
-import { PageLoader } from "../components/PageLoader";
 
 function formatDate(iso?: string | null): string {
   if (!iso) return "Never";
@@ -174,9 +173,7 @@ export const AdminUsersPage: React.FC = () => {
       {tab === "users" && (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
           {usersQuery.isLoading ? (
-            <div className="relative min-h-48">
-              <PageLoader label="Loading users..." />
-            </div>
+            <div className="min-h-48" aria-busy="true" />
           ) : usersQuery.isError ? (
             <div role="alert" className="p-6 text-sm text-rose-700">
               Failed to load users: {(usersQuery.error as Error).message}
@@ -299,9 +296,7 @@ export const AdminUsersPage: React.FC = () => {
       {tab === "activity" && (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
           {auditQuery.isLoading ? (
-            <div className="relative min-h-48">
-              <PageLoader label="Loading audit activity..." />
-            </div>
+            <div className="min-h-48" aria-busy="true" />
           ) : (
             <div className="overflow-x-auto">
               <table className="min-w-full divide-y divide-slate-200 text-left text-xs">

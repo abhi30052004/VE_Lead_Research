@@ -852,13 +852,14 @@ export const api = {
   getDashboardStats: ({ signal }: { signal?: AbortSignal } = {}) =>
     request<DashboardStats>("/research/dashboard/stats", { signal }),
   listLeads: (
-    params?: { q?: string; status?: string; triage_tier?: string; limit?: number; offset?: number },
+    params?: { q?: string; status?: string; triage_tier?: string; research?: "active" | "finished" | "failed"; limit?: number; offset?: number },
     options?: { signal?: AbortSignal }
   ) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set("q", params.q);
     if (params?.status) qs.set("status", params.status);
     if (params?.triage_tier) qs.set("triage_tier", params.triage_tier);
+    if (params?.research) qs.set("research", params.research);
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));
     if (params?.offset !== undefined) qs.set("offset", String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
@@ -888,8 +889,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ company_id: companyId, depth }),
     }),
-  getResearchJob: (jobId: string, options?: { signal?: AbortSignal }) =>
-    request<ResearchJobDetail>(`/research/${jobId}?include_details=false`, { signal: options?.signal }),
+  /** includeReport: false is much faster; the report is then left out until research ends. */
+  getResearchJob: (jobId: string, options?: { signal?: AbortSignal; includeReport?: boolean }) =>
+    request<ResearchJobDetail>(
+      `/research/${jobId}?include_details=false${options?.includeReport === false ? "&include_report=false" : ""}`,
+      { signal: options?.signal }
+    ),
   getJobEvidence: (
     jobId: string,
     params?: { q?: string; agent?: string; verification_status?: string; exclude_duplicates?: boolean },

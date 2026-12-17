@@ -128,9 +128,11 @@ def dispatch_after_response(background: BackgroundTasks, db: Session) -> None:
     Queue committed outbox events once the user has their answer.
 
     The events are already saved, so if this is lost the 15-second sweeper delivers them.
-    Eager mode (tests, no worker) still runs inline because it returns the finished job.
+    Only test-mode eager execution runs inline so TestClient assertions see the finished job;
+    in live dev/prod servers, even eager mode runs in BackgroundTasks after returning 202.
     """
-    if get_settings().celery_task_always_eager:
+    settings = get_settings()
+    if settings.celery_task_always_eager and settings.app_env == "test":
         dispatch_outbox_events(db)
         db.commit()
     else:

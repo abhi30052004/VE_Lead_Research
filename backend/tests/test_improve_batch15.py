@@ -160,3 +160,23 @@ def test_import_on_postgresql(db_session):
     again = intake_leads(db_session, rows, source="csv")
     assert not any(o.deduplicated for o in first) and all(o.deduplicated for o in again)
     db_session.rollback()
+
+
+def test_single_lead_is_saved_in_one_trip_on_postgresql(db_session):
+    """Needs TEST_DATABASE_URL: SQLite saves the records one by one."""
+    seen: list[str] = []
+
+    def record(_conn, _cursor, statement, *_args):
+        seen.append(statement)
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        outcome = intake_lead(db_session, company_name="One Trip Ltd", website="https://onetrip.example", country="GB")
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert len(seen) == 3  # locks, lookup, save
+    db_session.refresh(outcome.job)
+    assert (outcome.job.lead_id, outcome.job.company_id, outcome.job.retry_count) == (outcome.lead.id, outcome.company.id, 0)
+    assert outcome.outbox_event.job_id == outcome.job.id
+    db_session.rollback()

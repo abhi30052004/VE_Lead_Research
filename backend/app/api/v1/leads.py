@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, UploadFile, status
 from pydantic import ValidationError
@@ -21,6 +22,8 @@ from app.services.orchestrator.outbox import dispatch_after_response
 
 router = APIRouter(prefix="/leads", tags=["leads"])
 
+_FINISHED_JOB_STATUSES = ("COMPLETED", "PARTIAL")
+_FAILED_JOB_STATUSES = ("FAILED", "CANCELLED")
 _IMPORT_CHUNK = 200  # rows saved together
 _IMPORT_MAX_ROWS = 2000  # each new row starts a research job
 _IMPORT_MAX_BYTES = 5_000_000
@@ -113,7 +116,8 @@ def create_lead(
         )
     db.commit()
     dispatch_after_response(background, db)
-    if get_settings().celery_task_always_eager:
+    settings = get_settings()
+    if settings.celery_task_always_eager and settings.app_env == "test":
         db.expire_all()
         row = db.execute(_leads_with_research(user).where(Lead.id == outcome.lead.id)).one()
         db.commit()  # release the connection before returning
@@ -146,6 +150,7 @@ def list_leads(
     status_filter: str | None = Query(default=None, alias="status"),
     country: str | None = Query(default=None),
     triage_tier: str | None = Query(default=None),
+    research: Literal["active", "finished", "failed"] | None = Query(default=None, description="Split leads by how their latest research stands; active includes leads not researched yet"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     user: User = Depends(require_role("viewer")),
@@ -161,6 +166,12 @@ def list_leads(
         stmt = stmt.where(Lead.country == country.upper())
     if triage_tier:
         stmt = stmt.where(TriageDecision.tier == triage_tier.upper())
+    if research == "finished":
+        stmt = stmt.where(ResearchJob.status.in_(_FINISHED_JOB_STATUSES))
+    elif research == "failed":
+        stmt = stmt.where(ResearchJob.status.in_(_FAILED_JOB_STATUSES))
+    elif research == "active":
+        stmt = stmt.where(or_(ResearchJob.status.is_(None), ResearchJob.status.notin_(_FINISHED_JOB_STATUSES + _FAILED_JOB_STATUSES)))
 
     rows = db.execute(stmt.offset(offset).limit(limit + 1)).all()
     has_more = len(rows) > limit

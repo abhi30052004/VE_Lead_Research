@@ -1,24 +1,16 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Loader2,
   Plus,
   Search,
-  Trash2,
   Upload,
 } from "lucide-react";
 import { api, CsvImportResult, LeadCreateInput, LeadItem } from "../lib/api";
+import { LEADS_PAGE_SIZE, leadGroup, leadsQuery } from "../lib/leadsQuery";
 import { ResearchProgressPanel } from "../components/ResearchProgressPanel";
-import { TriageBadge } from "../components/TriageBadge";
-import { Dialog } from "../components/Dialog";
-
-const ACTIVE_JOB_STATUSES = new Set(["QUEUED", "DISPATCHED", "RUNNING", "RETRYING"]);
-const PAGE_SIZE = 50;
 
 const COUNTRY_OPTIONS: { value: string; label: string }[] = [
   { value: "WORLDWIDE", label: "Worldwide / Global" },
@@ -104,6 +96,7 @@ const INDUSTRY_OPTIONS: string[] = [
   "Other",
 ];
 
+/** Add leads and follow the ones in progress. Leads whose research has ended are on LeadHistoryPage. */
 export const LeadsPage: React.FC = () => {
   const navigate = useNavigate();
   const { jobId: routeJobId } = useParams();
@@ -111,16 +104,11 @@ export const LeadsPage: React.FC = () => {
   const initialJobId = routeJobId || searchParams.get("job_id") || null;
 
   const qc = useQueryClient();
-  const [searchText, setSearchText] = useState("");
-  const [q, setQ] = useState("");
-  const [tierFilter, setTierFilter] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
-  const [page, setPage] = useState(0);
-  const [expandedJobId, setExpandedJobId] = useState<string | null>(initialJobId);
+  const [shownJobId, setShownJobId] = useState<string | null>(initialJobId);
   const [showAddForm, setShowAddForm] = useState(false);
   const [createdLead, setCreatedLead] = useState<LeadItem | null>(null);
-  const [deletedMessage, setDeletedMessage] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<LeadItem | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const scrollToPanel = useRef(false);
   const [csvResult, setCsvResult] = useState<CsvImportResult | null>(null);
   const [form, setForm] = useState<LeadCreateInput>({
     company_name: "",
@@ -186,15 +174,16 @@ export const LeadsPage: React.FC = () => {
 
   const createMutation = useMutation({
     mutationFn: (payload: LeadCreateInput) => api.createLead(payload),
+    onMutate: () => setCreatedLead(null),
     onSuccess: (lead) => {
       setCreatedLead(lead);
       if (lead.latest_job_id) {
-        setExpandedJobId(lead.latest_job_id);
+        setShownJobId(lead.latest_job_id);
       }
-      qc.setQueryData<LeadItem[]>(["leads", "", "", "", 0], (prev) => {
-        if (!prev) return [lead];
+      qc.setQueryData(leadsQuery(leadGroup(lead)).queryKey, (prev) => {
+        if (!prev) return undefined; // not loaded yet; a list of one would look complete
         const filtered = prev.filter((item) => item.id !== lead.id);
-        return [lead, ...filtered].slice(0, PAGE_SIZE);
+        return [lead, ...filtered].slice(0, LEADS_PAGE_SIZE);
       });
       void qc.invalidateQueries({ queryKey: ["leads"], refetchType: "active" });
       void qc.invalidateQueries({ queryKey: ["dashboard-stats"], refetchType: "active" });
@@ -206,9 +195,15 @@ export const LeadsPage: React.FC = () => {
   useEffect(() => {
     const paramJob = routeJobId || searchParams.get("job_id");
     if (paramJob) {
-      setExpandedJobId(paramJob);
+      setShownJobId(paramJob);
     }
   }, [routeJobId, searchParams]);
+
+  // The report opens above the list, so bring it into view when a row further down opens it.
+  useEffect(() => {
+    if (scrollToPanel.current) panelRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    scrollToPanel.current = false;
+  }, [shownJobId]);
 
   const importMutation = useMutation({
     mutationFn: (file: File) => api.importLeadsCsv(file),
@@ -216,33 +211,6 @@ export const LeadsPage: React.FC = () => {
       setCsvResult(res);
       qc.invalidateQueries({ queryKey: ["leads"] });
       qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
-    },
-  });
-
-  const deleteMutation = useMutation({
-    mutationFn: (lead: LeadItem) => api.deleteLead(lead.id),
-    onSuccess: (_res, lead) => {
-      setDeleteTarget(null);
-      setDeletedMessage(`Removed lead "${lead.company_name}".`);
-      if (createdLead?.id === lead.id) {
-        setCreatedLead(null);
-      }
-      if (lead.latest_job_id && expandedJobId === lead.latest_job_id) {
-        setExpandedJobId(null);
-        if (routeJobId === lead.latest_job_id) {
-          navigate("/leads", { replace: true });
-        } else if (searchParams.get("job_id") === lead.latest_job_id) {
-          const next = new URLSearchParams(searchParams);
-          next.delete("job_id");
-          setSearchParams(next, { replace: true });
-        }
-      }
-      qc.invalidateQueries({ queryKey: ["leads"] });
-      qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
-      qc.invalidateQueries({ queryKey: ["companies"] });
-      qc.invalidateQueries({ queryKey: ["company-intel"] });
-      qc.invalidateQueries({ queryKey: ["research-job"] });
-      qc.invalidateQueries({ queryKey: ["json-report"] });
     },
   });
 
@@ -271,7 +239,7 @@ export const LeadsPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Leads & Research</h1>
-          <p className="text-sm text-slate-500">Add leads, import CSVs, and expand any company row to track live verification progress.</p>
+          <p className="text-sm text-slate-500">Add a lead or import a CSV, then follow the research live.</p>
         </div>
         <div className="flex items-center gap-2.5">
           <label className="relative inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-within:ring-2 focus-within:ring-indigo-500">
@@ -281,8 +249,9 @@ export const LeadsPage: React.FC = () => {
           </label>
           <button
             type="button"
+            disabled={createMutation.isPending}
             onClick={() => setShowAddForm((v) => !v)}
-            aria-expanded={showAddForm}
+            aria-expanded={showAddForm && !createMutation.isPending}
             aria-controls="lead-intake-form"
             className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
           >
@@ -295,9 +264,8 @@ export const LeadsPage: React.FC = () => {
       {createdLead && (
         <div
           role="status"
-          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm ${
-            createdLead.deduplicated ? "border-amber-200 bg-amber-50 text-amber-900" : "border-emerald-200 bg-emerald-50 text-emerald-900"
-          }`}
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm ${createdLead.deduplicated ? "border-amber-200 bg-amber-50 text-amber-900" : "border-emerald-200 bg-emerald-50 text-emerald-900"
+            }`}
         >
           <div className="flex items-center gap-2">
             {createdLead.deduplicated ? (
@@ -320,7 +288,7 @@ export const LeadsPage: React.FC = () => {
             {createdLead.latest_job_id && (
               <button
                 type="button"
-                onClick={() => setExpandedJobId(createdLead.latest_job_id || null)}
+                onClick={() => setShownJobId(createdLead.latest_job_id || null)}
                 className="text-indigo-700 hover:underline"
               >
                 {createdLead.deduplicated ? "Open existing job" : "View Progress"}
@@ -360,26 +328,7 @@ export const LeadsPage: React.FC = () => {
         </div>
       )}
 
-      {deletedMessage && (
-        <div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-100 p-4 text-sm text-slate-800">
-          <span>{deletedMessage}</span>
-          <button
-            type="button"
-            onClick={() => setDeletedMessage(null)}
-            className="text-xs font-medium text-slate-600 hover:text-slate-900"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {deleteMutation.isError && !deleteTarget && (
-        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
-          Failed to delete lead: {(deleteMutation.error as Error).message}
-        </div>
-      )}
-
-      {showAddForm && (
+      {showAddForm && !createMutation.isPending && (
         <form id="lead-intake-form" onSubmit={handleSubmit} className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
           <h2 className="text-base font-semibold text-slate-900">New Lead Intake</h2>
           {createMutation.isError && (
@@ -483,81 +432,35 @@ export const LeadsPage: React.FC = () => {
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
           </div>
-          {createMutation.isPending && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800"
-            >
-              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
-              <span>Creating lead and starting research...</span>
-            </div>
-          )}
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              disabled={createMutation.isPending}
               onClick={() => setShowAddForm(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700 disabled:opacity-50"
+              className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={createMutation.isPending}
-              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
             >
-              {createMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-              <span>{createMutation.isPending ? "Starting Research..." : "Create & Start Research"}</span>
+              Create & Start Research
             </button>
           </div>
         </form>
       )}
 
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative min-w-0 basis-full sm:flex-1 sm:basis-64">
-          <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-          <input
-            aria-label="Search leads"
-            value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-            placeholder="Search company, website, or industry..."
-            className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm"
-          />
-        </div>
-        <select
-          aria-label="Filter by triage tier"
-          value={tierFilter}
-          onChange={(e) => { setTierFilter(e.target.value); setPage(0); }}
-          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-        >
-          <option value="">All Triage Tiers</option>
-          <option value="LOW">Low</option>
-          <option value="MEDIUM">Medium</option>
-          <option value="HIGH">High</option>
-        </select>
-        <select
-          aria-label="Filter by lead status"
-          value={statusFilter}
-          onChange={(e) => { setStatusFilter(e.target.value); setPage(0); }}
-          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-        >
-          <option value="">All Statuses</option>
-          <option value="RESEARCHING">Researching</option>
-          <option value="COMPLETED">Completed</option>
-          <option value="NEEDS_REVIEW">Needs Review</option>
-          <option value="APPROVED">Approved</option>
-          <option value="REJECTED">Rejected</option>
-          <option value="FAILED">Failed</option>
-        </select>
-      </div>
-
-      {expandedJobId && !leads.some((l) => l.latest_job_id === expandedJobId) && (
-        <div className="rounded-xl border border-indigo-200 bg-slate-50/70 p-5 shadow-xs">
+      {(createMutation.isPending || shownJobId) && (
+        <div ref={panelRef} className="scroll-mt-4 rounded-xl border border-indigo-200 bg-slate-50/70 p-5 shadow-xs">
           <ResearchProgressPanel
-            jobId={expandedJobId}
+            jobId={createMutation.isPending ? null : shownJobId}
+            starting={
+              createMutation.variables && (createMutation.isPending || shownJobId === createdLead?.latest_job_id)
+                ? createMutation.variables
+                : undefined
+            }
             onNotFound={() => {
-              setExpandedJobId(null);
+              setShownJobId(null);
               if (routeJobId) {
                 navigate("/leads", { replace: true });
               } else if (searchParams.has("job_id")) {
@@ -570,167 +473,15 @@ export const LeadsPage: React.FC = () => {
         </div>
       )}
 
-      <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
-        {isLoading ? (
-          <div role="status" aria-label="Loading leads" className="space-y-3 p-5">
-            {[0, 1, 2, 3].map((idx) => (
-              <div key={idx} className="h-12 animate-pulse rounded-lg bg-slate-100" />
-            ))}
-          </div>
-        ) : isError ? (
-          <div className="p-6 text-sm text-rose-700">Error loading leads: {(error as Error).message}</div>
-        ) : leads.length === 0 ? (
-          <div className="p-10 text-center">
-            <Search className="mx-auto mb-3 h-7 w-7 text-indigo-500" />
-            <h2 className="text-base font-semibold text-slate-900">{q || tierFilter || statusFilter ? "No leads matched your filters." : "Start with your first lead"}</h2>
-            <p className="mt-2 text-sm text-slate-500">{q || tierFilter || statusFilter ? "Try a different search or clear your filters." : "Add a company or import a CSV to start researching."}</p>
-            {Boolean(q || tierFilter || statusFilter) && <button type="button" onClick={() => { setSearchText(""); setTierFilter(""); setStatusFilter(""); }} className="mt-4 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-indigo-700">Clear filters</button>}
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table aria-label="Leads" className="w-full min-w-[720px] text-left text-sm">
-              <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-                <tr>
-                  <th className="px-5 py-3">Company</th>
-                  <th className="px-5 py-3">Source</th>
-                  <th className="px-5 py-3">Country</th>
-                  <th className="px-5 py-3">Research Status</th>
-                  <th className="px-5 py-3">Triage</th>
-                  <th className="px-5 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {leads.map((lead) => {
-                  const isExpanded = Boolean(lead.latest_job_id && expandedJobId === lead.latest_job_id);
-                  return (
-                    <React.Fragment key={lead.id}>
-                      <tr className="hover:bg-slate-50">
-                        <td className="max-w-xs px-5 py-3">
-                          <div className="break-words font-medium text-slate-900">{lead.company_name}</div>
-                          <div className="break-all text-xs text-slate-500">{lead.website || "Auto-discovery"}</div>
-                          {lead.latest_job_id && (
-                            <button
-                              type="button"
-                              aria-expanded={isExpanded}
-                              onClick={() => setExpandedJobId(isExpanded ? null : lead.latest_job_id || null)}
-                              className="mt-1 inline-flex items-center gap-0.5 text-xs font-medium text-indigo-600 hover:underline"
-                            >
-                              <span>Progress</span>
-                              {isExpanded ? (
-                                <ChevronUp className="h-3 w-3" />
-                              ) : (
-                                <ChevronDown className="h-3 w-3" />
-                              )}
-                            </button>
-                          )}
-                        </td>
-                        <td className="px-5 py-3 text-xs uppercase text-slate-600">{lead.source}</td>
-                        <td className="px-5 py-3 text-slate-700">{lead.country}</td>
-                        <td className="px-5 py-3">
-                          <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                            {lead.latest_job_status || lead.status}
-                          </span>
-                        </td>
-                        <td className="px-5 py-3">
-                          <TriageBadge tier={lead.triage_tier} action={lead.triage_action} rule={lead.triage_rule} />
-                        </td>
-                        <td className="px-5 py-3 text-right">
-                          <div className="inline-flex items-center justify-end gap-3 whitespace-nowrap">
-                            <Link to={`/companies/${lead.company_id}${lead.latest_job_id ? `?job_id=${lead.latest_job_id}` : ""}`} className="text-xs font-semibold text-indigo-600 hover:underline">
-                              Intelligence
-                            </Link>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                deleteMutation.reset();
-                                setDeleteTarget(lead);
-                              }}
-                              aria-label={`Remove ${lead.company_name}`}
-                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 hover:text-rose-800"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              Remove
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                      {isExpanded && lead.latest_job_id && (
-                        <tr className="bg-slate-50/70">
-                          <td colSpan={6} className="px-5 py-4">
-                            <ResearchProgressPanel jobId={lead.latest_job_id} />
-                          </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {(page > 0 || leads.length === PAGE_SIZE) && (
-        <div className="flex items-center justify-between text-xs text-slate-600">
-          <span>Showing {page * PAGE_SIZE + 1}–{page * PAGE_SIZE + leads.length}</span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={page === 0}
-              onClick={() => setPage((p) => Math.max(0, p - 1))}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 disabled:opacity-40"
-            >
-              Previous
-            </button>
-            <button
-              type="button"
-              disabled={leads.length < PAGE_SIZE}
-              onClick={() => setPage((p) => p + 1)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 disabled:opacity-40"
-            >
-              Next
-            </button>
-          </div>
+      {!shownJobId && !showAddForm && !createMutation.isPending && (
+        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center shadow-xs">
+          <Search className="mx-auto mb-3 h-7 w-7 text-indigo-500" />
+          <h2 className="text-base font-semibold text-slate-900">Research a new company</h2>
+          <p className="mt-2 text-sm text-slate-500">Add a lead and its progress and report will appear here.</p>
+          <Link to="/history" className="mt-4 inline-block rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-indigo-700 hover:bg-slate-50">
+            View history
+          </Link>
         </div>
-      )}
-
-      {deleteTarget && (
-        <Dialog titleId="delete-lead-dialog-title" onClose={() => { if (!deleteMutation.isPending) setDeleteTarget(null); }}>
-          <div className="space-y-4">
-            <h2 id="delete-lead-dialog-title" className="text-base font-semibold text-slate-900">
-              Remove Lead
-            </h2>
-            <p className="text-sm text-slate-600">
-              Remove <b>{deleteTarget.company_name}</b>? This deletes the lead and its associated research job data (if no other leads reference the company). This action cannot be undone.
-            </p>
-            {deleteMutation.isError && (
-              <div role="alert" className="rounded-lg bg-rose-50 p-3 text-xs text-rose-700">
-                {(deleteMutation.error as Error).message}
-              </div>
-            )}
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={deleteMutation.isPending}
-                onClick={() => {
-                  deleteMutation.reset();
-                  setDeleteTarget(null);
-                }}
-                className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={deleteMutation.isPending}
-                onClick={() => deleteMutation.mutate(deleteTarget)}
-                className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
-              >
-                {deleteMutation.isPending ? "Removing..." : "Confirm Remove"}
-              </button>
-            </div>
-          </div>
-        </Dialog>
       )}
     </div>
   );

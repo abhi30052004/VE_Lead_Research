@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     db_pool_size: int = Field(default=5, ge=1, le=20)
     db_max_overflow: int = Field(default=5, ge=0, le=20)
     db_pool_timeout_seconds: int = Field(default=15, ge=1, le=120)
-    db_pool_recycle_seconds: int = Field(default=300, ge=30, le=3600)
+    db_pool_recycle_seconds: int = Field(default=1800, ge=30, le=3600)
     db_connect_timeout_seconds: int = Field(default=10, ge=2, le=60)
     db_connect_max_retries: int = Field(default=3, ge=1, le=6)
     db_connect_retry_backoff_seconds: float = Field(default=0.75, ge=0.1, le=10.0)

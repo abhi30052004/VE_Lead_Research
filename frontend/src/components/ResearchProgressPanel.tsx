@@ -1,8 +1,9 @@
 import React, { useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, Clock, RotateCcw, Square, XCircle } from "lucide-react";
-import { api, ApiError, ResearchJobDetail, TERMINAL_JOB_STATUSES } from "../lib/api";
+import { AlertTriangle, CheckCircle2, Clock, Download, RotateCcw, Square, XCircle } from "lucide-react";
+import { api, ApiError, LeadCreateInput, ResearchJobDetail, TERMINAL_JOB_STATUSES } from "../lib/api";
+import { saveFile } from "../lib/saveFile";
 import { CompanyReport } from "./CompanyReport";
 
 const PIPELINE_STAGES = [
@@ -55,19 +56,50 @@ function getStageState(
   return "pending";
 }
 
+/** Stands in for a job that is still being saved or has not been read yet. */
+function startingJob({ company_name, depth = "standard" }: LeadCreateInput): ResearchJobDetail {
+  return {
+    id: "",
+    company_id: "",
+    company_name,
+    company_domain: null,
+    company_country: "",
+    lead_id: null,
+    status: "QUEUED",
+    depth,
+    progress_pct: 0,
+    current_stage: "QUEUED",
+    retry_count: 0,
+    execution_id: "",
+    request_id: "",
+    error_message: null,
+    partial_results: {},
+    agent_runs: [],
+    scorecard: null,
+    triage: null,
+    started_at: null,
+    completed_at: null,
+    created_at: "",
+  };
+}
+
 interface ResearchProgressPanelProps {
-  jobId: string;
+  /** null while the lead is still being saved. */
+  jobId: string | null;
+  /** The lead just submitted, shown at 0% until the job itself can be read. */
+  starting?: LeadCreateInput;
   onNotFound?: () => void;
 }
 
-export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jobId, onNotFound }) => {
+export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jobId, starting, onNotFound }) => {
   const qc = useQueryClient();
   const prevStatusRef = useRef<string | undefined>(undefined);
 
-  const { data: job, isLoading, isError, error } = useQuery({
+  const { data: job, isLoading, isError, error, isPlaceholderData: isStarting } = useQuery({
     queryKey: ["research-job", jobId],
-    queryFn: ({ signal }) => api.getResearchJob(jobId, { signal }),
+    queryFn: ({ signal }) => api.getResearchJob(jobId!, { signal, includeReport: false }),
     enabled: Boolean(jobId),
+    placeholderData: starting && startingJob(starting),
     retry: (failureCount, err) =>
       !(err instanceof ApiError && (err.status === 404 || err.status === 401 || err.status === 403)) &&
       failureCount < 2,
@@ -76,8 +108,16 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
       if (err instanceof ApiError && (err.status === 404 || err.status === 401 || err.status === 403)) return false;
       const st = query.state.data?.status;
       if (st && TERMINAL_JOB_STATUSES.has(st)) return false;
-      return 2000;
+      return 1000;
     },
+  });
+
+  // Findings so far take longer to load, so they are read apart from the progress.
+  const findings = useQuery({
+    queryKey: ["research-job", jobId, "findings", job?.execution_id],
+    queryFn: ({ signal }) => api.getResearchJob(jobId!, { signal }),
+    enabled: job?.status === "RUNNING",
+    refetchInterval: 5000,
   });
 
   useEffect(() => {
@@ -97,7 +137,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
   }, [job?.status, qc]);
 
   const isWaitingInQueue = Boolean(
-    job && (job.status === "QUEUED" || job.status === "DISPATCHED" || job.status === "RETRYING")
+    job && !isStarting && (job.status === "QUEUED" || job.status === "DISPATCHED" || job.status === "RETRYING")
   );
   const shouldProbeHealth = Boolean(
     isWaitingInQueue &&
@@ -116,7 +156,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
   });
 
   const retryMutation = useMutation({
-    mutationFn: () => api.retryResearchJob(jobId),
+    mutationFn: () => api.retryResearchJob(jobId!),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["research-job", jobId] });
       void qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
@@ -125,12 +165,17 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
   });
 
   const cancelMutation = useMutation({
-    mutationFn: () => api.cancelResearchJob(jobId),
+    mutationFn: () => api.cancelResearchJob(jobId!),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["research-job", jobId] });
       void qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
       void qc.invalidateQueries({ queryKey: ["leads"] });
     },
+  });
+
+  const downloadMutation = useMutation({
+    mutationFn: (_companyName: string) => api.downloadReportBlob(jobId!, "pdf"),
+    onSuccess: (pdf, companyName) => saveFile(pdf, `${`${companyName} report`.replace(/[^\p{L}\p{N}]+/gu, "_")}.pdf`),
   });
 
   if (isLoading) {
@@ -151,6 +196,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
   if (!job) return null;
 
   const isTerminal = TERMINAL_JOB_STATUSES.has(job.status);
+  const report = job.report || (isTerminal ? null : findings.data?.report);
   const staleQueueFailure = job.status === "FAILED" && job.current_stage === "WAITING_FOR_WORKER";
   const displayStage = staleQueueFailure ? "FAILED" : job.current_stage;
   const displayError = staleQueueFailure
@@ -158,7 +204,8 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
         ?.replace(/^Queue dispatch delayed \(/, "Research execution failed (")
         .replace(/ Retained safely for automatic retry\.$/, "")
     : job.error_message;
-  const actionError = retryMutation.error || cancelMutation.error;
+  const hasFinalReport = job.status === "COMPLETED" || job.status === "PARTIAL";
+  const actionError = retryMutation.error || cancelMutation.error || downloadMutation.error;
   const queueDegraded = Boolean(health.data && !health.data.research_ready);
 
   return (
@@ -173,7 +220,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
             {job.updated_at ? ` · Last update: ${new Date(job.updated_at).toLocaleString()}` : ""}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        {!isStarting && <div className="flex flex-wrap items-center gap-2">
           {!isTerminal && (
             <button
               type="button"
@@ -188,12 +235,26 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
               <Square className="h-3.5 w-3.5" /> Cancel
             </button>
           )}
+          {hasFinalReport && (
+            <button
+              type="button"
+              onClick={() => downloadMutation.mutate(job.company_name)}
+              disabled={downloadMutation.isPending}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" /> {downloadMutation.isPending ? "Preparing PDF…" : "Download PDF"}
+            </button>
+          )}
           {isTerminal && (
             <button
               type="button"
               onClick={() => retryMutation.mutate()}
               disabled={retryMutation.isPending}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold disabled:opacity-50 ${
+                hasFinalReport
+                  ? "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                  : "border-indigo-600 bg-indigo-600 text-white hover:bg-indigo-700"
+              }`}
             >
               <RotateCcw className="h-3.5 w-3.5" /> Retry Job
             </button>
@@ -204,7 +265,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
           >
             Company Intelligence
           </Link>
-        </div>
+        </div>}
       </div>
 
       {actionError && (
@@ -241,7 +302,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
       <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
           <span className="font-semibold text-slate-800">
-            Status: {job.status}
+            Status: {isStarting ? "STARTING" : job.status}
             {displayStage !== job.status ? ` (${displayStage})` : ""}
           </span>
           <span className="font-mono font-bold text-indigo-700">{job.progress_pct}%</span>
@@ -260,7 +321,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
           />
         </div>
         <div className="flex flex-wrap gap-4 text-[11px] text-slate-500">
-          <span>Created: {new Date(job.created_at).toLocaleString()}</span>
+          {!isStarting && <span>Created: {new Date(job.created_at).toLocaleString()}</span>}
           {job.dispatched_at && <span>Dispatched: {new Date(job.dispatched_at).toLocaleString()}</span>}
           {job.started_at && <span>Started: {new Date(job.started_at).toLocaleString()}</span>}
           {job.completed_at && (
@@ -286,7 +347,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
         <h4 className="mb-2 text-xs font-semibold text-slate-800">Workflow stage tracker</h4>
         <div className="flex flex-wrap gap-1.5">
           {PIPELINE_STAGES.map((stage) => {
-            const st = getStageState(stage.key, job);
+            const st = isStarting ? "pending" : getStageState(stage.key, job);
             return (
               <div
                 key={stage.key}
@@ -314,7 +375,7 @@ export const ResearchProgressPanel: React.FC<ResearchProgressPanelProps> = ({ jo
         </div>
       </div>
 
-      {job.report && <CompanyReport report={job.report} />}
+      {report && <CompanyReport report={report} />}
 
       <details
         className="rounded-xl border border-slate-200 bg-white p-4"

@@ -7,10 +7,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, case, literal, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, bindparam, case, insert, inspect, literal, select, text
+from sqlalchemy.orm import Session, make_transient_to_detached
 
 from app.core.logging import get_logger
+from app.db.base import Base
 from app.db.models import AuditLog, Company, Lead, OutboxEvent, ResearchJob
 from app.schemas.leads import LeadCreate
 from app.services.pipeline.normalization import extract_domain, normalize_company_name, normalize_website_url
@@ -139,6 +140,7 @@ def intake_lead(
     company = _find_matching_company(same_name_companies, domain)
 
     # 2. Create the company if needed (an existing one is reused to preserve research history)
+    new_records: list[Base] = []
     if company is None:
         company = Company(
             id=uuid.uuid4(),
@@ -148,23 +150,50 @@ def intake_lead(
             country=country,
             industry=industry.strip() if industry else None,
         )
-        db.add(company)
-        db.flush()
+        new_records.append(company)
     else:
         if domain and not company.domain:
             company.domain = domain
         if industry and not company.industry:
             company.industry = industry.strip()
 
-    # 3. Lead, job and outbox event (flushed in FK dependency order for PostgreSQL)
+    # 3. Lead, job, outbox event and audit record, parents first
     outcome, audit = _new_intake(
         company, company_name=company_name, norm_url=norm_url, business_email=business_email, country=country, industry=industry,
         notes=notes, source=source, idem_key=idem_key, depth=depth, created_by_user_id=created_by_user_id, request_id=request_id,
     )
-    for saved_together in ([outcome.lead], [outcome.job], [outcome.outbox_event, audit]):
-        db.add_all(saved_together)
-        db.flush()
+    _save_in_one_trip(db, [*new_records, outcome.lead, outcome.job, outcome.outbox_event, audit])
     return outcome
+
+
+def _save_in_one_trip(db: Session, records: Sequence[Base]) -> None:
+    """
+    Insert records of different tables, parents first. PostgreSQL gets one statement, because each trip to Neon is slow.
+
+    PostgreSQL checks foreign keys when the statement ends, so the parents may be part of it.
+    """
+    if db.get_bind().dialect.name != "postgresql":
+        for record in records:
+            db.add(record)
+            db.flush()
+        return
+
+    db.flush()  # sends pending changes to an existing company; no trip when there are none
+    inserts = []
+    for n, record in enumerate(records):
+        values = {}
+        for attr in inspect(type(record)).column_attrs:
+            column = attr.columns[0]
+            if getattr(record, attr.key) is None and column.default is not None:
+                setattr(record, attr.key, column.default.arg(None) if column.default.is_callable else column.default.arg)
+            # Each table has an id, a created_at and so on, so the parameter names need a prefix.
+            values[column] = bindparam(f"r{n}_{column.key}", getattr(record, attr.key), type_=column.type)
+        inserts.append(insert(type(record).__table__).values(values))
+    *parents, last = inserts
+    db.execute(last.add_cte(*(stmt.cte(f"saved_{n}") for n, stmt in enumerate(parents))))
+    for record in records:
+        make_transient_to_detached(record)
+        db.add(record)
 
 
 def _new_intake(

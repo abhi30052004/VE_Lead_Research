@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Download } from "lucide-react";
 import { api } from "../lib/api";
+import { saveFile } from "../lib/saveFile";
 import { CompanyReport } from "../components/CompanyReport";
 
 export const ReportsPage: React.FC = () => {
@@ -44,12 +45,7 @@ export const ReportsPage: React.FC = () => {
       const blob = format === "json"
         ? new Blob([JSON.stringify(preview.data, null, 2)], { type: "application/json" })
         : await api.downloadReportBlob(jobId, format);
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `ve_report_${jobId}.${format === "markdown" ? "md" : format}`;
-      anchor.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      saveFile(blob, `ve_report_${jobId}.${format === "markdown" ? "md" : format}`);
     } catch (error) {
       setDownloadError((error as Error).message);
     }
