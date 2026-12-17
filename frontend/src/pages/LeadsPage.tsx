@@ -4,8 +4,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CheckCircle2,
+  History,
   Plus,
-  Search,
   Upload,
 } from "lucide-react";
 import { api, CsvImportResult, LeadCreateInput, LeadItem } from "../lib/api";
@@ -207,31 +207,35 @@ export const LeadsPage: React.FC = () => {
     }
   };
 
+  const showEmptyState = !shownJobId && !showAddForm && !createMutation.isPending;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Leads & Research</h1>
+          <h1 className="text-2xl font-semibold text-slate-900">Leads & Research</h1>
           <p className="text-sm text-slate-500">Add a lead or import a CSV, then follow the research live.</p>
         </div>
-        <div className="flex items-center gap-2.5">
-          <label className="relative inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-within:ring-2 focus-within:ring-indigo-500">
-            <Upload className="h-4 w-4" />
-            <span>{importMutation.isPending ? "Importing..." : "Import CSV"}</span>
-            <input aria-label="Import CSV" type="file" accept=".csv" disabled={importMutation.isPending} onChange={handleCsvChange} className="absolute inset-0 w-full cursor-pointer opacity-0" data-testid="csv-upload-input" />
-          </label>
-          <button
-            type="button"
-            disabled={createMutation.isPending}
-            onClick={() => setShowAddForm((v) => !v)}
-            aria-expanded={showAddForm && !createMutation.isPending}
-            aria-controls="lead-intake-form"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
-          >
-            <Plus className="h-4 w-4" />
-            Add Lead
-          </button>
-        </div>
+        {!showEmptyState && (
+          <div className="flex items-center gap-2.5">
+            <label className="relative inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-within:ring-2 focus-within:ring-indigo-500">
+              <Upload className="h-4 w-4" />
+              <span>{importMutation.isPending ? "Importing..." : "Import CSV"}</span>
+              <input aria-label="Import CSV" type="file" accept=".csv" disabled={importMutation.isPending} onChange={handleCsvChange} className="absolute inset-0 w-full cursor-pointer opacity-0" data-testid="csv-upload-input" />
+            </label>
+            <button
+              type="button"
+              disabled={createMutation.isPending}
+              onClick={() => setShowAddForm((v) => !v)}
+              aria-expanded={showAddForm && !createMutation.isPending}
+              aria-controls="lead-intake-form"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+            >
+              <Plus className="h-4 w-4" />
+              Add Lead
+            </button>
+          </div>
+        )}
       </div>
 
       {createdLead && (
@@ -342,7 +346,7 @@ export const LeadsPage: React.FC = () => {
               <MaterialSelect
                 id="lead-country"
                 aria-label="Country"
-                value={form.country}
+                value={form.country || ""}
                 onChange={(val) => setForm({ ...form, country: val })}
                 options={[{ value: "", label: "Not known" }, ...COUNTRY_OPTIONS]}
                 className="w-full"
@@ -377,7 +381,7 @@ export const LeadsPage: React.FC = () => {
               <MaterialSelect
                 id="lead-depth"
                 aria-label="Research Depth"
-                value={form.depth}
+                value={form.depth || "standard"}
                 onChange={(val) => setForm({ ...form, depth: val as LeadCreateInput["depth"] })}
                 options={[
                   { value: "quick", label: "Quick" },
@@ -440,14 +444,85 @@ export const LeadsPage: React.FC = () => {
         </div>
       )}
 
-      {!shownJobId && !showAddForm && !createMutation.isPending && (
-        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center shadow-xs">
-          <Search className="mx-auto mb-3 h-7 w-7 text-indigo-500" />
-          <h2 className="text-base font-semibold text-slate-900">Research a new company</h2>
-          <p className="mt-2 text-sm text-slate-500">Add a lead and its progress and report will appear here.</p>
-          <Link to="/history" className="mt-4 inline-block rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-indigo-700 hover:bg-slate-50">
-            View history
-          </Link>
+      {showEmptyState && (
+        <div className="relative overflow-hidden rounded-2xl border border-slate-200/90 bg-white px-6 py-14 text-center shadow-xs">
+          {/* Subtle corner pastel waves */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -left-24 -top-24 h-64 w-64 rounded-full bg-indigo-100/50 blur-2xl"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -bottom-24 -right-24 h-64 w-64 rounded-full bg-violet-100/50 blur-2xl"
+          />
+
+          <div className="relative z-10 mx-auto flex max-w-md flex-col items-center">
+            {/* Folder + Document + Magnifying Glass Illustration */}
+            <svg viewBox="0 0 120 96" className="mb-4 h-24 w-28" aria-hidden="true">
+              <ellipse cx="56" cy="84" rx="38" ry="6" fill="#eef2ff" />
+              <rect x="34" y="14" width="40" height="48" rx="6" fill="#f8fafc" stroke="#cbd5e1" strokeWidth="1.5" />
+              <line x1="42" y1="24" x2="66" y2="24" stroke="#cbd5e1" strokeWidth="2.5" strokeLinecap="round" />
+              <line x1="42" y1="32" x2="62" y2="32" stroke="#e2e8f0" strokeWidth="2.5" strokeLinecap="round" />
+              <line x1="42" y1="40" x2="58" y2="40" stroke="#e2e8f0" strokeWidth="2.5" strokeLinecap="round" />
+              <path
+                d="M22 34 C22 30.7 24.7 28 28 28 H44 L49 34 H78 C81.3 34 84 36.7 84 40 V74 C84 77.3 81.3 80 78 80 H28 C24.7 80 22 77.3 22 74 Z"
+                fill="url(#folderGrad)"
+              />
+              <circle cx="76" cy="52" r="15" fill="#ffffff" fillOpacity="0.88" stroke="#6366f1" strokeWidth="3" />
+              <line x1="87" y1="63" x2="96" y2="72" stroke="#6366f1" strokeWidth="4" strokeLinecap="round" />
+              <line x1="94" y1="22" x2="99" y2="17" stroke="#4f46e5" strokeWidth="2" strokeLinecap="round" />
+              <line x1="99" y1="28" x2="105" y2="26" stroke="#4f46e5" strokeWidth="2" strokeLinecap="round" />
+              <line x1="89" y1="19" x2="91" y2="13" stroke="#4f46e5" strokeWidth="2" strokeLinecap="round" />
+              <defs>
+                <linearGradient id="folderGrad" x1="22" y1="28" x2="84" y2="80" gradientUnits="userSpaceOnUse">
+                  <stop stopColor="#c7d2fe" />
+                  <stop offset="1" stopColor="#a5b4fc" />
+                </linearGradient>
+              </defs>
+            </svg>
+
+            <h2 className="text-lg font-semibold text-slate-900">Research a new company</h2>
+            <p className="mt-1.5 text-sm text-slate-500">Add a lead and its progress and report will appear here.</p>
+
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => setShowAddForm(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-indigo-700"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                <span>Add Lead</span>
+              </button>
+
+              <label className="relative inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-2xs transition hover:bg-slate-50">
+                <Upload className="h-4 w-4" aria-hidden="true" />
+                <span>{importMutation.isPending ? "Importing..." : "Import CSV"}</span>
+                <input
+                  aria-label="Import CSV"
+                  type="file"
+                  accept=".csv"
+                  disabled={importMutation.isPending}
+                  onChange={handleCsvChange}
+                  data-testid="csv-upload-input"
+                  className="absolute inset-0 w-full cursor-pointer opacity-0"
+                />
+              </label>
+            </div>
+
+            <div className="my-5 flex w-48 items-center gap-3 text-xs text-slate-400">
+              <span className="h-px flex-1 bg-slate-200" />
+              <span>or</span>
+              <span className="h-px flex-1 bg-slate-200" />
+            </div>
+
+            <Link
+              to="/history"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-indigo-700 shadow-2xs transition hover:border-indigo-200 hover:bg-indigo-50/50"
+            >
+              <History className="h-4 w-4" aria-hidden="true" />
+              <span>View history</span>
+            </Link>
+          </div>
         </div>
       )}
     </div>

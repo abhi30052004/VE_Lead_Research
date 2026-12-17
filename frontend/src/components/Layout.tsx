@@ -15,6 +15,7 @@ import {
   UserCog,
   Users,
 } from "lucide-react";
+import veLogo from "../assets/ve-logo.png";
 import { leadsQuery, prefetchLeads } from "../lib/leadsQuery";
 import { api } from "../lib/api";
 import { AuthProvider, useAuth, useOptionalAuth } from "../contexts/AuthContext";
@@ -76,9 +77,11 @@ const LayoutContent: React.FC = () => {
       <a href="#main-content" className="skip-link">Skip to content</a>
       <aside data-collapsed={sidebarCollapsed} className="app-sidebar flex w-full shrink-0 flex-col border-b border-slate-200/90 bg-white lg:border-r lg:border-b-0">
         <div className="sidebar-header flex items-center gap-2.5 border-b border-slate-200/80 px-3.5 py-3.5">
-          <div className="sidebar-brand-icon flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-indigo-700 text-white shadow-sm shadow-indigo-600/20">
-            <ShieldCheck className="h-5 w-5" />
-          </div>
+          <img
+            src={veLogo}
+            alt="Virtual Employee"
+            className="sidebar-brand-icon h-9 w-9 shrink-0 rounded-xl object-contain"
+          />
           <div className="sidebar-brand min-w-0 flex-1 overflow-hidden">
             <div className="truncate text-[13.5px] font-bold leading-snug tracking-tight text-slate-900">
               VE Lead Intelligence

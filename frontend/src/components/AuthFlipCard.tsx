@@ -11,7 +11,6 @@ import { FadeContent } from "./reactbits/FadeContent";
 import { RisingInk } from "./reactbits/RisingInk";
 import { SpotlightCard } from "./reactbits/SpotlightCard";
 import { StippleGradient } from "./reactbits/StippleGradient";
-import { TextMorph } from "./reactbits/TextMorph";
 
 export type AuthFlipMode = "login" | "register";
 
@@ -569,29 +568,6 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
                   intro={true}
                   className="text-3xl sm:text-4xl"
                 />
-                <div className="mt-5 font-display text-xl font-normal tracking-[-0.04em] sm:text-2xl">
-                  <TextMorph
-                    words={[
-                      "Company Signals",
-                      "Social Presence",
-                      "Verified Evidence",
-                      "Deep Intelligence",
-                    ]}
-                    textColor="#FAFAFA"
-                    morphColor="#00E5B8"
-                    tint={0.28}
-                    interval={3.2}
-                    duration={1.35}
-                    stagger={0.2}
-                    staggerFrom="start"
-                    travel={0.35}
-                    goo={0.055}
-                    swell={0.008}
-                    softness={0.55}
-                    scale={0.025}
-                    mode="liquid"
-                  />
-                </div>
               </div>
             </div>
           </SpotlightCard>
