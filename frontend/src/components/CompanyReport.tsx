@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   FileSearch,
   Globe,
-  GripVertical,
   Info,
   Landmark,
   Layers,
@@ -197,21 +196,44 @@ function readStoredCollapsed(): boolean {
   }
 }
 
+function CompanyLogo({ domain, sources }: { domain?: string | null; sources: ReportSource[] }) {
+  const [failed, setFailed] = useState(false);
+  let logoOrigin = "";
+  const websiteSource = sources.find((s) => s.source_type === "official_website" && /^https:\/\//i.test(s.url));
+  if (websiteSource) {
+    try {
+      logoOrigin = new URL(websiteSource.url).origin;
+    } catch {
+      logoOrigin = "";
+    }
+  } else if (domain) {
+    const cleanDom = domain.trim().replace(/^https?:\/\//i, "").split("/")[0];
+    if (cleanDom) logoOrigin = `https://${cleanDom}`;
+  }
+
+  if (!logoOrigin || failed) {
+    return <Building2 className="h-5 w-5" aria-hidden="true" />;
+  }
+  return (
+    <img
+      src={`${logoOrigin}/favicon.ico`}
+      alt=""
+      width={28}
+      height={28}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="h-7 w-7 rounded object-contain"
+    />
+  );
+}
+
 export function CompanyReport({ report }: { report: CompanyReportData }) {
   const [activeTab, setActiveTab] = useState<ReportTab>("overview");
-  const [evidenceWidth, setEvidenceWidth] = useState<number>(readStoredWidth);
+  const [evidenceWidth] = useState<number>(readStoredWidth);
   const [isEvidenceCollapsed, setIsEvidenceCollapsed] = useState<boolean>(readStoredCollapsed);
-  const [isResizing, setIsResizing] = useState(false);
   const sources = new Map(report.sources.map((source) => [source.reference, source]));
   const evidence = useRef<SourcesEvidenceHandle>(null);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(EVIDENCE_WIDTH_KEY, String(evidenceWidth));
-    } catch {
-      // Ignore storage failures in restricted contexts.
-    }
-  }, [evidenceWidth]);
 
   useEffect(() => {
     try {
@@ -228,39 +250,6 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
       return;
     }
     evidence.current?.reveal(reference);
-  };
-
-  const handleResizeStart = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    const startX = e.clientX;
-    const startWidth = evidenceWidth;
-    setIsResizing(true);
-
-    const onMouseMove = (moveEvent: MouseEvent) => {
-      // Dragging the divider right shrinks the sidebar and widens the main report.
-      const deltaX = moveEvent.clientX - startX;
-      setEvidenceWidth(clampEvidenceWidth(startWidth - deltaX));
-    };
-
-    const onMouseUp = () => {
-      setIsResizing(false);
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onMouseUp);
-    };
-
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseup", onMouseUp);
-  };
-
-  const handleResizeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      setEvidenceWidth((w) => clampEvidenceWidth(w + 20));
-    } else if (e.key === "ArrowRight") {
-      e.preventDefault();
-      setEvidenceWidth((w) => clampEvidenceWidth(w - 20));
-    }
   };
 
   const cite = (ids: (string | null | undefined)[] = [], type = "") =>
@@ -460,9 +449,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
 
   return (
     <article aria-label="Company Intelligence Report" className="min-w-0">
-      <div
-        className={`flex flex-col gap-5 xl:flex-row xl:items-stretch ${isResizing ? "select-none" : ""}`}
-      >
+      <div className="flex flex-col gap-5 xl:flex-row xl:items-stretch">
         {/* Left Main Bento Report Column */}
         <div className="min-w-0 flex-1 space-y-4">
           {/* Header & Tab Strip Card */}
@@ -470,7 +457,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
             <div className="flex flex-wrap items-start justify-between gap-3 p-4 sm:p-5">
               <div className="flex min-w-0 items-start gap-3">
                 <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-indigo-100 bg-indigo-50 text-indigo-700">
-                  <Building2 className="h-5 w-5" aria-hidden="true" />
+                  <CompanyLogo domain={report.company.domain} sources={report.sources} />
                 </div>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -683,32 +670,6 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
           <p className="text-xs text-slate-500">{report.disclaimer}</p>
         </div>
 
-        {/* Resizable Vertical Divider (Desktop) */}
-        {!isEvidenceCollapsed && (
-          <div
-            role="separator"
-            tabIndex={0}
-            aria-orientation="vertical"
-            aria-label="Resize Research Sources & Evidence sidebar"
-            aria-valuemin={MIN_EVIDENCE_WIDTH}
-            aria-valuemax={MAX_EVIDENCE_WIDTH}
-            aria-valuenow={evidenceWidth}
-            onMouseDown={handleResizeStart}
-            onKeyDown={handleResizeKeyDown}
-            title="Drag to resize panels"
-            className="group relative hidden w-3 -mx-2.5 shrink-0 cursor-col-resize items-center justify-center focus-visible:outline-2 focus-visible:outline-indigo-500 xl:flex"
-          >
-            <div
-              className={`h-full w-0.5 rounded-full transition-colors ${
-                isResizing ? "bg-indigo-500" : "bg-slate-200 group-hover:bg-indigo-400"
-              }`}
-            />
-            <div className="absolute flex h-8 w-4 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-400 shadow-2xs transition group-hover:border-indigo-300 group-hover:text-indigo-600">
-              <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
-            </div>
-          </div>
-        )}
-
         {/* Right Sticky Sidebar: Research Sources & Evidence */}
         <aside
           aria-label="Research Sources & Evidence sidebar"
@@ -717,12 +678,12 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
               ? ({ "--evidence-width": `${evidenceWidth}px` } as React.CSSProperties)
               : undefined
           }
-          className={`min-w-0 shrink-0 self-start xl:sticky xl:top-4 ${
+          className={`min-w-0 shrink-0 self-start transition-[width] duration-300 ease-in-out xl:sticky xl:top-4 ${
             isEvidenceCollapsed ? "w-full xl:w-11" : "w-full xl:w-[var(--evidence-width)]"
           }`}
         >
           {isEvidenceCollapsed ? (
-            <div className="flex items-center justify-between rounded-2xl border border-slate-200/90 bg-white px-3 py-2.5 shadow-xs xl:flex-col xl:justify-start xl:gap-3 xl:px-1.5 xl:py-3">
+            <div className="flex items-center justify-between rounded-2xl border border-slate-200/90 bg-white px-3 py-2.5 shadow-xs transition-opacity duration-300 xl:flex-col xl:justify-start xl:gap-3 xl:px-1.5 xl:py-3">
               <button
                 type="button"
                 onClick={() => setIsEvidenceCollapsed(false)}
@@ -751,8 +712,15 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
             </div>
           )}
 
-          <div className={isEvidenceCollapsed ? "hidden" : ""}>
-            <SourcesEvidence ref={evidence} report={report} />
+          <div
+            aria-hidden={isEvidenceCollapsed}
+            className={`grid transition-[grid-template-rows,opacity] duration-300 ease-in-out ${
+              isEvidenceCollapsed ? "pointer-events-none grid-rows-[0fr] opacity-0" : "grid-rows-[1fr] opacity-100"
+            }`}
+          >
+            <div className="min-h-0 overflow-hidden">
+              <SourcesEvidence ref={evidence} report={report} />
+            </div>
           </div>
         </aside>
       </div>

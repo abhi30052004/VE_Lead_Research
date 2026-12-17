@@ -3,6 +3,7 @@ import { useParams } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ExternalLink, Search } from "lucide-react";
 import { api } from "../lib/api";
+import { MaterialSelect } from "../components/MaterialSelect";
 
 export const EvidenceExplorerPage: React.FC = () => {
   const { jobId: routeJobId } = useParams();
@@ -72,18 +73,16 @@ export const EvidenceExplorerPage: React.FC = () => {
           </p>
         </div>
         {recentJobs.length > 0 && (
-          <select
+          <MaterialSelect
             aria-label="Select research job"
             value={activeJobId}
-            onChange={(e) => setSelectedJobId(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"
-          >
-            {recentJobs.map((j) => (
-              <option key={j.job_id} value={j.job_id}>
-                {j.company_name} ({j.status})
-              </option>
-            ))}
-          </select>
+            onChange={setSelectedJobId}
+            options={recentJobs.map((j) => ({
+              value: j.job_id,
+              label: `${j.company_name} (${j.status})`,
+            }))}
+            className="min-w-[14rem]"
+          />
         )}
       </div>
 
@@ -105,17 +104,18 @@ export const EvidenceExplorerPage: React.FC = () => {
                 className="w-full rounded-lg border border-slate-300 py-2 pr-3 pl-9 text-sm"
               />
             </div>
-            <select
+            <MaterialSelect
               aria-label="Filter by verification status"
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            >
-              <option value="">All statuses</option>
-              <option value="VERIFIED">VERIFIED</option>
-              <option value="PARTIALLY_VERIFIED">PARTIALLY_VERIFIED</option>
-              <option value="UNVERIFIED">UNVERIFIED</option>
-            </select>
+              onChange={setStatusFilter}
+              options={[
+                { value: "", label: "All statuses" },
+                { value: "VERIFIED", label: "VERIFIED" },
+                { value: "PARTIALLY_VERIFIED", label: "PARTIALLY_VERIFIED" },
+                { value: "UNVERIFIED", label: "UNVERIFIED" },
+              ]}
+              className="min-w-[11rem]"
+            />
             <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
               <input
                 type="checkbox"

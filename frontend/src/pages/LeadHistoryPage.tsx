@@ -5,6 +5,7 @@ import { Search } from "lucide-react";
 import { leadsQuery, type LeadQueryGroup, useActiveLeads } from "../lib/leadsQuery";
 import { LeadsSection } from "../components/LeadsSection";
 import { ResearchProgressPanel } from "../components/ResearchProgressPanel";
+import { MaterialSelect } from "../components/MaterialSelect";
 import { useRemoveLead } from "../components/useRemoveLead";
 
 const TASK_GROUP_OPTIONS: { value: LeadQueryGroup; label: string }[] = [
@@ -70,21 +71,16 @@ export const LeadHistoryPage: React.FC = () => {
             className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm"
           />
         </div>
-        <select
+        <MaterialSelect
           aria-label="Filter by task state"
           value={groupFilter}
-          onChange={(e) => {
-            setGroupFilter(e.target.value as LeadQueryGroup);
+          onChange={(val) => {
+            setGroupFilter(val as LeadQueryGroup);
             resetPage();
           }}
-          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-        >
-          {TASK_GROUP_OPTIONS.map((opt) => (
-            <option key={opt.value} value={opt.value}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
+          options={TASK_GROUP_OPTIONS}
+          className="min-w-[11rem]"
+        />
       </div>
 
       {pinnedJobId && (

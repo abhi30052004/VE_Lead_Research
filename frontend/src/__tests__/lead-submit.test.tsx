@@ -98,15 +98,18 @@ describe("Lead lists", () => {
     expect(screen.getAllByRole("table")).toHaveLength(1);
 
     const stateSelect = screen.getByLabelText("Filter by task state");
-    fireEvent.change(stateSelect, { target: { value: "finished" } });
+    fireEvent.click(stateSelect);
+    fireEvent.click(screen.getByRole("option", { name: "Completed" }));
     await waitFor(() => expect(screen.queryByText("Broken Ltd")).not.toBeInTheDocument());
     expect(screen.getByText("Done Ltd")).toBeInTheDocument();
 
-    fireEvent.change(stateSelect, { target: { value: "failed" } });
+    fireEvent.click(stateSelect);
+    fireEvent.click(screen.getByRole("option", { name: "Failed" }));
     expect(await screen.findByText("Broken Ltd")).toBeInTheDocument();
     expect(screen.queryByText("Done Ltd")).not.toBeInTheDocument();
 
-    fireEvent.change(stateSelect, { target: { value: "active" } });
+    fireEvent.click(stateSelect);
+    fireEvent.click(screen.getByRole("option", { name: "In Progress" }));
     expect(await screen.findByText("Busy Ltd")).toBeInTheDocument();
     expect(screen.queryByText("Broken Ltd")).not.toBeInTheDocument();
   });

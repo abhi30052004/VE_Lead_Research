@@ -11,6 +11,7 @@ import {
 import { api, CsvImportResult, LeadCreateInput, LeadItem } from "../lib/api";
 import { LEADS_PAGE_SIZE, leadGroup, leadsQuery } from "../lib/leadsQuery";
 import { ResearchProgressPanel } from "../components/ResearchProgressPanel";
+import { MaterialSelect } from "../components/MaterialSelect";
 
 const COUNTRY_OPTIONS: { value: string; label: string }[] = [
   { value: "WORLDWIDE", label: "Worldwide / Global" },
@@ -314,20 +315,14 @@ export const LeadsPage: React.FC = () => {
               <label htmlFor="lead-country" className="mb-1 block text-xs font-medium text-slate-700">
                 Country <span className="font-normal text-slate-500">(optional, improves matching)</span>
               </label>
-              <select
+              <MaterialSelect
                 id="lead-country"
                 aria-label="Country"
                 value={form.country}
-                onChange={(e) => setForm({ ...form, country: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-              >
-                <option value="">Not known</option>
-                {COUNTRY_OPTIONS.map((c) => (
-                  <option key={c.value} value={c.value}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setForm({ ...form, country: val })}
+                options={[{ value: "", label: "Not known" }, ...COUNTRY_OPTIONS]}
+                className="w-full"
+              />
             </div>
             <div>
               <label htmlFor="lead-website" className="mb-1 block text-xs font-medium text-slate-700">Website (optional — auto-discovered if blank)</label>
@@ -341,33 +336,32 @@ export const LeadsPage: React.FC = () => {
             </div>
             <div>
               <label htmlFor="lead-industry" className="mb-1 block text-xs font-medium text-slate-700">Industry</label>
-              <select
+              <MaterialSelect
                 id="lead-industry"
                 aria-label="Industry"
                 value={form.industry || ""}
-                onChange={(e) => setForm({ ...form, industry: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-              >
-                <option value="">Select industry (optional)</option>
-                {INDUSTRY_OPTIONS.map((ind) => (
-                  <option key={ind} value={ind}>
-                    {ind}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setForm({ ...form, industry: val })}
+                options={[
+                  { value: "", label: "Select industry (optional)" },
+                  ...INDUSTRY_OPTIONS.map((ind) => ({ value: ind, label: ind })),
+                ]}
+                className="w-full"
+              />
             </div>
             <div>
               <label htmlFor="lead-depth" className="mb-1 block text-xs font-medium text-slate-700">Research Depth</label>
-              <select
+              <MaterialSelect
                 id="lead-depth"
+                aria-label="Research Depth"
                 value={form.depth}
-                onChange={(e) => setForm({ ...form, depth: e.target.value as LeadCreateInput["depth"] })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              >
-                <option value="quick">Quick</option>
-                <option value="standard">Standard</option>
-                <option value="deep">Deep</option>
-              </select>
+                onChange={(val) => setForm({ ...form, depth: val as LeadCreateInput["depth"] })}
+                options={[
+                  { value: "quick", label: "Quick" },
+                  { value: "standard", label: "Standard" },
+                  { value: "deep", label: "Deep" },
+                ]}
+                className="w-full"
+              />
             </div>
           </div>
           <div>

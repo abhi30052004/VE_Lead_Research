@@ -6,6 +6,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { api, type CompanyReportData, type ReportFinding, type ReportSource, type SourceActivity, type EvidenceItem } from "../lib/api";
 import { InlineLoader } from "./InlineLoader";
+import { MaterialSelect } from "./MaterialSelect";
 import { Dialog } from "./Dialog";
 import { CountUp } from "./reactbits/CountUp";
 
@@ -38,6 +39,8 @@ const categoryIcons: Record<string, LucideIcon> = {
 const iconSites: Record<string, string> = {
   gleif: "https://www.gleif.org", gdelt: "https://www.gdeltproject.org", wikidata: "https://www.wikidata.org",
   wikipedia: "https://en.wikipedia.org", tavily: "https://tavily.com", duckduckgo: "https://duckduckgo.com",
+  instagram: "https://www.instagram.com", linkedin: "https://www.linkedin.com", facebook: "https://www.facebook.com",
+  x: "https://x.com", twitter: "https://x.com", youtube: "https://www.youtube.com", github: "https://github.com",
 };
 const filters = [
   ["all", "All"], ["success", "Success"], ["restricted", "Restricted"],
@@ -76,8 +79,80 @@ function SourceLink({ source, label }: { source: ReportSource; label?: string })
   );
 }
 
-function SourceIcon({ url, category }: { url?: string; category: string }) {
+function BrandSvgIcon({ brand }: { brand: string }) {
+  if (brand === "instagram") {
+    return (
+      <svg aria-hidden viewBox="0 0 24 24" className="size-5 shrink-0 rounded" fill="none">
+        <defs>
+          <linearGradient id="ig-grad" x1="0%" y1="100%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="#f58529" />
+            <stop offset="50%" stopColor="#dd2a7b" />
+            <stop offset="100%" stopColor="#515bd4" />
+          </linearGradient>
+        </defs>
+        <rect x="2" y="2" width="20" height="20" rx="5.5" fill="url(#ig-grad)" />
+        <rect x="6.5" y="6.5" width="11" height="11" rx="3.2" stroke="#fff" strokeWidth="1.8" />
+        <circle cx="12" cy="12" r="2.7" stroke="#fff" strokeWidth="1.8" />
+        <circle cx="15.8" cy="8.2" r="1" fill="#fff" />
+      </svg>
+    );
+  }
+  if (brand === "linkedin") {
+    return (
+      <svg aria-hidden viewBox="0 0 24 24" className="size-5 shrink-0 rounded">
+        <rect x="2" y="2" width="20" height="20" rx="4" fill="#0A66C2" />
+        <path fill="#fff" d="M7.5 9.8h2.2v7.2H7.5V9.8zm1.1-3.5a1.3 1.3 0 1 1 0 2.6 1.3 1.3 0 0 1 0-2.6zm3.1 3.5h2.1v1h.03c.3-.56 1.02-1.15 2.1-1.15 2.25 0 2.67 1.48 2.67 3.4V17h-2.2v-3.48c0-.83-.02-1.9-1.16-1.9-1.16 0-1.34.9-1.34 1.84V17h-2.2V9.8z" />
+      </svg>
+    );
+  }
+  if (brand === "facebook") {
+    return (
+      <svg aria-hidden viewBox="0 0 24 24" className="size-5 shrink-0 rounded">
+        <rect x="2" y="2" width="20" height="20" rx="4" fill="#1877F2" />
+        <path fill="#fff" d="M15.1 12.8l.4-2.6h-2.5V8.5c0-.7.35-1.4 1.46-1.4h1.13V4.9s-1.02-.17-2-.17c-2.05 0-3.39 1.24-3.39 3.49v1.98H8v2.6h2.2V19h2.8v-6.2h2.1z" />
+      </svg>
+    );
+  }
+  if (brand === "x" || brand === "twitter") {
+    return (
+      <svg aria-hidden viewBox="0 0 24 24" className="size-5 shrink-0 rounded">
+        <rect x="2" y="2" width="20" height="20" rx="4" fill="#0F172A" />
+        <path fill="#fff" d="M16.9 6.5h2l-4.4 5 5.2 6.8h-4l-3.2-4.1-3.6 4.1h-2l4.7-5.4-4.9-6.4h4.1l2.9 3.8 3.2-3.8zm-.7 10.6h1.1L9.6 7.6H8.4l7.8 9.5z" />
+      </svg>
+    );
+  }
+  if (brand === "youtube") {
+    return (
+      <svg aria-hidden viewBox="0 0 24 24" className="size-5 shrink-0 rounded">
+        <rect x="2" y="4.5" width="20" height="15" rx="4" fill="#FF0000" />
+        <path fill="#fff" d="M10 9.2l5.5 2.8L10 14.8V9.2z" />
+      </svg>
+    );
+  }
+  return null;
+}
+
+function detectBrand(url?: string, sourceKey?: string): string | null {
+  const k = (sourceKey || "").toLowerCase();
+  if (k === "instagram" || k === "linkedin" || k === "facebook" || k === "x" || k === "twitter" || k === "youtube") return k;
+  if (!url) return null;
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+    if (host === "instagram.com" || host.endsWith(".instagram.com")) return "instagram";
+    if (host === "linkedin.com" || host.endsWith(".linkedin.com")) return "linkedin";
+    if (host === "facebook.com" || host.endsWith(".facebook.com")) return "facebook";
+    if (host === "x.com" || host === "twitter.com" || host.endsWith(".x.com") || host.endsWith(".twitter.com")) return "x";
+    if (host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be") return "youtube";
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function SourceIcon({ url, category, sourceKey }: { url?: string; category: string; sourceKey?: string }) {
   const [failedUrl, setFailedUrl] = useState("");
+  const brand = detectBrand(url, sourceKey);
+  if (brand) return <BrandSvgIcon brand={brand} />;
   const Fallback = categoryIcons[category] ?? Globe;
   let httpsOrigin = "";
   if (url) {
@@ -216,7 +291,7 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
   };
 
   return (
-    <section ref={container} aria-labelledby="sources-evidence-heading" className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4">
+    <section ref={container} aria-labelledby="sources-evidence-heading" className="max-h-[calc(100vh-5rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-3 sm:p-4">
       <div className="flex items-center gap-2.5">
         <ShieldCheck aria-hidden className="size-5 shrink-0 text-emerald-700" />
         <div className="min-w-0">
@@ -269,10 +344,16 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
           </div>
         )}
         <div className="flex flex-wrap gap-2 sm:ml-auto">
-          <select aria-label="Category" value={category} onChange={(event) => setCategory(event.target.value)} className={fieldClass}>
-            <option value="">All categories</option>
-            {categories.map((name) => <option key={name}>{name}</option>)}
-          </select>
+          <MaterialSelect
+            aria-label="Category"
+            value={category}
+            onChange={setCategory}
+            options={[
+              { value: "", label: "All categories" },
+              ...categories.map((name) => ({ value: name, label: name })),
+            ]}
+            className="min-w-[10.5rem]"
+          />
           <input type="search" aria-label="Search sources" placeholder="Search sources" value={search} onChange={(event) => setSearch(event.target.value)} className={`${fieldClass} w-40`} />
         </div>
       </div>
@@ -288,7 +369,7 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
           <li key={`${row.category}-${row.source}`}>
             <details className="group rounded-xl border border-slate-200" onToggle={onToggle}>
               <summary className="flex cursor-pointer list-none items-center gap-3 rounded-xl px-3 py-2.5 hover:bg-slate-50 [&::-webkit-details-marker]:hidden">
-                <SourceIcon url={(row.key && iconSites[row.key]) || row.sources[0]?.url} category={row.category} />
+                <SourceIcon url={(row.key && iconSites[row.key]) || row.sources[0]?.url} category={row.category} sourceKey={row.key} />
                 <span className="min-w-0 flex-1">
                   <span className="block break-words text-sm font-semibold text-slate-900">{row.source}</span>
                   <span className="block text-xs text-slate-600">{row.method || row.category}</span>

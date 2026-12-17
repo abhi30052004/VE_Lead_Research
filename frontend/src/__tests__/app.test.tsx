@@ -84,8 +84,10 @@ describe("VE Lead Research Frontend", () => {
     // Open Add Lead form and submit without optional business_email using Country & Industry dropdowns
     fireEvent.click(screen.getByRole("button", { name: /Add Lead/i }));
     fireEvent.change(screen.getByPlaceholderText("Acme Systems Ltd"), { target: { value: "Beta Corp" } });
-    fireEvent.change(screen.getByLabelText("Country"), { target: { value: "WORLDWIDE" } });
-    fireEvent.change(screen.getByLabelText("Industry"), { target: { value: "Software / SaaS" } });
+    fireEvent.click(screen.getByLabelText("Country"));
+    fireEvent.click(screen.getByRole("option", { name: "Worldwide / Global" }));
+    fireEvent.click(screen.getByLabelText("Industry"));
+    fireEvent.click(screen.getByRole("option", { name: "Software / SaaS" }));
     fireEvent.click(screen.getByRole("button", { name: /Create & Start Research/i }));
 
     await waitFor(() =>
@@ -423,9 +425,12 @@ describe("VE Lead Research Frontend", () => {
 
     renderWithProviders(<ReportsPage />);
     expect(await screen.findByText("Export Co")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /PDF/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Markdown/i }));
-    fireEvent.click(screen.getByRole("button", { name: /JSON/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Download/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "PDF" }));
+    fireEvent.click(screen.getByRole("button", { name: /Download/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "DOC" }));
+    fireEvent.click(screen.getByRole("button", { name: /Download/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "MD" }));
     await waitFor(() => expect(blobSpy).toHaveBeenCalledTimes(2));
   });
 
