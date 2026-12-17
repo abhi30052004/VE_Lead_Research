@@ -679,6 +679,7 @@ html.dark .skip-link {
 }
 
 html.dark .bg-white,
+html.dark .bg-white\/80,
 html.dark .bg-white\/90 {
   background-color: rgba(18, 20, 27, 0.92) !important;
   backdrop-filter: blur(10px);
@@ -803,7 +804,8 @@ html.dark .border-emerald-200\/80 {
   border-color: rgba(16, 185, 129, 0.3) !important;
 }
 
-html.dark .bg-amber-50 {
+html.dark .bg-amber-50,
+html.dark .bg-amber-100\/80 {
   background-color: rgba(245, 158, 11, 0.14) !important;
 }
 

@@ -329,23 +329,23 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
         <p className="mt-3 text-sm text-slate-600">Source attempts were not recorded for this run.</p>
       )}
 
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+      <div className="mt-3 space-y-2">
         {checked.length > 0 && (
-          <div role="group" aria-label="Filter by result" className="flex flex-wrap gap-1">
+          <div role="group" aria-label="Filter by result" className="flex flex-nowrap items-center gap-0.5 overflow-x-auto">
             {filters.map(([key, label]) => (
               <button
                 key={key}
                 type="button"
                 aria-pressed={filter === key}
                 onClick={() => setFilter(key)}
-                className={`rounded-full px-3 py-1.5 text-sm ${filter === key ? "bg-slate-100 font-semibold text-slate-900" : "text-slate-600 hover:bg-slate-50"}`}
+                className={`shrink-0 whitespace-nowrap rounded-full px-2 py-1 text-[11px] transition ${filter === key ? "bg-slate-100 font-semibold text-slate-900" : "text-slate-600 hover:bg-slate-50"}`}
               >
                 {label}
               </button>
             ))}
           </div>
         )}
-        <div className="flex flex-wrap gap-2 sm:ml-auto">
+        <div className="grid grid-cols-2 gap-2">
           <MaterialSelect
             aria-label="Category"
             value={category}
@@ -354,9 +354,16 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
               { value: "", label: "All categories" },
               ...categories.map((name) => ({ value: name, label: name })),
             ]}
-            className="min-w-[10.5rem]"
+            className="w-full min-w-0"
           />
-          <input type="search" aria-label="Search sources" placeholder="Search sources" value={search} onChange={(event) => setSearch(event.target.value)} className={`${fieldClass} w-40`} />
+          <input
+            type="search"
+            aria-label="Search sources"
+            placeholder="Search sources"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            className={`${fieldClass} w-full min-w-0`}
+          />
         </div>
       </div>
 
