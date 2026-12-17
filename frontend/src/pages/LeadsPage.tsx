@@ -130,6 +130,7 @@ export const LeadsPage: React.FC = () => {
   const [shownJobId, setShownJobId] = useState<string | null>(initialJobId);
   const [showAddForm, setShowAddForm] = useState(false);
   const [createdLead, setCreatedLead] = useState<LeadItem | null>(null);
+  const [bannerFading, setBannerFading] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const scrollToPanel = useRef(false);
   const [csvResult, setCsvResult] = useState<CsvImportResult | null>(null);
@@ -145,7 +146,10 @@ export const LeadsPage: React.FC = () => {
 
   const createMutation = useMutation({
     mutationFn: (payload: LeadCreateInput) => api.createLead(payload),
-    onMutate: () => setCreatedLead(null),
+    onMutate: () => {
+      setCreatedLead(null);
+      setBannerFading(false);
+    },
     onSuccess: (lead) => {
       setCreatedLead(lead);
       if (lead.latest_job_id) {
@@ -171,6 +175,21 @@ export const LeadsPage: React.FC = () => {
       setShownJobId(paramJob);
     }
   }, [routeJobId, searchParams]);
+
+  // Auto-dismiss the submission banner once smoothly after 4 seconds.
+  useEffect(() => {
+    if (!createdLead) return;
+    setBannerFading(false);
+    const fadeTimer = window.setTimeout(() => setBannerFading(true), 3500);
+    const clearTimer = window.setTimeout(() => {
+      setCreatedLead(null);
+      setBannerFading(false);
+    }, 4000);
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [createdLead]);
 
   // The report opens above the list, so bring it into view when a row further down opens it.
   useEffect(() => {
@@ -241,8 +260,9 @@ export const LeadsPage: React.FC = () => {
       {createdLead && (
         <div
           role="status"
-          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm ${createdLead.deduplicated ? "border-amber-200 bg-amber-50 text-amber-900" : "border-emerald-200 bg-emerald-50 text-emerald-900"
-            }`}
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm transition-all duration-500 ${
+            bannerFading ? "pointer-events-none -translate-y-1 opacity-0" : "translate-y-0 opacity-100"
+          } ${createdLead.deduplicated ? "border-amber-200 bg-amber-50 text-amber-900" : "border-emerald-200 bg-emerald-50 text-emerald-900"}`}
         >
           <div className="flex items-center gap-2">
             {createdLead.deduplicated ? (
@@ -253,30 +273,13 @@ export const LeadsPage: React.FC = () => {
             {createdLead.deduplicated ? (
               <span>
                 <b>{createdLead.company_name}</b> ({createdLead.country}) already exists — no new research was started. Latest job status:{" "}
-                <b>{createdLead.latest_job_status || createdLead.status}</b>. Open it to view or retry.
+                <b>{createdLead.latest_job_status || createdLead.status}</b>.
               </span>
             ) : (
               <span>
                 Lead <b>{createdLead.company_name}</b> accepted — research job status: <b>{createdLead.latest_job_status || createdLead.status}</b>.
               </span>
             )}
-          </div>
-          <div className="flex items-center gap-3 text-xs font-semibold">
-            {createdLead.latest_job_id && (
-              <button
-                type="button"
-                onClick={() => setShownJobId(createdLead.latest_job_id || null)}
-                className="text-indigo-700 hover:underline"
-              >
-                {createdLead.deduplicated ? "Open existing job" : "View Progress"}
-              </button>
-            )}
-            <Link
-              to={`/companies/${createdLead.company_id}${createdLead.latest_job_id ? `?job_id=${createdLead.latest_job_id}` : ""}`}
-              className="text-emerald-800 hover:underline"
-            >
-              Company Intelligence
-            </Link>
           </div>
         </div>
       )}
