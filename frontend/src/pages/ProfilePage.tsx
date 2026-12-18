@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../contexts/AuthContext";
+import { Dialog } from "../components/Dialog";
 import { PasswordStrengthMeter } from "../components/PasswordStrengthMeter";
 
 type ProfileTab = "profile" | "security" | "about";
@@ -52,6 +53,7 @@ export const ProfilePage: React.FC = () => {
   const [showPasswords, setShowPasswords] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
   const [passwordMsg, setPasswordMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [confirmLogout, setConfirmLogout] = useState(false);
 
   if (!user) return null;
 
@@ -169,7 +171,7 @@ export const ProfilePage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={logout}
+                onClick={() => setConfirmLogout(true)}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
               >
                 <LogOut className="h-3.5 w-3.5" />
@@ -466,6 +468,37 @@ export const ProfilePage: React.FC = () => {
           )}
         </div>
       </div>
+      {confirmLogout && (
+        <Dialog titleId="profile-logout-dialog-title" onClose={() => setConfirmLogout(false)}>
+          <div className="space-y-4">
+            <h2 id="profile-logout-dialog-title" className="text-base font-semibold text-slate-900">
+              Confirm Sign Out
+            </h2>
+            <p className="text-sm text-slate-600">
+              Are you sure you want to sign out of your workspace session?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmLogout(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmLogout(false);
+                  logout();
+                }}
+                className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700"
+              >
+                Confirm Logout
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 };

@@ -282,8 +282,10 @@ describe("VE Lead Research Frontend", () => {
     expect(getAuthToken()).toBe("");
     expect(getCsrfToken()).toBe("csrf_test_123");
 
-    // Return to login while the revocation request is still pending.
+    // Return to login after confirming logout while the revocation request is still pending.
     fireEvent.click(screen.getByRole("button", { name: /Logout/i }));
+    expect(screen.getByRole("heading", { name: /Confirm Sign Out/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Confirm Logout/i }));
     await waitFor(() => expect(logoutSpy).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(/AI-Powered Lead Research & Verification/i)).toBeInTheDocument();
     expect(getCsrfToken()).toBe("");

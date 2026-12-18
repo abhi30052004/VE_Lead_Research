@@ -20,6 +20,7 @@ import { leadsQuery, prefetchLeads } from "../lib/leadsQuery";
 import { api } from "../lib/api";
 import { AuthProvider, useAuth, useOptionalAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
+import { Dialog } from "./Dialog";
 import { LoginScreen } from "./LoginScreen";
 import { StippleGradient } from "./reactbits/StippleGradient";
 
@@ -38,13 +39,14 @@ const LayoutContent: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
   const [menuOpen, setMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
 
   const handleAuthenticated = () => {
     navigate("/");
   };
 
   const handleLogout = () => {
-    logout();
+    setConfirmLogout(true);
   };
 
   const prefetchRoute = (to: string) => {
@@ -142,46 +144,82 @@ const LayoutContent: React.FC = () => {
               )}
             </nav>
 
-            <div className="sidebar-footer flex items-center justify-between gap-3 border-t border-slate-200/80 bg-slate-50/60 p-3 lg:block lg:space-y-2.5">
-              <NavLink
-                to="/profile"
-                aria-label="Profile"
-                title={sidebarCollapsed ? "Profile" : undefined}
-                onClick={() => setMenuOpen(false)}
-                className={({ isActive }) =>
-                  `sidebar-user flex min-w-0 items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-xs transition ${isActive
-                    ? "border-indigo-300 bg-indigo-50/70 text-indigo-900"
-                    : "border-slate-200/70 bg-white text-slate-700 hover:border-slate-300"
-                  }`
-                }
-              >
-                <span className="truncate font-semibold">{me ? me.full_name : "Loading..."}</span>
-                {me && (
-                  <span className="shrink-0 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-700">
-                    {me.role}
-                  </span>
-                )}
-              </NavLink>
-              <div className="sidebar-actions flex gap-2">
-                <button
-                  type="button"
-                  aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-                  title={theme === "dark" ? "Light mode" : "Dark mode"}
-                  onClick={toggleTheme}
-                  className="theme-toggle-btn flex items-center justify-center rounded-lg border border-slate-200/80 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
+            <div className="sidebar-footer border-t border-slate-200/80 p-3 dark:border-white/[0.07]">
+              <div className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-slate-50/80 p-1.5 shadow-sm transition-colors dark:border-white/[0.08] dark:bg-white/[0.03] lg:block">
+                <NavLink
+                  to="/profile"
+                  aria-label="Profile"
+                  title={sidebarCollapsed ? (me ? `${me.full_name} (${me.role})` : "Profile") : "View profile"}
+                  onClick={() => setMenuOpen(false)}
+                  className={({ isActive }) =>
+                    `sidebar-user group flex min-w-0 items-center gap-2.5 rounded-xl px-2 py-1.5 transition-all ${
+                      isActive
+                        ? "bg-teal-500/10 text-teal-900 ring-1 ring-teal-500/30 dark:bg-[#00C4A7]/10 dark:text-white dark:ring-[#00C4A7]/30"
+                        : "text-slate-700 hover:bg-white/90 dark:text-slate-200 dark:hover:bg-white/[0.05]"
+                    }`
+                  }
                 >
-                  {theme === "dark" ? <Sun className="h-3.5 w-3.5 text-amber-400" /> : <Moon className="h-3.5 w-3.5 text-indigo-600" />}
-                </button>
-                <button
-                  type="button"
-                  aria-label="Logout"
-                  title="Logout"
-                  onClick={handleLogout}
-                  className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-200/80 bg-rose-50/80 px-2.5 py-1.5 text-xs font-medium text-rose-700 transition hover:bg-rose-100"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  <span className="sidebar-label">Logout</span>
-                </button>
+                  <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#00C4A7] to-indigo-600 text-[11px] font-bold tracking-tight text-white shadow-sm ring-1 ring-white/20">
+                    {me?.full_name
+                      ? me.full_name
+                          .trim()
+                          .split(/\s+/)
+                          .slice(0, 2)
+                          .map((part) => part[0]?.toUpperCase() ?? "")
+                          .join("")
+                      : "VE"}
+                    <span
+                      aria-hidden="true"
+                      className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-400 dark:border-[#12141b]"
+                    />
+                  </div>
+                  <div className="sidebar-label min-w-0 flex-1">
+                    <div className="truncate text-xs font-semibold leading-tight text-slate-900 dark:text-slate-100">
+                      {me ? me.full_name : "Loading..."}
+                    </div>
+                    <div className="mt-0.5 flex items-center gap-1.5">
+                      <span className="inline-block rounded bg-teal-500/10 px-1.5 py-px text-[9px] font-semibold uppercase tracking-wider text-teal-700 dark:bg-[#00C4A7]/15 dark:text-[#00E5B8]">
+                        {me ? me.role : "USER"}
+                      </span>
+                      <span className="truncate text-[10px] text-slate-400 transition-colors group-hover:text-slate-600 dark:text-slate-500 dark:group-hover:text-slate-300">
+                        Account
+                      </span>
+                    </div>
+                  </div>
+                </NavLink>
+
+                <div className="sidebar-actions flex items-center gap-1 lg:mt-1.5 lg:border-t lg:border-slate-200/70 lg:pt-1.5 lg:dark:border-white/[0.06]">
+                  <button
+                    type="button"
+                    aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+                    title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+                    onClick={toggleTheme}
+                    className="theme-toggle-btn flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-slate-600 transition-all hover:bg-white hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/[0.07] dark:hover:text-slate-100 lg:flex-1"
+                  >
+                    {theme === "dark" ? (
+                      <>
+                        <Sun className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                        <span className="sidebar-label">Light</span>
+                      </>
+                    ) : (
+                      <>
+                        <Moon className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                        <span className="sidebar-label">Dark</span>
+                      </>
+                    )}
+                  </button>
+                  <span aria-hidden="true" className="hidden h-3.5 w-px bg-slate-200/80 dark:bg-white/[0.08] lg:block" />
+                  <button
+                    type="button"
+                    aria-label="Logout"
+                    title="Logout"
+                    onClick={handleLogout}
+                    className="flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-slate-600 transition-all hover:bg-rose-500/10 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-500/15 dark:hover:text-rose-400 lg:flex-1"
+                  >
+                    <LogOut className="h-3.5 w-3.5 shrink-0" />
+                    <span className="sidebar-label">Logout</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -200,6 +238,37 @@ const LayoutContent: React.FC = () => {
           <Outlet />
         </Suspense>
       </main>
+      {confirmLogout && (
+        <Dialog titleId="logout-confirm-dialog-title" onClose={() => setConfirmLogout(false)}>
+          <div className="space-y-4">
+            <h2 id="logout-confirm-dialog-title" className="text-base font-semibold text-slate-900">
+              Confirm Sign Out
+            </h2>
+            <p className="text-sm text-slate-600">
+              Are you sure you want to sign out of your workspace session?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmLogout(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmLogout(false);
+                  logout();
+                }}
+                className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700"
+              >
+                Confirm Logout
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 };

@@ -207,6 +207,75 @@ def update_lead(
     return ok_response(_serialize_lead(*row, include_contact=True), request_id=get_request_id(request))
 
 
+@router.delete("")
+def delete_all_leads(
+    request: Request,
+    user: User = Depends(require_role("analyst")),
+    db: Session = Depends(get_db),
+):
+    """Remove all leads visible to the user, their scoped research jobs, and orphaned companies."""
+    unrestricted = can_access_all_records(user)
+    leads_stmt = select(Lead.id, Lead.company_id)
+    if not unrestricted:
+        leads_stmt = leads_stmt.where(Lead.created_by_user_id == user.id)
+    lead_rows = list(db.execute(leads_stmt).all())
+    if not lead_rows:
+        return ok_response(
+            {"deleted": True, "deleted_lead_count": 0, "deleted_job_count": 0, "deleted_company_count": 0},
+            request_id=get_request_id(request),
+        )
+
+    lead_ids = [lid for lid, _ in lead_rows]
+    company_ids = list({cid for _, cid in lead_rows if cid is not None})
+
+    jobs_stmt = select(ResearchJob.id).where(ResearchJob.lead_id.in_(lead_ids))
+    if not unrestricted:
+        jobs_stmt = jobs_stmt.where(ResearchJob.created_by_user_id == user.id)
+    job_ids = list(db.scalars(jobs_stmt).all())
+    if unrestricted and company_ids:
+        company_job_ids = list(db.scalars(select(ResearchJob.id).where(ResearchJob.company_id.in_(company_ids))).all())
+        job_ids = list({*job_ids, *company_job_ids})
+
+    if job_ids:
+        db.execute(delete(ResearchJob).where(ResearchJob.id.in_(job_ids)))
+    db.execute(delete(Lead).where(Lead.id.in_(lead_ids)))
+
+    orphan_company_ids: list[uuid.UUID] = []
+    if company_ids:
+        remaining_lead_cids = set(db.scalars(select(Lead.company_id).where(Lead.company_id.in_(company_ids))).all())
+        remaining_job_cids = set(db.scalars(select(ResearchJob.company_id).where(ResearchJob.company_id.in_(company_ids))).all())
+        orphan_company_ids = [cid for cid in company_ids if cid not in remaining_lead_cids and cid not in remaining_job_cids]
+        if orphan_company_ids:
+            db.execute(delete(Company).where(Company.id.in_(orphan_company_ids)))
+
+    db.add(
+        AuditLog(
+            user_id=user.id,
+            actor=user.email,
+            action="LEADS_BULK_DELETED",
+            target_type="lead",
+            target_id="all",
+            detail={
+                "deleted_lead_count": len(lead_ids),
+                "deleted_job_count": len(job_ids),
+                "deleted_company_count": len(orphan_company_ids),
+            },
+            request_id=get_request_id(request),
+        )
+    )
+    db.commit()
+    db.expire_all()
+    return ok_response(
+        {
+            "deleted": True,
+            "deleted_lead_count": len(lead_ids),
+            "deleted_job_count": len(job_ids),
+            "deleted_company_count": len(orphan_company_ids),
+        },
+        request_id=get_request_id(request),
+    )
+
+
 @router.delete("/{lead_id}")
 def delete_lead(
     lead_id: uuid.UUID,

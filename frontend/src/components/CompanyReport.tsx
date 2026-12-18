@@ -216,6 +216,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
     if (isEvidenceCollapsed) {
       setIsEvidenceCollapsed(false);
       window.requestAnimationFrame(() => evidence.current?.reveal(reference));
+      window.setTimeout(() => evidence.current?.reveal(reference), 320);
       return;
     }
     evidence.current?.reveal(reference);

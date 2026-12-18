@@ -105,7 +105,7 @@ export const LeadsSection: React.FC<LeadsSectionProps> = ({
                         <div className="inline-flex items-center justify-end gap-2 whitespace-nowrap">
                           <Link
                             to={`/companies/${lead.company_id}${lead.latest_job_id ? `?job_id=${lead.latest_job_id}` : ""}`}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200/80 bg-indigo-50/40 px-3 py-1.5 text-xs font-medium text-indigo-600 transition hover:border-indigo-300 hover:bg-indigo-50"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200/80 bg-indigo-50/40 px-3 py-1.5 text-xs font-medium text-indigo-600 transition-all duration-150 hover:-translate-y-0.5 hover:border-indigo-300 hover:bg-indigo-50 hover:shadow-sm"
                           >
                             <BarChart2 className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>Intelligence</span>
@@ -115,7 +115,7 @@ export const LeadsSection: React.FC<LeadsSectionProps> = ({
                               type="button"
                               aria-expanded={isExpanded}
                               onClick={() => onToggle(isExpanded ? null : lead.latest_job_id)}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200/80 bg-indigo-50/40 px-3 py-1.5 text-xs font-medium text-indigo-600 transition hover:border-indigo-300 hover:bg-indigo-50"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200/80 bg-indigo-50/40 px-3 py-1.5 text-xs font-medium text-indigo-600 transition-all duration-150 hover:-translate-y-0.5 hover:border-indigo-300 hover:bg-indigo-50 hover:shadow-sm"
                             >
                               <SquareActivity className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>Progress</span>
@@ -130,7 +130,7 @@ export const LeadsSection: React.FC<LeadsSectionProps> = ({
                             type="button"
                             onClick={() => onRemove(lead)}
                             aria-label={`Remove ${lead.company_name}`}
-                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 hover:text-rose-800"
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-rose-600 transition-all duration-150 hover:-translate-y-0.5 hover:bg-rose-50 hover:text-rose-800"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                             Remove

@@ -239,7 +239,7 @@ export function SourcesEvidence({ report, ref }: { report: CompanyReportData; re
       const card = entry?.closest("details");
       if (!entry || !card) return;
       card.open = true;
-      entry.scrollIntoView({ block: "center" });
+      entry.scrollIntoView({ behavior: "smooth", block: "center" });
       entry.focus({ preventScroll: true });
     },
   }), []);

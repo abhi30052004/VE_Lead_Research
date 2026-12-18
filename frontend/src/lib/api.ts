@@ -872,6 +872,11 @@ export const api = {
       `/leads/${leadId}`,
       { method: "DELETE" }
     ),
+  deleteAllLeads: () =>
+    request<{ deleted: boolean; deleted_lead_count: number; deleted_job_count: number; deleted_company_count: number }>(
+      "/leads",
+      { method: "DELETE" }
+    ),
   importLeadsCsv: (file: File) => {
     const fd = new FormData();
     fd.append("file", file);

@@ -298,7 +298,7 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
                       type="submit"
                       disabled={loginSubmitting || isRegister}
                       aria-busy={loginSubmitting}
-                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-white px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-teal-50 disabled:cursor-not-allowed disabled:opacity-60"
+                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#00C4A7] px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-md shadow-[#00C4A7]/20 transition hover:bg-[#00E5B8] disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       {loginSubmitting ? (
                         <>
@@ -481,7 +481,7 @@ export const AuthFlipCard: React.FC<AuthFlipCardProps> = ({ initialMode, session
                         type="submit"
                         disabled={regSubmitting || !isRegister}
                         aria-busy={regSubmitting}
-                        className="flex w-full items-center justify-center gap-2 rounded-lg bg-white px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-teal-50 disabled:cursor-not-allowed disabled:opacity-60"
+                        className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#00C4A7] px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-md shadow-[#00C4A7]/20 transition hover:bg-[#00E5B8] disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         {regSubmitting ? (
                           <>

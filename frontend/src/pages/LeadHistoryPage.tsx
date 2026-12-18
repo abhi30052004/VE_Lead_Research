@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Calendar, History, Plus, Search } from "lucide-react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Calendar, History, Plus, Search, Trash2 } from "lucide-react";
+import { api } from "../lib/api";
 import { leadsQuery, type LeadQueryGroup, useActiveLeads } from "../lib/leadsQuery";
 import { LeadsSection } from "../components/LeadsSection";
 import { ResearchProgressPanel } from "../components/ResearchProgressPanel";
 import { MaterialSelect } from "../components/MaterialSelect";
+import { Dialog } from "../components/Dialog";
 import { useRemoveLead } from "../components/useRemoveLead";
 
 const TASK_GROUP_OPTIONS: { value: LeadQueryGroup; label: string }[] = [
@@ -31,9 +33,34 @@ export const LeadHistoryPage: React.FC = () => {
   const [groupFilter, setGroupFilter] = useState<LeadQueryGroup>("all");
   const [timeFilter, setTimeFilter] = useState<TimeRangeFilter>("all");
   const [page, setPage] = useState(0);
+  const qc = useQueryClient();
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
+  const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
+  const [deleteAllNotice, setDeleteAllNotice] = useState<string | null>(null);
   const removal = useRemoveLead((lead) => {
     if (lead.latest_job_id === expandedJobId) setExpandedJobId(null);
+  });
+
+  const deleteAllMutation = useMutation({
+    mutationFn: () => api.deleteAllLeads(),
+    onSuccess: (res) => {
+      setConfirmDeleteAll(false);
+      setExpandedJobId(null);
+      setPage(0);
+      try {
+        window.localStorage.removeItem("ve_last_research_job_id");
+      } catch {
+        // Ignore storage errors.
+      }
+      setDeleteAllNotice(
+        res.deleted_lead_count > 0
+          ? `Deleted ${res.deleted_lead_count} lead(s) from history.`
+          : "History is already empty.",
+      );
+      for (const key of ["leads", "dashboard-stats", "companies", "company-intel", "research-job", "json-report"]) {
+        void qc.invalidateQueries({ queryKey: [key] });
+      }
+    },
   });
 
   const filters = { q, tier: "", status: "" };
@@ -74,19 +101,42 @@ export const LeadHistoryPage: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center gap-3.5">
-        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-indigo-100 bg-indigo-50 text-indigo-600 shadow-2xs">
-          <History className="h-5 w-5" aria-hidden="true" />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3.5">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-indigo-100 bg-indigo-50 text-indigo-600 shadow-2xs">
+            <History className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div>
+            <h1 className="text-2xl font-semibold text-slate-900">History</h1>
+            <p className="text-sm text-slate-500">
+              All lead research tasks — completed, failed, and in progress. Expand any row to view progress, inspect its report, or retry.
+            </p>
+          </div>
         </div>
-        <div>
-          <h1 className="text-2xl font-semibold text-slate-900">History</h1>
-          <p className="text-sm text-slate-500">
-            All lead research tasks — completed, failed, and in progress. Expand any row to view progress, inspect its report, or retry.
-          </p>
-        </div>
+        {(rawLeads.length > 0 || page > 0) && (
+          <button
+            type="button"
+            onClick={() => {
+              deleteAllMutation.reset();
+              setConfirmDeleteAll(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Delete All</span>
+          </button>
+        )}
       </div>
 
       {removal.notice}
+      {deleteAllNotice && (
+        <div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-100 p-4 text-sm text-slate-800">
+          <span>{deleteAllNotice}</span>
+          <button type="button" onClick={() => setDeleteAllNotice(null)} className="text-xs font-medium text-slate-600 hover:text-slate-900">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Search & Filter Bar */}
       <div className="flex flex-wrap items-center gap-3">
@@ -197,6 +247,41 @@ export const LeadHistoryPage: React.FC = () => {
       )}
 
       {removal.dialog}
+      {confirmDeleteAll && (
+        <Dialog titleId="delete-all-leads-dialog-title" onClose={() => { if (!deleteAllMutation.isPending) setConfirmDeleteAll(false); }}>
+          <div className="space-y-4">
+            <h2 id="delete-all-leads-dialog-title" className="text-base font-semibold text-slate-900">
+              Delete All History
+            </h2>
+            <p className="text-sm text-slate-600">
+              Delete all leads and their associated research jobs from your history? This action cannot be undone.
+            </p>
+            {deleteAllMutation.isError && (
+              <div role="alert" className="rounded-lg bg-rose-50 p-3 text-xs text-rose-700">
+                {(deleteAllMutation.error as Error).message}
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deleteAllMutation.isPending}
+                onClick={() => setConfirmDeleteAll(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteAllMutation.isPending}
+                onClick={() => deleteAllMutation.mutate()}
+                className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                {deleteAllMutation.isPending ? "Deleting..." : "Confirm Delete All"}
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 };

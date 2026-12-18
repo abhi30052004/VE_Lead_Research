@@ -187,3 +187,25 @@ describe("PDF download", () => {
     expect(screen.queryByRole("button", { name: /Export Report/i })).not.toBeInTheDocument();
   });
 });
+
+describe("History Delete All", () => {
+  it("confirms and deletes all history leads", async () => {
+    let cleared = false;
+    vi.spyOn(api, "listLeads").mockImplementation(async () =>
+      cleared ? [] : [lead("Done Ltd", "COMPLETED"), lead("Broken Ltd", "FAILED")],
+    );
+    const deleteAllSpy = vi.spyOn(api, "deleteAllLeads").mockImplementation(async () => {
+      cleared = true;
+      return { deleted: true, deleted_lead_count: 2, deleted_job_count: 2, deleted_company_count: 2 };
+    });
+
+    renderPage(<LeadHistoryPage />);
+    const delBtn = await screen.findByRole("button", { name: "Delete All" });
+    fireEvent.click(delBtn);
+    expect(screen.getByRole("heading", { name: "Delete All History" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Delete All" }));
+
+    await waitFor(() => expect(deleteAllSpy).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("Deleted 2 lead(s) from history.")).toBeInTheDocument();
+  });
+});
