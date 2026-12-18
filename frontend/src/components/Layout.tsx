@@ -148,7 +148,7 @@ const LayoutContent: React.FC = () => {
             </nav>
 
             <div className="sidebar-footer border-t border-slate-200/80 p-3 dark:border-white/[0.07]">
-              <div className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-slate-50/80 p-1.5 shadow-sm transition-colors dark:border-white/[0.08] dark:bg-white/[0.03] lg:block">
+              <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-1.5 shadow-sm transition-colors dark:border-white/[0.08] dark:bg-white/[0.03]">
                 <NavLink
                   to="/profile"
                   aria-label="Profile"
@@ -191,13 +191,13 @@ const LayoutContent: React.FC = () => {
                   </div>
                 </NavLink>
 
-                <div className="sidebar-actions flex items-center gap-1 lg:mt-1.5 lg:border-t lg:border-slate-200/70 lg:pt-1.5 lg:dark:border-white/[0.06]">
+                <div className="sidebar-actions mt-1.5 flex items-center gap-1 border-t border-slate-200/70 pt-1.5 dark:border-white/[0.06]">
                   <button
                     type="button"
                     aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
                     title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
                     onClick={toggleTheme}
-                    className="theme-toggle-btn flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-slate-600 transition-all hover:bg-white hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/[0.07] dark:hover:text-slate-100 lg:flex-1"
+                    className="theme-toggle-btn flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-slate-600 transition-all hover:bg-white hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/[0.07] dark:hover:text-slate-100"
                   >
                     {theme === "dark" ? (
                       <>
@@ -211,13 +211,13 @@ const LayoutContent: React.FC = () => {
                       </>
                     )}
                   </button>
-                  <span aria-hidden="true" className="hidden h-3.5 w-px bg-slate-200/80 dark:bg-white/[0.08] lg:block" />
+                  <span aria-hidden="true" className="h-3.5 w-px bg-slate-200/80 dark:bg-white/[0.08]" />
                   <button
                     type="button"
                     aria-label="Logout"
                     title="Logout"
                     onClick={handleLogout}
-                    className="flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-slate-600 transition-all hover:bg-rose-500/10 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-500/15 dark:hover:text-rose-400 lg:flex-1"
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-slate-600 transition-all hover:bg-rose-500/10 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
                   >
                     <LogOut className="h-3.5 w-3.5 shrink-0" />
                     <span className="sidebar-label">Logout</span>
