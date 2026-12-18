@@ -18,6 +18,7 @@ export function Dialog({ titleId, onClose, children, wide = false }: {
     };
   }, []);
   return <dialog ref={ref} aria-labelledby={titleId} onCancel={(event) => { event.preventDefault(); onClose(); }}
+    onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
     onKeyDown={(event) => {
       if (event.key !== "Tab") return;
       const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]')).filter(item => item.getClientRects().length > 0);
@@ -26,7 +27,9 @@ export function Dialog({ titleId, onClose, children, wide = false }: {
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }}
-    className={`app-dialog max-h-[85vh] overflow-y-auto w-[calc(100%-2rem)] ${wide ? "max-w-3xl" : "max-w-md"} rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-xl`}>
-    {children}
+    className={`app-dialog max-h-[85vh] overflow-y-auto p-0 w-[calc(100%-2rem)] ${wide ? "max-w-3xl" : "max-w-md"} rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-xl`}>
+    <div className="p-6">
+      {children}
+    </div>
   </dialog>;
 }
