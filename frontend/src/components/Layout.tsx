@@ -84,11 +84,14 @@ const LayoutContent: React.FC = () => {
             className="sidebar-brand-icon h-9 w-9 shrink-0 rounded-xl object-contain"
           />
           <div className="sidebar-brand min-w-0 flex-1 overflow-hidden">
-            <div className="truncate text-[13.5px] font-bold leading-snug tracking-tight text-slate-900">
+            <div className="truncate text-[13.5px] font-bold leading-snug tracking-tight text-slate-900 dark:text-slate-100">
               VE Lead Intelligence
             </div>
-            <div className="mt-0.5 truncate text-[11px] font-medium text-slate-500">
-              Verification &amp; Triage
+            <div className="mt-1 flex items-center">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-teal-500/30 bg-teal-500/10 px-1.5 py-px text-[9px] font-bold uppercase tracking-wider text-teal-700 dark:border-[#00C4A7]/35 dark:bg-[#00C4A7]/15 dark:text-[#00E5B8]">
+                <span aria-hidden="true" className="h-1 w-1 rounded-full bg-teal-500 dark:bg-[#00E5B8]" />
+                v1.0.0 · Beta
+              </span>
             </div>
           </div>
           <button type="button" className="sidebar-toggle ml-auto lg:hidden" aria-label={menuOpen ? "Close navigation" : "Open navigation"} aria-expanded={menuOpen} aria-controls="sidebar-content" onClick={() => setMenuOpen(v => !v)}>

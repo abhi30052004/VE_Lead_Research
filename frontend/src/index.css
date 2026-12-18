@@ -348,7 +348,9 @@ button:disabled {
     top: 0;
     height: 100dvh;
     width: 288px;
-    transition: width 280ms cubic-bezier(.4, 0, .2, 1);
+    overflow: hidden;
+    will-change: width;
+    transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .app-sidebar[data-collapsed="true"] {
@@ -364,30 +366,79 @@ button:disabled {
 
   .sidebar-content-inner {
     flex: 1;
+    min-width: 0;
   }
 
-  .sidebar-label {
-    max-width: 200px;
+  .sidebar-label,
+  .sidebar-brand {
+    white-space: nowrap;
+    overflow: hidden;
+    max-width: 220px;
     opacity: 1;
-    transition: max-width 280ms ease, opacity 180ms ease;
+    transition:
+      max-width 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 180ms ease;
   }
 
-  .app-sidebar[data-collapsed="true"] .sidebar-label {
+  .app-sidebar[data-collapsed="true"] .sidebar-label,
+  .app-sidebar[data-collapsed="true"] .sidebar-brand {
     max-width: 0;
     opacity: 0;
+    pointer-events: none;
   }
 
-  .app-sidebar[data-collapsed="true"] .sidebar-brand,
-  .app-sidebar[data-collapsed="true"] .sidebar-brand-icon,
-  .app-sidebar[data-collapsed="true"] .sidebar-section,
-  .app-sidebar[data-collapsed="true"] .sidebar-user {
-    display: none;
+  .sidebar-brand-icon {
+    transition:
+      width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 160ms ease,
+      margin 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .app-sidebar[data-collapsed="true"] .sidebar-brand-icon {
+    width: 0;
+    opacity: 0;
+    margin: 0;
+  }
+
+  .sidebar-section {
+    white-space: nowrap;
+    overflow: hidden;
+    max-height: 28px;
+    opacity: 1;
+    transition:
+      max-height 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 160ms ease,
+      padding 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .app-sidebar[data-collapsed="true"] .sidebar-section {
+    max-height: 0;
+    opacity: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  .sidebar-header {
+    transition: padding 260ms cubic-bezier(0.22, 1, 0.36, 1), gap 260ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .app-sidebar[data-collapsed="true"] .sidebar-header {
     justify-content: center;
+    gap: 0;
     padding-left: 0;
     padding-right: 0;
+  }
+
+  .sidebar-user {
+    transition:
+      padding 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      gap 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .app-sidebar[data-collapsed="true"] .sidebar-user {
+    justify-content: center;
+    gap: 0;
+    padding: 6px 0;
   }
 
   .sidebar-toggle {
@@ -396,6 +447,7 @@ button:disabled {
     border-radius: 8px;
     border: 1px solid #e2e8f0;
     background: #f8fafc;
+    transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
   }
 
   .sidebar-toggle:hover {
@@ -408,9 +460,19 @@ button:disabled {
     margin: 0;
   }
 
+  .app-sidebar nav a {
+    transition:
+      padding 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      gap 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 180ms ease,
+      color 180ms ease;
+  }
+
   .app-sidebar[data-collapsed="true"] nav a {
     justify-content: center;
     gap: 0;
+    padding-left: 0;
+    padding-right: 0;
   }
 
   .app-sidebar[data-collapsed="true"] .sidebar-actions {
@@ -420,6 +482,10 @@ button:disabled {
   .app-sidebar[data-collapsed="true"] .sidebar-actions button {
     min-height: 40px;
     gap: 0;
+  }
+
+  .app-sidebar[data-collapsed="true"] .sidebar-actions span[aria-hidden="true"] {
+    display: none;
   }
 }
 
