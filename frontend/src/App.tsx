@@ -3,7 +3,7 @@ import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { Layout } from "./components/Layout";
 import { AuthFlipCard } from "./components/AuthFlipCard";
-import { BrandLoader, DashboardLoader, SIGN_IN_LOADER_MS } from "./components/BrandLoader";
+import { DashboardLoader, SIGN_IN_LOADER_MS } from "./components/BrandLoader";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { DashboardPage } from "./pages/DashboardPage";
 
@@ -44,16 +44,13 @@ const AuthFlipRoute: React.FC<{ initialMode: "login" | "register"; onSignedIn: (
   }
 
   return (
-    <>
-      <AuthFlipCard
-        initialMode={initialMode}
-        onAuthenticated={() => {
-          onSignedIn();
-          navigate("/", { replace: true });
-        }}
-      />
-      {status === "loading" && initialMode === "login" && <BrandLoader label="Checking your session…" />}
-    </>
+    <AuthFlipCard
+      initialMode={initialMode}
+      onAuthenticated={() => {
+        onSignedIn();
+        navigate("/", { replace: true });
+      }}
+    />
   );
 };
 
