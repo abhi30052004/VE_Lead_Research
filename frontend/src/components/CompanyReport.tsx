@@ -465,7 +465,7 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
             {/* Section Navigation Tabs */}
             <nav
               aria-label="Report sections"
-              className="flex flex-wrap items-center gap-1 border-t border-slate-100 bg-slate-50/70 px-3 py-2"
+              className="flex flex-wrap items-center gap-1 border-t border-slate-100 bg-slate-50/70 px-3 py-2 dark:border-white/[0.07] dark:bg-white/[0.02]"
             >
               {REPORT_TABS.map((tab) => {
                 const TabIcon = tab.icon;
@@ -478,8 +478,8 @@ export function CompanyReport({ report }: { report: CompanyReportData }) {
                     onClick={() => setActiveTab(tab.id)}
                     className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                       active
-                        ? "bg-indigo-600 text-white shadow-2xs"
-                        : "text-slate-600 hover:bg-white hover:text-slate-900"
+                        ? "bg-indigo-600 text-white shadow-2xs dark:bg-[#00C4A7] dark:text-[#061412]"
+                        : "text-slate-600 hover:bg-white hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/[0.08] dark:hover:text-[#00E5B8]"
                     }`}
                   >
                     <TabIcon className="h-3.5 w-3.5" aria-hidden="true" />
