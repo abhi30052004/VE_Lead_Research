@@ -101,6 +101,17 @@ Or bootstrap a local admin PAT directly by setting `BOOTSTRAP_ADMIN_TOKEN=<your-
    - Set `VITE_API_BASE=https://<your-render-api-service>.onrender.com/api/v1`, then redeploy. The frontend reads demo availability from the backend `/api/v1/auth/config` endpoint and enables one-click demo login whenever `DEMO_MODE=true`.
    - `frontend/vercel.json` includes SPA fallback rewrites so client routes (`/leads`, `/companies/:id`, `/progress/:id`, etc.) work on direct refresh.
 
+## Dev vs Production Environment Separation (Neon & Git)
+
+1. **Database Isolation (Neon Branches):**
+   - Keep separate Neon branches for **production** (`production`) and **local development** (`Dev`, with Auto-delete set to **Never**).
+   - In Neon, `-pooler` (`DATABASE_URL`) and non-`-pooler` (`DIRECT_DATABASE_URL`) are **not** Dev vs Prod — both must belong to the **same** Neon branch for each environment:
+     - **Local (`backend/.env`):** set both `DATABASE_URL` and `DIRECT_DATABASE_URL` to the `Dev` branch endpoint, keep `APP_ENV=development`, and set `PRODUCTION_DATABASE_HOST=<prod-endpoint-prefix>` (e.g. `ep-crimson-dawn-bd35xj78`) so local dev refuses to boot against the production database.
+     - **Render (Production):** set both `DATABASE_URL` and `DIRECT_DATABASE_URL` in Render's Environment settings to the `production` branch endpoint with `APP_ENV=production`.
+2. **Code Isolation (Git Branches):**
+   - Keep `main` as your production/deployable branch (Render & Vercel deploy from `main`).
+   - Develop and test new changes on a `dev` or feature branch (e.g. `git checkout -b dev`), then merge or open a PR into `main` when ready to deploy.
+
 ## Running Tests
 
 ```bash

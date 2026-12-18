@@ -130,10 +130,10 @@ export const ExportReportMenu: React.FC<ExportReportMenuProps> = ({
           <div
             role="menu"
             aria-label="Export report format"
-            className="absolute right-0 z-50 mt-1.5 w-60 rounded-xl border border-slate-200 bg-white py-1.5 shadow-lg ring-1 ring-slate-950/5"
+            className="absolute right-0 z-50 mt-1.5 w-60 rounded-xl border border-slate-200 bg-white py-1.5 shadow-lg ring-1 ring-slate-950/5 dark:border-white/[0.1] dark:bg-[#141720] dark:ring-white/[0.06]"
           >
             {isPartial && (
-              <div className="mx-2 mb-1 rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800">
+              <div className="mx-2 mb-1 rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">
                 Partial Research Report
               </div>
             )}
@@ -144,12 +144,17 @@ export const ExportReportMenu: React.FC<ExportReportMenuProps> = ({
                 role="menuitem"
                 disabled={isExporting}
                 onClick={() => void handleExport(format, ext, label)}
-                className="flex w-full items-start gap-2.5 px-3 py-2 text-left transition-colors hover:bg-emerald-50/70 hover:text-emerald-900 disabled:opacity-50"
+                className="group flex w-full items-start gap-2.5 px-3 py-2 text-left transition-colors hover:bg-emerald-50/70 hover:text-emerald-900 dark:hover:bg-[#00C4A7]/15 dark:hover:text-[#00E5B8] disabled:opacity-50"
               >
-                <Icon className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+                <Icon
+                  className="mt-0.5 h-4 w-4 shrink-0 text-slate-500 transition-colors group-hover:text-emerald-700 dark:text-slate-400 dark:group-hover:text-[#00E5B8]"
+                  aria-hidden="true"
+                />
                 <div className="min-w-0">
-                  <div className="text-xs font-medium text-slate-800">{label}</div>
-                  <div className="text-[11px] text-slate-500">{description}</div>
+                  <div className="text-xs font-medium text-slate-800 transition-colors dark:text-slate-100 dark:group-hover:text-[#00E5B8]">
+                    {label}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">{description}</div>
                 </div>
               </button>
             ))}
