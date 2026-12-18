@@ -28,6 +28,7 @@ interface LeadsSectionProps {
   pinnedJobId: string | null;
   onToggle: (jobId: string | null) => void;
   onRemove: (lead: LeadItem) => void;
+  headerAction?: React.ReactNode;
 }
 
 export const LeadsSection: React.FC<LeadsSectionProps> = ({
@@ -43,11 +44,15 @@ export const LeadsSection: React.FC<LeadsSectionProps> = ({
   pinnedJobId,
   onToggle,
   onRemove,
+  headerAction,
 }) => (
   <section aria-label={title} className="space-y-3">
-    <div>
-      <h2 className="text-base font-semibold text-slate-900">{title}</h2>
-      <p className="text-xs text-slate-500">{description}</p>
+    <div className="flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h2 className="text-base font-semibold text-slate-900">{title}</h2>
+        <p className="text-xs text-slate-500">{description}</p>
+      </div>
+      {headerAction}
     </div>
     <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
       {isLoading ? (
@@ -66,7 +71,6 @@ export const LeadsSection: React.FC<LeadsSectionProps> = ({
             <thead className="bg-slate-50 text-xs uppercase text-slate-500">
               <tr>
                 <th className="px-5 py-3">Company</th>
-                <th className="px-5 py-3">Source</th>
                 <th className="px-5 py-3">Country</th>
                 <th className="px-5 py-3">Research Status</th>
                 <th className="px-5 py-3">Triage</th>
@@ -91,7 +95,6 @@ export const LeadsSection: React.FC<LeadsSectionProps> = ({
                           </div>
                         </div>
                       </td>
-                      <td className="px-5 py-3 text-xs uppercase text-slate-600">{lead.source}</td>
                       <td className="px-5 py-3 text-slate-700">{lead.country}</td>
                       <td className="px-5 py-3">
                         <span className={`rounded px-2 py-0.5 text-xs font-medium ${label?.className || "bg-slate-100 text-slate-700"}`}>
@@ -140,7 +143,7 @@ export const LeadsSection: React.FC<LeadsSectionProps> = ({
                     </tr>
                     {isExpanded && lead.latest_job_id && pinnedJobId !== lead.latest_job_id && (
                       <tr className="bg-slate-50/70">
-                        <td colSpan={6} className="px-5 py-4">
+                        <td colSpan={5} className="px-5 py-4">
                           <ResearchProgressPanel jobId={lead.latest_job_id} />
                         </td>
                       </tr>

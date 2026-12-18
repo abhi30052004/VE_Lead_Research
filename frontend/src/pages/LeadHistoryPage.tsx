@@ -101,31 +101,16 @@ export const LeadHistoryPage: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3.5">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-indigo-100 bg-indigo-50 text-indigo-600 shadow-2xs">
-            <History className="h-5 w-5" aria-hidden="true" />
-          </div>
-          <div>
-            <h1 className="text-2xl font-semibold text-slate-900">History</h1>
-            <p className="text-sm text-slate-500">
-              All lead research tasks — completed, failed, and in progress. Expand any row to view progress, inspect its report, or retry.
-            </p>
-          </div>
+      <div className="flex items-center gap-3.5">
+        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-indigo-100 bg-indigo-50 text-indigo-600 shadow-2xs">
+          <History className="h-5 w-5" aria-hidden="true" />
         </div>
-        {(rawLeads.length > 0 || page > 0) && (
-          <button
-            type="button"
-            onClick={() => {
-              deleteAllMutation.reset();
-              setConfirmDeleteAll(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
-          >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Delete All</span>
-          </button>
-        )}
+        <div>
+          <h1 className="text-2xl font-semibold text-slate-900">History</h1>
+          <p className="text-sm text-slate-500">
+            All lead research tasks — completed, failed, and in progress. Expand any row to view progress, inspect its report, or retry.
+          </p>
+        </div>
       </div>
 
       {removal.notice}
@@ -243,6 +228,21 @@ export const LeadHistoryPage: React.FC = () => {
           pinnedJobId={pinnedJobId}
           onToggle={setExpandedJobId}
           onRemove={removal.askToRemove}
+          headerAction={
+            (rawLeads.length > 0 || page > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  deleteAllMutation.reset();
+                  setConfirmDeleteAll(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Delete All</span>
+              </button>
+            )
+          }
         />
       )}
 
